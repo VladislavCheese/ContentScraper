@@ -1,5 +1,8 @@
 import json
+import stat
+import sys
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import anthropic
@@ -11,6 +14,7 @@ from interview_harvest.stages.extract import (
     DEFAULT_MODEL,
     REPLY_SCHEMA,
     SYSTEM_PROMPT,
+    ClaudeCodeExtractor,
     ClaudeExtractor,
     ExtractError,
     ReplyNote,
@@ -66,15 +70,51 @@ KAFKA_NOTE = {
     "correction": None,
 }
 
-ENTRY = CatalogEntry(
-    source="fake",
-    external_id="post-1",
-    title="Собеседование Go middle, выдуманная компания",
-    published_on=date(2026, 11, 3),
-    tags=("интервью", "go"),
-    url="https://example/post-1",
-    access_level="Красавчик",
+POST_TEXT_EN = "A made-up interview for a Go developer at a delivery service. They asked about slices, isolation levels and ordering in Kafka."
+
+SPOKEN_EN = (
+    "okay so let's start tell me a bit about yourself",
+    "sure I've been doing backend for five years the last two in go",
+    "great so what's the difference between a slice and an array in go",
+    "well an array has a fixed size and a slice is like a reference to an array",
+    "and what happens when you append and the capacity has run out",
+    "it just writes into the same array",
+    "okay moving on to databases what does the read committed isolation level guarantee",
+    "it's when a transaction only sees committed data and there are no phantoms there",
+    "got it and how does kafka guarantee message ordering",
+    "ordering is guaranteed within a partition by key",
+    "alright last thing what are your salary expectations",
+    "I'd like something from six thousand",
 )
+
+SLICE_NOTE_EN = {
+    "question": "What is the difference between a slice and an array in Go?",
+    "topic": "Go",
+    "answer": "An array is a value of fixed length, a slice is a descriptor made of a pointer to an array, `len` and `cap`.",
+    "correction": "A slice was called a reference: it is a three-field struct passed by value.",
+}
+KAFKA_NOTE_EN = {
+    "question": "How does Kafka guarantee message ordering?",
+    "topic": "Kafka / брокеры / Event-driven",
+    "answer": "Order is guaranteed only within one partition; messages with the same key go to the same partition.",
+    "correction": None,
+}
+
+
+def _entry(title: str) -> CatalogEntry:
+    return CatalogEntry(
+        source="fake",
+        external_id="post-1",
+        title=title,
+        published_on=date(2026, 11, 3),
+        tags=("интервью", "go"),
+        url="https://example/post-1",
+        access_level="Красавчик",
+    )
+
+
+ENTRY = _entry("Собеседование Go middle, выдуманная компания")
+ENTRY_EN = _entry("Go middle interview, a made-up company")
 
 
 def _post(text: str = POST_TEXT) -> FetchedPost:
@@ -165,9 +205,15 @@ def test_one_request_turns_the_reply_into_notes():
 
 
 def test_the_prompt_asks_for_an_answer_written_anew():
-    assert "Ответ ты пишешь сам, с нуля" in SYSTEM_PROMPT
-    assert "не расшифровка, приведённая в порядок" in SYSTEM_PROMPT
-    assert "не служат основой для ответа" in SYSTEM_PROMPT
+    assert "The answer is a new short text that you write for the knowledge base" in SYSTEM_PROMPT
+    assert "not a tidied-up transcript" in SYSTEM_PROMPT
+    assert "never excerpts from the transcript or the post" in SYSTEM_PROMPT
+
+
+def test_the_prompt_ties_the_language_of_a_note_to_the_interview():
+    assert "Write each note in the language the interview is held in, and translate nothing." in SYSTEM_PROMPT
+    assert "In a mixed interview each note follows the language of its question." in SYSTEM_PROMPT
+    assert "This holds for question, answer and correction alike." in SYSTEM_PROMPT
 
 
 def test_the_schema_and_the_validated_reply_have_the_same_fields():
@@ -230,7 +276,7 @@ def test_several_recordings_are_marked_in_the_request():
     _extract(client, transcripts=(_transcript(SPOKEN[:6], "v1"), _transcript(SPOKEN[6:], "v2")))
 
     text = client.user_text(0)
-    assert text.index("[запись 1]") < text.index(SPOKEN[0]) < text.index("[запись 2]") < text.index(SPOKEN[6])
+    assert text.index("[recording 1]") < text.index(SPOKEN[0]) < text.index("[recording 2]") < text.index(SPOKEN[6])
 
 
 @pytest.mark.parametrize(
@@ -313,3 +359,183 @@ def test_the_client_is_built_from_the_environment_key(monkeypatch):
 
     assert isinstance(client, anthropic.Anthropic)
     assert client.api_key == "made-up-key"
+
+
+FAKE_CLI_SOURCE = """#!{python}
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+home = Path(__file__).parent
+call_number = len(list(home.glob("call-*.json")))
+record = {{
+    "arguments": sys.argv[1:],
+    "stdin": sys.stdin.buffer.read().decode("utf-8"),
+    "directory": os.getcwd(),
+    "directory_entries": os.listdir("."),
+    "variables": sorted(os.environ),
+}}
+(home / f"call-{{call_number}}.json").write_text(json.dumps(record), encoding="utf-8")
+behaviour = json.loads((home / "behaviour.json").read_text(encoding="utf-8"))[call_number]
+time.sleep(behaviour["sleep_seconds"])
+sys.stdout.buffer.write(behaviour["stdout"].encode("utf-8"))
+sys.stderr.write(behaviour["stderr"])
+sys.exit(behaviour["exit_code"])
+"""
+
+
+class FakeCli:
+    def __init__(self, home: Path):
+        self._home = home
+        self.executable = str(home / "claude")
+        Path(self.executable).write_text(FAKE_CLI_SOURCE.format(python=sys.executable), encoding="utf-8")
+        Path(self.executable).chmod(stat.S_IRWXU)
+
+    def will_print(self, *outputs: str, exit_code: int = 0, stderr: str = "", sleep_seconds: float = 0) -> None:
+        behaviour = [{"stdout": output, "exit_code": exit_code, "stderr": stderr, "sleep_seconds": sleep_seconds} for output in outputs]
+        (self._home / "behaviour.json").write_text(json.dumps(behaviour), encoding="utf-8")
+
+    def calls(self) -> list[dict]:
+        return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(self._home.glob("call-*.json"))]
+
+
+@pytest.fixture
+def fake_cli(tmp_path) -> FakeCli:
+    home = tmp_path / "fake-cli"
+    home.mkdir()
+    return FakeCli(home)
+
+
+def _cli_result(*notes: dict, **overrides) -> str:
+    result = {"type": "result", "subtype": "success", "is_error": False, "result": "done", "structured_output": {"notes": list(notes)}}
+    return json.dumps(result | overrides, ensure_ascii=False)
+
+
+def _extract_with_cli(fake_cli: FakeCli, **options) -> tuple[Note, ...]:
+    extractor = ClaudeCodeExtractor(fake_cli.executable, DEFAULT_MODEL, **options)
+    return extractor.extract(ENTRY_EN, _post(POST_TEXT_EN), (_transcript(SPOKEN_EN),), TOPICS)
+
+
+def _option(arguments: list[str], name: str) -> str:
+    return arguments[arguments.index(name) + 1]
+
+
+def test_the_cli_path_sends_the_same_prompt_and_schema_and_returns_notes(fake_cli):
+    fake_cli.will_print(_cli_result(SLICE_NOTE_EN, KAFKA_NOTE_EN))
+
+    notes = _extract_with_cli(fake_cli)
+
+    assert notes == (
+        Note(topic="Go", question=SLICE_NOTE_EN["question"], answer=SLICE_NOTE_EN["answer"], correction=SLICE_NOTE_EN["correction"]),
+        Note(topic=TOPICS[3], question=KAFKA_NOTE_EN["question"], answer=KAFKA_NOTE_EN["answer"], correction=None),
+    )
+    (call,) = fake_cli.calls()
+    arguments = call["arguments"]
+    assert "--print" in arguments
+    assert _option(arguments, "--output-format") == "json"
+    assert _option(arguments, "--model") == DEFAULT_MODEL
+    assert _option(arguments, "--effort") == "high"
+    assert _option(arguments, "--system-prompt") == SYSTEM_PROMPT
+    assert json.loads(_option(arguments, "--json-schema")) == REPLY_SCHEMA
+    assert _option(arguments, "--tools") == ""
+    assert {"--strict-mcp-config", "--safe-mode", "--disable-slash-commands", "--no-session-persistence"} <= set(arguments)
+    assert POST_TEXT_EN in call["stdin"]
+    assert ENTRY_EN.title in call["stdin"]
+    assert all(line in call["stdin"] for line in SPOKEN_EN)
+
+
+def test_the_cli_runs_in_an_empty_temporary_directory(fake_cli):
+    fake_cli.will_print(_cli_result(SLICE_NOTE_EN))
+
+    _extract_with_cli(fake_cli)
+
+    (call,) = fake_cli.calls()
+    assert call["directory_entries"] == []
+    assert not Path(call["directory"]).exists()
+    assert Path.cwd().resolve() not in [Path(call["directory"]).resolve(), *Path(call["directory"]).resolve().parents]
+
+
+def test_the_cli_does_not_see_api_credentials_or_the_variables_of_a_surrounding_session(fake_cli, monkeypatch):
+    monkeypatch.setenv(API_KEY_VARIABLE, "made-up-key")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://example.invalid")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_SIMPLE", "1")
+    fake_cli.will_print(_cli_result(SLICE_NOTE_EN))
+
+    _extract_with_cli(fake_cli)
+
+    (call,) = fake_cli.calls()
+    assert not [name for name in call["variables"] if name.startswith(("ANTHROPIC_", "CLAUDE"))]
+    assert "PATH" in call["variables"]
+
+
+def test_the_cli_path_splits_a_long_transcript_too(fake_cli):
+    fake_cli.will_print(_cli_result(SLICE_NOTE_EN), _cli_result(SLICE_NOTE_EN, KAFKA_NOTE_EN))
+
+    notes = _extract_with_cli(fake_cli, part_chars=600, overlap_chars=150)
+
+    assert [note.question for note in notes] == [SLICE_NOTE_EN["question"], KAFKA_NOTE_EN["question"]]
+    first, second = fake_cli.calls()
+    assert "<recorded_questions>" not in first["stdin"]
+    assert f"- {SLICE_NOTE_EN['question']}" in second["stdin"]
+
+
+@pytest.mark.parametrize(
+    "structured_output",
+    [
+        {"notes": [SLICE_NOTE_EN | {"answer": " "}]},
+        {"notes": [{key: value for key, value in SLICE_NOTE_EN.items() if key != "correction"}]},
+        {"notes": [SLICE_NOTE_EN | {"source": "transcript"}]},
+        {"questions": []},
+        [SLICE_NOTE_EN],
+        None,
+    ],
+)
+def test_a_malformed_cli_reply_is_the_same_error_as_on_the_sdk_path(fake_cli, structured_output):
+    fake_cli.will_print(_cli_result(structured_output=structured_output))
+
+    with pytest.raises(ExtractError, match="does not match the notes schema"):
+        _extract_with_cli(fake_cli)
+
+
+def test_a_cli_topic_error_is_the_same_as_on_the_sdk_path(fake_cli):
+    fake_cli.will_print(_cli_result(SLICE_NOTE_EN | {"topic": "kafka"}))
+
+    with pytest.raises(ExtractError, match="topic"):
+        _extract_with_cli(fake_cli)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "exit_code", "message"),
+    [
+        ("Not logged in", 1, "printed no JSON result"),
+        ("", 0, "printed no JSON result"),
+        ('["result"]', 0, "not a result object"),
+        (_cli_result(SLICE_NOTE_EN, is_error=True, result="rate limited"), 0, "rate limited"),
+        (_cli_result(SLICE_NOTE_EN, subtype="error_max_turns"), 0, "error_max_turns"),
+        (_cli_result(SLICE_NOTE_EN), 1, "exit code 1"),
+        (json.dumps({"type": "result", "subtype": "success", "result": "done"}), 0, "is_error None"),
+        (json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "I cannot help with that"}), 0, "no structured output"),
+    ],
+)
+def test_a_cli_run_that_did_not_produce_notes_is_an_error(fake_cli, stdout, exit_code, message):
+    fake_cli.will_print(stdout, exit_code=exit_code, stderr="something went wrong")
+
+    with pytest.raises(ExtractError, match=message):
+        _extract_with_cli(fake_cli)
+
+
+def test_a_cli_that_does_not_finish_in_time_is_an_error(fake_cli):
+    fake_cli.will_print(_cli_result(SLICE_NOTE_EN), sleep_seconds=30)
+
+    with pytest.raises(ExtractError, match="did not finish in 0.5 seconds"):
+        _extract_with_cli(fake_cli, timeout_seconds=0.5)
+
+
+def test_a_missing_cli_executable_is_an_error(tmp_path):
+    extractor = ClaudeCodeExtractor(str(tmp_path / "no-such-claude"), DEFAULT_MODEL)
+
+    with pytest.raises(ExtractError, match="no Claude Code CLI at"):
+        extractor.extract(ENTRY_EN, _post(POST_TEXT_EN), (_transcript(SPOKEN_EN),), TOPICS)
