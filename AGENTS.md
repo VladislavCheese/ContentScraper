@@ -1,4 +1,4 @@
-# interview-harvest Agent Contract
+# content-scraper Agent Contract
 
 Turns a link to an interview post the owner is subscribed to into notes in the owner's Notion knowledge base, and remembers what was already processed.
 
@@ -34,10 +34,10 @@ The extract step runs through the locally installed Claude Code (`claude`), sign
 
 ## Commands
 
-- `harvest catalog` reads the club map into the registry.
-- `harvest list [--since DATE] [--tag TAG] [--status STATUS]` shows what is known and how far each post got.
-- `harvest fetch [--since DATE] [--tag TAG] [--limit N]` stores the text of posts the subscription opens.
-- `harvest run URL [--again]` takes one post from its link to Notion and resumes from the step that failed.
+- `content-scraper catalog` reads the club map into the registry.
+- `content-scraper list [--since DATE] [--tag TAG] [--status STATUS]` shows what is known and how far each post got.
+- `content-scraper fetch [--since DATE] [--tag TAG] [--limit N]` stores the text of posts the subscription opens.
+- `content-scraper run URL [--again]` takes one post from its link to Notion and resumes from the step that failed.
 
 ## Code rules
 

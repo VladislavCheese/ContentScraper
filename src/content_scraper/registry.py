@@ -3,7 +3,7 @@ import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 
-from interview_harvest.models import CatalogEntry, RegistryRow, Status
+from content_scraper.models import CatalogEntry, RegistryRow, Status
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (

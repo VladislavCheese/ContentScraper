@@ -2,9 +2,9 @@ import re
 
 import httpx
 
-from interview_harvest.models import CatalogEntry, FetchedPost
-from interview_harvest.sources.boosty import BoostyBlog
-from interview_harvest.sources.krasavchik_map import SOURCE_NAME, load_catalog
+from content_scraper.models import CatalogEntry, FetchedPost
+from content_scraper.sources.boosty import BoostyBlog
+from content_scraper.sources.krasavchik_map import SOURCE_NAME, load_catalog
 
 BLOG = "itkrasavchik"
 _POST_URL = re.compile(rf"^https://boosty\.to/{BLOG}/posts/(?P<id>[0-9a-f-]{{36}})(?:[/?#].*)?$")

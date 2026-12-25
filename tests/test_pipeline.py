@@ -2,10 +2,10 @@ from datetime import date
 
 import pytest
 
-from interview_harvest.models import CatalogEntry, FetchedPost, Note, Status, Transcript, TranscriptSegment
-from interview_harvest.pipeline import NoAccess, Stages, process
-from interview_harvest.registry import Registry
-from interview_harvest.store import Store
+from content_scraper.models import CatalogEntry, FetchedPost, Note, Status, Transcript, TranscriptSegment
+from content_scraper.pipeline import NoAccess, Stages, process
+from content_scraper.registry import Registry
+from content_scraper.store import Store
 
 POST_ID = "11111111-1111-4111-8111-111111111111"
 ENTRY = CatalogEntry(

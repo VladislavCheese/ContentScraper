@@ -203,6 +203,37 @@ wheels = [
 ]
 
 [[package]]
+name = "content-scraper"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "anthropic" },
+    { name = "httpx" },
+    { name = "json5" },
+    { name = "mlx-whisper" },
+    { name = "numpy" },
+    { name = "pydantic" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anthropic", specifier = ">=2.25.0" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "json5", specifier = ">=0.9" },
+    { name = "mlx-whisper", specifier = ">=0.4.3" },
+    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "pydantic", specifier = ">=2.14.4" },
+]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=8" }]
+
+[[package]]
 name = "cuda-bindings"
 version = "13.5.1"
 source = { registry = "https://pypi.org/simple" }
@@ -432,37 +463,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/01/e1/2069291243c926a2f
 wheels = [
     { url = "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl", hash = "sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7", size = 7552, upload-time = "2026-10-06T22:48:36.959Z" },
 ]
-
-[[package]]
-name = "interview-harvest"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "anthropic" },
-    { name = "httpx" },
-    { name = "json5" },
-    { name = "mlx-whisper" },
-    { name = "numpy" },
-    { name = "pydantic" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anthropic", specifier = ">=2.25.0" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "json5", specifier = ">=0.9" },
-    { name = "mlx-whisper", specifier = ">=0.4.3" },
-    { name = "numpy", specifier = ">=2.5.5" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8" }]
 
 [[package]]
 name = "jinja2"

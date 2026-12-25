@@ -6,9 +6,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from interview_harvest.contract import Transcriber
-from interview_harvest.models import FetchedPost, Transcript, TranscriptSegment
-from interview_harvest.stages.transcribe import (
+from content_scraper.contract import Transcriber
+from content_scraper.models import FetchedPost, Transcript, TranscriptSegment
+from content_scraper.stages.transcribe import (
     WHISPER_SAMPLE_RATE,
     DownloadFailed,
     PostNotAccessible,

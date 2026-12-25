@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from interview_harvest.models import CatalogEntry, FetchedPost, Note, Transcript
+from content_scraper.models import CatalogEntry, FetchedPost, Note, Transcript
 
 
 class Source(Protocol):

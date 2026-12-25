@@ -9,7 +9,7 @@ from functools import cached_property
 
 import httpx
 
-from interview_harvest.models import CatalogEntry, Note
+from content_scraper.models import CatalogEntry, Note
 
 API_ROOT = "https://api.notion.com/v1"
 API_VERSION = "2026-12-01"

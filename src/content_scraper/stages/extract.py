@@ -11,7 +11,7 @@ from typing import Literal
 import anthropic
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
-from interview_harvest.models import CatalogEntry, FetchedPost, Note, Transcript
+from content_scraper.models import CatalogEntry, FetchedPost, Note, Transcript
 
 API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
 DEFAULT_MODEL = "claude-opus-5-6"

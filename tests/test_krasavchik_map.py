@@ -3,7 +3,7 @@ from datetime import date
 import httpx
 import pytest
 
-from interview_harvest.sources.krasavchik_map import (
+from content_scraper.sources.krasavchik_map import (
     CatalogNotFound,
     catalog_literal,
     load_catalog,

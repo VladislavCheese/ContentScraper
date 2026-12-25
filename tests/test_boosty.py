@@ -3,7 +3,7 @@ from datetime import date
 
 import httpx
 
-from interview_harvest.sources.boosty import BoostyBlog, describe_post, render_post
+from content_scraper.sources.boosty import BoostyBlog, describe_post, render_post
 
 POST_ID = "11111111-1111-4111-8111-111111111111"
 

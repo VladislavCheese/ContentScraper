@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from interview_harvest.contract import Extractor, Publisher, Source, Transcriber
-from interview_harvest.models import CatalogEntry, Status
-from interview_harvest.registry import Registry
-from interview_harvest.store import Store
+from content_scraper.contract import Extractor, Publisher, Source, Transcriber
+from content_scraper.models import CatalogEntry, Status
+from content_scraper.registry import Registry
+from content_scraper.store import Store
 
 
 class NoAccess(Exception):

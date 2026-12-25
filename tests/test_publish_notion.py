@@ -7,9 +7,9 @@ from itertools import groupby
 import httpx
 import pytest
 
-from interview_harvest.contract import Publisher
-from interview_harvest.models import CatalogEntry, Note
-from interview_harvest.stages.publish_notion import NotionError, NotionPublisher, UnexpectedLayout
+from content_scraper.contract import Publisher
+from content_scraper.models import CatalogEntry, Note
+from content_scraper.stages.publish_notion import NotionError, NotionPublisher, UnexpectedLayout
 
 TOKEN = "synthetic-integration-token"
 OWNER = "a0000000-0000-4000-8000-000000000001"

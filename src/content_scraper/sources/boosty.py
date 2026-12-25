@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import httpx
 
-from interview_harvest.models import CatalogEntry, FetchedPost
+from content_scraper.models import CatalogEntry, FetchedPost
 
 API_ROOT = "https://api.boosty.to/v1"
 MEDIA_BLOCK_TYPES = frozenset({"ok_video", "audio_file", "file"})

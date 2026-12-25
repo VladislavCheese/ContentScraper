@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import anthropic
 import pytest
 
-from interview_harvest.models import CatalogEntry, FetchedPost, Note, Transcript, TranscriptSegment
-from interview_harvest.stages.extract import (
+from content_scraper.models import CatalogEntry, FetchedPost, Note, Transcript, TranscriptSegment
+from content_scraper.stages.extract import (
     API_KEY_VARIABLE,
     DEFAULT_MODEL,
     REPLY_SCHEMA,

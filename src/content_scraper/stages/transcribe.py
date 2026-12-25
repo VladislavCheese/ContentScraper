@@ -8,7 +8,7 @@ from typing import Protocol
 import httpx
 import numpy
 
-from interview_harvest.models import FetchedPost, Transcript, TranscriptSegment
+from content_scraper.models import FetchedPost, Transcript, TranscriptSegment
 
 RENDITIONS_SMALLEST_FIRST = ("tiny", "lowest", "low", "medium", "high", "full_hd", "quad_hd", "ultra_hd")
 RENDITION_RANK = {name: rank for rank, name in enumerate(RENDITIONS_SMALLEST_FIRST)}

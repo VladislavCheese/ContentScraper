@@ -5,7 +5,7 @@ from urllib.parse import urljoin
 import httpx
 import json5
 
-from interview_harvest.models import CatalogEntry
+from content_scraper.models import CatalogEntry
 
 SOURCE_NAME = "krasavchik"
 MAP_URL = "https://map.krasavchik.club/"

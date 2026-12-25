@@ -2,7 +2,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from interview_harvest.models import FetchedPost, Note, Transcript, TranscriptSegment
+from content_scraper.models import FetchedPost, Note, Transcript, TranscriptSegment
 
 
 class Store:

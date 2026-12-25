@@ -10,15 +10,15 @@ from urllib.parse import unquote
 
 import httpx
 
-from interview_harvest.contract import Source
-from interview_harvest.models import Status
-from interview_harvest.pipeline import NoAccess, Stages, process
-from interview_harvest.registry import Registry
-from interview_harvest.sources.krasavchik import Krasavchik, UnknownPost
-from interview_harvest.stages.extract import DEFAULT_MODEL, ClaudeCodeExtractor
-from interview_harvest.stages.publish_notion import NotionPublisher
-from interview_harvest.stages.transcribe import MlxWhisper, WhisperTranscriber
-from interview_harvest.store import Store
+from content_scraper.contract import Source
+from content_scraper.models import Status
+from content_scraper.pipeline import NoAccess, Stages, process
+from content_scraper.registry import Registry
+from content_scraper.sources.krasavchik import Krasavchik, UnknownPost
+from content_scraper.stages.extract import DEFAULT_MODEL, ClaudeCodeExtractor
+from content_scraper.stages.publish_notion import NotionPublisher
+from content_scraper.stages.transcribe import MlxWhisper, WhisperTranscriber
+from content_scraper.store import Store
 
 TOKEN_VARIABLE = "BOOSTY_ACCESS_TOKEN"
 COOKIE_VARIABLE = "BOOSTY_AUTH_COOKIE"
@@ -26,7 +26,7 @@ NOTION_TOKEN_VARIABLE = "NOTION_TOKEN"
 NOTION_ROOT_VARIABLE = "NOTION_ROOT_PAGE_ID"
 CLAUDE_EXECUTABLE = "claude"
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
-USER_AGENT = "interview-harvest"
+USER_AGENT = "content-scraper"
 PAUSE_BETWEEN_POSTS_SECONDS = 1.0
 
 
@@ -120,7 +120,7 @@ def _token(anonymous: bool) -> str | None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="harvest")
+    parser = argparse.ArgumentParser(prog="content-scraper")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     commands = parser.add_subparsers(dest="command", required=True)
 
