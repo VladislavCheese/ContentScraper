@@ -1,0 +1,47 @@
+# interview-harvest Agent Contract
+
+Turns a link to an interview post the owner is subscribed to into notes in the owner's Notion knowledge base, and remembers what was already processed.
+
+## Pipeline
+
+`catalog -> fetch -> transcribe -> extract -> publish`, one registry row per post, `Status` in `models.py` names the last finished step.
+
+| Step | Contract (`contract.py`) | Module | Reads | Writes |
+| --- | --- | --- | --- | --- |
+| catalog, fetch | `Source` | `sources/` | the source site | `Store.save_post` |
+| transcribe | `Transcriber` | `stages/transcribe.py` | `FetchedPost.media` | `Store.save_transcripts` |
+| extract | `Extractor` | `stages/extract.py` | post text, transcripts, topic list | `Store.save_notes` |
+| publish | `Publisher` | `stages/publish_notion.py` | notes | Notion |
+
+`cli.py` and the pipeline that chains the steps belong to the maintainer. A stage module does not import another stage module and does not touch the registry: it takes the contract types in and returns them.
+
+Changing `models.py`, `contract.py`, `store.py`, `registry.py` or `cli.py` from a stage branch is not allowed. If the contract does not fit, stop and tell the maintainer what is missing.
+
+## Content rules
+
+- Only posts the source reports as accessible (`has_access`) are stored. No step looks for another way to a post the subscription does not open.
+- `data/` holds everything fetched or derived and is never committed. Fixtures in tests are synthetic: no real post text, transcript or media.
+- A `Note` is a question that was asked at the interview plus a short answer written anew for the knowledge base. It is not the author's wording, a retelling of the post or an edited transcript. `correction` says in one or two sentences what in the answer given at the interview was wrong or shaky, or is `None`.
+- A note is written in the language the interview is held in; nothing is translated. `answer` and `correction` use blank lines between paragraphs, `- ` for list items and backticks for code names, nothing else.
+- Transcripts and downloaded recordings are working files under `data/`. They are never published, quoted in notes or committed.
+- Every published note keeps the interview date and the link to the source post.
+
+## Secrets
+
+`BOOSTY_AUTH_COOKIE` (the value of the `auth` cookie of boosty.to) or `BOOSTY_ACCESS_TOKEN`, `NOTION_TOKEN` and `NOTION_ROOT_PAGE_ID` come from the environment (`uv run --env-file .env ...`). A missing one is an error that names the variable. Never print, log or store their values.
+
+The extract step runs through the locally installed Claude Code (`claude`), signed in with the owner's subscription; `ANTHROPIC_API_KEY` is needed only for the SDK path, which the CLI does not use.
+
+## Commands
+
+- `harvest catalog` reads the club map into the registry.
+- `harvest list [--since DATE] [--tag TAG] [--status STATUS]` shows what is known and how far each post got.
+- `harvest fetch [--since DATE] [--tag TAG] [--limit N]` stores the text of posts the subscription opens.
+- `harvest run URL [--again]` takes one post from its link to Notion and resumes from the step that failed.
+
+## Code rules
+
+- No comments, no docstrings that restate the signature, no fallbacks: an unexpected shape is an error, not a default.
+- Tests run offline with `uv run pytest`; network and model calls are replaced at the HTTP or client boundary.
+- Add dependencies with `uv add`. Do not install system packages; name the command for the owner instead.
+- Commit to your own branch with a subject-only message. Do not push.
