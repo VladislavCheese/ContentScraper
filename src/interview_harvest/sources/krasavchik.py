@@ -36,7 +36,7 @@ class Krasavchik:
         for entry in self.catalog():
             if entry.external_id == post_id:
                 return entry
-        raise UnknownPost(f"{url} is not on the club map")
+        return self._blog.describe(post_id, self.name, f"https://boosty.to/{BLOG}/posts/{post_id}")
 
     def fetch(self, entry: CatalogEntry) -> FetchedPost:
         return self._blog.post(entry.external_id)

@@ -1,8 +1,9 @@
 import json
+from datetime import UTC, datetime
 
 import httpx
 
-from interview_harvest.models import FetchedPost
+from interview_harvest.models import CatalogEntry, FetchedPost
 
 API_ROOT = "https://api.boosty.to/v1"
 MEDIA_BLOCK_TYPES = frozenset({"ok_video", "audio_file", "file"})
@@ -48,6 +49,18 @@ def render_post(payload: dict) -> FetchedPost:
     )
 
 
+def describe_post(payload: dict, source: str, url: str) -> CatalogEntry:
+    return CatalogEntry(
+        source=source,
+        external_id=payload["id"],
+        title=payload["title"],
+        published_on=datetime.fromtimestamp(payload["publishTime"], UTC).date(),
+        tags=tuple(tag["title"] for tag in payload["tags"]),
+        url=url,
+        access_level=payload["subscriptionLevel"]["name"],
+    )
+
+
 class BoostyBlog:
     def __init__(self, http: httpx.Client, blog: str, access_token: str | None):
         self._http = http
@@ -55,6 +68,12 @@ class BoostyBlog:
         self._headers = {} if access_token is None else {"Authorization": f"Bearer {access_token}"}
 
     def post(self, post_id: str) -> FetchedPost:
+        return render_post(self._payload(post_id))
+
+    def describe(self, post_id: str, source: str, url: str) -> CatalogEntry:
+        return describe_post(self._payload(post_id), source, url)
+
+    def _payload(self, post_id: str) -> dict:
         response = self._http.get(f"{API_ROOT}/blog/{self._blog}/post/{post_id}", headers=self._headers)
         response.raise_for_status()
-        return render_post(response.json())
+        return response.json()

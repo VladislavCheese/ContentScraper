@@ -1,8 +1,9 @@
 import json
+from datetime import date
 
 import httpx
 
-from interview_harvest.sources.boosty import BoostyBlog, render_post
+from interview_harvest.sources.boosty import BoostyBlog, describe_post, render_post
 
 POST_ID = "11111111-1111-4111-8111-111111111111"
 
@@ -78,3 +79,21 @@ def test_anonymous_request_carries_no_authorization():
     _blog(None, seen).post(POST_ID)
 
     assert "Authorization" not in seen[0].headers
+
+
+def test_a_post_missing_from_the_catalog_is_described_by_the_api():
+    payload = {
+        "id": POST_ID,
+        "title": "Screening",
+        "publishTime": 1783693396,
+        "tags": [{"id": 1, "title": "интервью"}, {"id": 2, "title": "$10к+"}],
+        "subscriptionLevel": {"name": "Красавчик"},
+    }
+
+    entry = describe_post(payload, "krasavchik", f"https://boosty.to/someblog/posts/{POST_ID}")
+
+    assert entry.external_id == POST_ID
+    assert entry.published_on == date(2026, 7, 10)
+    assert entry.tags == ("интервью", "$10к+")
+    assert entry.access_level == "Красавчик"
+    assert entry.url == f"https://boosty.to/someblog/posts/{POST_ID}"
