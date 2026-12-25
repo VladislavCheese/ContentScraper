@@ -121,6 +121,20 @@ class Registry:
         )
         self._db.commit()
 
+    def find(self, source: str, external_id: str) -> RegistryRow | None:
+        row = self._db.execute(
+            "SELECT * FROM entries WHERE source = ? AND external_id = ?",
+            (source, external_id),
+        ).fetchone()
+        return None if row is None else _row(row)
+
+    def set_status(self, entry: CatalogEntry, status: Status, now: datetime) -> None:
+        self._db.execute(
+            "UPDATE entries SET status = ?, status_changed_at = ? WHERE source = ? AND external_id = ?",
+            (status, now.isoformat(timespec="seconds"), entry.source, entry.external_id),
+        )
+        self._db.commit()
+
     def counts_by_status(self) -> dict[Status, int]:
         rows = self._db.execute("SELECT status, COUNT(*) AS total FROM entries GROUP BY status").fetchall()
         return {Status(row["status"]): row["total"] for row in rows}
