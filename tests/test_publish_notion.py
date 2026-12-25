@@ -269,10 +269,14 @@ class FakeNotion:
             "object": "list",
             "type": "block",
             "block": {},
-            "results": [self._view(block_id) for block_id in created],
+            "results": [self._view(block_id) for block_id in self._created_and_what_follows(parent, created)],
             "has_more": False,
             "next_cursor": None,
         }
+
+    def _created_and_what_follows(self, parent: str, created: list[str]) -> list[str]:
+        siblings = self.records[parent]["children"]
+        return siblings[siblings.index(created[0]) :]
 
     def _delete(self, block_id: str) -> dict:
         view = {**self._view(block_id), "in_trash": True}

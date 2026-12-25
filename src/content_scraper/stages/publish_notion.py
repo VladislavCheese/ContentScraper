@@ -356,7 +356,8 @@ class NotionPublisher:
             params = {**params, "start_cursor": page["next_cursor"]}
 
     def _append(self, parent_id: str, blocks: list[dict], after: str | None) -> list[dict]:
-        return self._call("PATCH", f"/blocks/{parent_id}/children", _append_body(blocks, after))["results"]
+        listed = self._call("PATCH", f"/blocks/{parent_id}/children", _append_body(blocks, after))["results"]
+        return listed[: len(blocks)]
 
     def _append_single(self, parent_id: str, block: dict, after: str | None) -> str:
         (created,) = self._append(parent_id, [block], after)
