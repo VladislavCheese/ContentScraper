@@ -28,6 +28,33 @@ CYRILLIC_LETTER = re.compile("[а-яё]", re.IGNORECASE)
 DATE_SEPARATOR = " · "
 BULLET_MARKER = "- "
 CODE_MARK = "`"
+CODE_FENCE = "```"
+UNLABELLED_CODE_LANGUAGE = "plain text"
+CODE_LANGUAGES = frozenset(
+    {
+        "bash",
+        "c++",
+        "docker",
+        "go",
+        "graphql",
+        "groovy",
+        "java",
+        "javascript",
+        "json",
+        "kotlin",
+        "lua",
+        "plain text",
+        "protobuf",
+        "python",
+        "rust",
+        "scala",
+        "shell",
+        "sql",
+        "typescript",
+        "xml",
+        "yaml",
+    }
+)
 
 HEADING_TYPES = ("heading_1", "heading_2", "heading_3")
 SECTION_HEADING = "heading_2"
@@ -107,20 +134,46 @@ def _text_blocks(kind: str, text: str) -> list[dict]:
     return [_block(kind, items[start : start + MAX_ARRAY_ITEMS]) for start in range(0, len(items), MAX_ARRAY_ITEMS)]
 
 
-def _segments(answer: str) -> list[tuple[str, str]]:
-    segments: list[tuple[str, str]] = []
+def _code_blocks(label: str, lines: list[str]) -> list[dict]:
+    language = label or UNLABELLED_CODE_LANGUAGE
+    if language not in CODE_LANGUAGES:
+        raise ValueError(f"a code fragment in {language!r}, which is not a language this stage publishes")
+    items = _items("\n".join(lines))
+    return [
+        {"object": "block", "type": "code", "code": {"rich_text": items[start : start + MAX_ARRAY_ITEMS], "language": language}}
+        for start in range(0, len(items), MAX_ARRAY_ITEMS)
+    ]
+
+
+def _body_blocks(body: str) -> list[dict]:
+    blocks: list[dict] = []
     paragraph: list[str] = []
-    for line in [*answer.splitlines(), ""]:
+    code: list[str] = []
+    fence_label: str | None = None
+    for line in [*body.splitlines(), ""]:
         stripped = line.strip()
+        if fence_label is not None:
+            if stripped == CODE_FENCE:
+                blocks.extend(_code_blocks(fence_label, code))
+                code = []
+                fence_label = None
+            else:
+                code.append(line)
+            continue
+        opens_fence = stripped.startswith(CODE_FENCE)
         is_bullet = stripped.startswith(BULLET_MARKER)
-        if paragraph and (is_bullet or not stripped):
-            segments.append(("paragraph", "\n".join(paragraph)))
+        if paragraph and (is_bullet or opens_fence or not stripped):
+            blocks.extend(_text_blocks("paragraph", "\n".join(paragraph)))
             paragraph = []
-        if is_bullet:
-            segments.append(("bulleted_list_item", stripped.removeprefix(BULLET_MARKER).strip()))
+        if opens_fence:
+            fence_label = stripped.removeprefix(CODE_FENCE).strip().lower()
+        elif is_bullet:
+            blocks.extend(_text_blocks("bulleted_list_item", stripped.removeprefix(BULLET_MARKER).strip()))
         elif stripped:
             paragraph.append(stripped)
-    return segments
+    if fence_label is not None:
+        raise ValueError(f"a code fragment that is never closed in {body[:80]!r}")
+    return blocks
 
 
 def _correction_label(note: Note) -> str:
@@ -129,10 +182,9 @@ def _correction_label(note: Note) -> str:
 
 
 def _toggle(note: Note) -> dict:
-    segments = _segments(note.answer)
+    children = _body_blocks(note.answer)
     if note.correction is not None:
-        segments.extend(_segments(f"{_correction_label(note)} {note.correction}"))
-    children = [block for kind, text in segments for block in _text_blocks(kind, text)]
+        children.extend(_body_blocks(f"{_correction_label(note)} {note.correction}"))
     return _block("toggle", _whole(_inline(note.question)), children)
 
 

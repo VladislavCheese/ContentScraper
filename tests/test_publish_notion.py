@@ -21,7 +21,7 @@ KOTLIN = "Kotlin"
 KAFKA = "Kafka / брокеры / Event-driven"
 SECTION = "heading_2: Вопросы с собеседований"
 
-APPENDABLE_TYPES = {"paragraph", "bulleted_list_item", "toggle", "heading_1", "heading_2", "heading_3", "divider"}
+APPENDABLE_TYPES = {"paragraph", "bulleted_list_item", "toggle", "heading_1", "heading_2", "heading_3", "divider", "code"}
 STYLES = {"bold", "italic", "strikethrough", "underline", "code"}
 CHILDREN_PATH = re.compile(r"/v1/blocks/([0-9a-f-]+)/children")
 BLOCK_PATH = re.compile(r"/v1/blocks/([0-9a-f-]+)")
@@ -440,6 +440,55 @@ def test_the_correction_label_follows_the_language_of_the_note():
         "  paragraph: The offset after the last record.",
         "  paragraph: * not a list item",
     ]
+
+
+def test_a_fenced_fragment_becomes_a_code_block_that_keeps_its_lines_as_written():
+    notion = knowledge_base()
+
+    publisher(notion).publish(
+        interview("2026-03-10", "alpha"),
+        (
+            note(
+                KOTLIN,
+                "How do you take the last slot atomically?",
+                "With a script.\n\n```lua\nlocal left = get(`key`)\n\n- 1\n  return left\n```\n\nIt runs alone.",
+            ),
+        ),
+    )
+
+    toggle = notion.child(notion.page(KOTLIN), "How do you take the last slot atomically?")
+    assert notion.lines(toggle) == [
+        "paragraph: With a script.",
+        "code: local left = get(`key`)\n\n- 1\n  return left",
+        "paragraph: It runs alone.",
+    ]
+    code = notion.records[notion.records[toggle]["children"][1]]
+    assert code["content"]["language"] == "lua"
+    assert notion.spans(notion.records[toggle]["children"][1]) == [("local left = get(`key`)\n\n- 1\n  return left", False)]
+
+
+def test_a_fence_without_a_language_is_plain_text():
+    notion = knowledge_base()
+
+    publisher(notion).publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Q?", "```\nGET key\n```"),))
+
+    toggle = notion.child(notion.page(KOTLIN), "Q?")
+    assert notion.records[notion.records[toggle]["children"][0]]["content"]["language"] == "plain text"
+
+
+@pytest.mark.parametrize("answer", ["```klingon\nx\n```", "```sql\nSELECT 1"])
+def test_a_fence_notion_cannot_show_stops_the_publish_before_anything_is_sent(answer):
+    notion = knowledge_base()
+    stage = publisher(notion)
+    stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?"),))
+    before = notion.lines(notion.page(KOTLIN))
+    sent = len(notion.statuses)
+
+    with pytest.raises(ValueError):
+        stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?", answer),))
+
+    assert notion.lines(notion.page(KOTLIN)) == before
+    assert len(notion.statuses) == sent
 
 
 def test_a_backtick_without_its_pair_stops_the_publish_before_anything_is_sent():

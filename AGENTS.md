@@ -22,7 +22,7 @@ Changing `models.py`, `contract.py`, `store.py`, `registry.py` or `cli.py` from 
 - Only posts the source reports as accessible (`has_access`) are stored. No step looks for another way to a post the subscription does not open.
 - `data/` holds everything fetched or derived and is never committed. Fixtures in tests are synthetic: no real post text, transcript or media.
 - A `Note` is a question that was asked at the interview plus a short answer written anew for the knowledge base. It is not the author's wording, a retelling of the post or an edited transcript. `correction` says in one or two sentences what in the answer given at the interview was wrong or shaky, or is `None`.
-- A note is written in the language the interview is held in; nothing is translated. `answer` and `correction` use blank lines between paragraphs, `- ` for list items and backticks for code names, nothing else.
+- A note is written in the language the interview is held in; nothing is translated. `answer` and `correction` use blank lines between paragraphs, `- ` for list items, backticks for code names and a fenced block for a code fragment, nothing else.
 - Transcripts and downloaded recordings are working files under `data/`. They are never published, quoted in notes or committed.
 - Every published note keeps the interview date and the link to the source post.
 
