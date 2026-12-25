@@ -1,9 +1,11 @@
 import argparse
+import json
 import os
 import sys
 import time
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import unquote
 
 import httpx
 
@@ -14,6 +16,7 @@ from interview_harvest.sources.krasavchik import Krasavchik
 from interview_harvest.store import Store
 
 TOKEN_VARIABLE = "BOOSTY_ACCESS_TOKEN"
+COOKIE_VARIABLE = "BOOSTY_AUTH_COOKIE"
 USER_AGENT = "interview-harvest"
 PAUSE_BETWEEN_POSTS_SECONDS = 1.0
 
@@ -56,13 +59,22 @@ def fetch_posts(
     return outcome
 
 
+def boosty_token(environment: dict[str, str]) -> str:
+    token = environment.get(TOKEN_VARIABLE)
+    cookie = environment.get(COOKIE_VARIABLE)
+    if token and cookie:
+        raise MissingToken(f"set only one of {TOKEN_VARIABLE} and {COOKIE_VARIABLE}")
+    if token:
+        return token
+    if cookie:
+        return json.loads(unquote(cookie))["accessToken"]
+    raise MissingToken(f"set {TOKEN_VARIABLE} or {COOKIE_VARIABLE}")
+
+
 def _token(anonymous: bool) -> str | None:
     if anonymous:
         return None
-    token = os.environ.get(TOKEN_VARIABLE)
-    if not token:
-        raise MissingToken(f"set {TOKEN_VARIABLE} or pass --anonymous to read only free posts")
-    return token
+    return boosty_token(dict(os.environ))
 
 
 def _parser() -> argparse.ArgumentParser:

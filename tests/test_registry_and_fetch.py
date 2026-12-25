@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 import pytest
 
-from interview_harvest.cli import fetch_posts, sync_catalog
+from interview_harvest.cli import MissingToken, boosty_token, fetch_posts, sync_catalog
 from interview_harvest.models import CatalogEntry, FetchedPost, Note, Status, Transcript, TranscriptSegment
 from interview_harvest.registry import Registry
 from interview_harvest.sources.krasavchik import UnknownPost, post_id_from_url
@@ -151,3 +151,16 @@ def test_post_id_is_read_from_a_post_link():
 def test_foreign_links_are_refused(url):
     with pytest.raises(UnknownPost):
         post_id_from_url(url)
+
+
+def test_token_is_taken_as_given_or_from_the_browser_cookie():
+    cookie = "%7B%22accessToken%22%3A%22from-cookie%22%2C%22refreshToken%22%3A%22r%22%2C%22expiresAt%22%3A1%7D"
+
+    assert boosty_token({"BOOSTY_ACCESS_TOKEN": "plain"}) == "plain"
+    assert boosty_token({"BOOSTY_AUTH_COOKIE": cookie}) == "from-cookie"
+
+
+@pytest.mark.parametrize("environment", [{}, {"BOOSTY_ACCESS_TOKEN": "a", "BOOSTY_AUTH_COOKIE": "b"}])
+def test_no_token_or_two_tokens_is_an_error(environment):
+    with pytest.raises(MissingToken):
+        boosty_token(environment)
