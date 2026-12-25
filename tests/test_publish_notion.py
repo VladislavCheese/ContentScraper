@@ -2,6 +2,7 @@ import json
 import re
 import uuid
 from datetime import date
+from itertools import groupby
 
 import httpx
 import pytest
@@ -21,6 +22,7 @@ KAFKA = "Kafka / брокеры / Event-driven"
 SECTION = "heading_2: Вопросы с собеседований"
 
 APPENDABLE_TYPES = {"paragraph", "bulleted_list_item", "toggle", "heading_1", "heading_2", "heading_3", "divider"}
+STYLES = {"bold", "italic", "strikethrough", "underline", "code"}
 CHILDREN_PATH = re.compile(r"/v1/blocks/([0-9a-f-]+)/children")
 BLOCK_PATH = re.compile(r"/v1/blocks/([0-9a-f-]+)")
 
@@ -41,6 +43,8 @@ def _stored_rich_text(items: list[dict]) -> list[dict]:
         raise Rejected(400, "validation_error", "rich_text should contain at most 100 items")
     stored = []
     for item in items:
+        if not set(item) <= {"type", "text", "annotations"} or not set(item.get("annotations", {})) <= STYLES:
+            raise Rejected(400, "validation_error", "rich text item has unknown properties")
         content = item["text"]["content"]
         link = item["text"].get("link")
         if _utf16_units(content) > 2000:
@@ -51,6 +55,7 @@ def _stored_rich_text(items: list[dict]) -> list[dict]:
             {
                 "type": "text",
                 "text": {"content": content, "link": link},
+                "annotations": {style: item.get("annotations", {}).get(style, False) for style in sorted(STYLES)},
                 "plain_text": content,
                 "href": None if link is None else link["url"],
             }
@@ -86,8 +91,15 @@ class FakeNotion:
         index = None if before is None else self.records[parent]["children"].index(before)
         return self._store(kind, content, parent, index, OWNER)
 
+    def spans(self, block_id: str) -> list[tuple[str, bool]]:
+        items = self.records[block_id]["content"]["rich_text"]
+        return [
+            ("".join(item["plain_text"] for item in run), is_code)
+            for is_code, run in groupby(items, key=lambda item: item["annotations"]["code"])
+        ]
+
     def text(self, block_id: str) -> str:
-        return "".join(item["plain_text"] for item in self.records[block_id]["content"]["rich_text"])
+        return "".join(f"`{text}`" if is_code else text for text, is_code in self.spans(block_id))
 
     def child(self, parent: str, text: str) -> str:
         (found,) = [block_id for block_id in self.records[parent]["children"] if self.text(block_id) == text]
@@ -356,10 +368,11 @@ def test_notes_become_toggles_under_a_dated_linked_heading_at_the_end_of_the_top
         (
             note(
                 JAVA,
-                "Что гарантирует volatile?",
+                "Что гарантирует `volatile`?",
                 "Видимость записи для других потоков.\nАтомарности составных операций нет.\n\n"
-                "- запись публикуется сразу\n- чтение видит последнюю запись\n\nДля счётчиков нужен Atomic.",
-                "На собеседовании volatile назвали заменой synchronized.",
+                "- запись публикуется сразу\n- чтение видит последнюю запись\n\n"
+                "Для счётчиков нужен `AtomicInteger` или `LongAdder`.",
+                "На собеседовании `volatile` назвали заменой `synchronized`.",
             ),
             note(KAFKA, "Зачем нужен consumer group?"),
             note(JAVA, "Что такое safepoint?", "Точка, где поток можно остановить."),
@@ -371,12 +384,12 @@ def test_notes_become_toggles_under_a_dated_linked_heading_at_the_end_of_the_top
         "bulleted_list_item: wait отпускает монитор",
         SECTION,
         heading("2026-03-10", "alpha"),
-        "toggle: Что гарантирует volatile?",
+        "toggle: Что гарантирует `volatile`?",
         "  paragraph: Видимость записи для других потоков.\nАтомарности составных операций нет.",
         "  bulleted_list_item: запись публикуется сразу",
         "  bulleted_list_item: чтение видит последнюю запись",
-        "  paragraph: Для счётчиков нужен Atomic.",
-        "  paragraph: Поправка: На собеседовании volatile назвали заменой synchronized.",
+        "  paragraph: Для счётчиков нужен `AtomicInteger` или `LongAdder`.",
+        "  paragraph: Поправка: На собеседовании `volatile` назвали заменой `synchronized`.",
         "toggle: Что такое safepoint?",
         "  paragraph: Точка, где поток можно остановить.",
     ]
@@ -388,6 +401,59 @@ def test_notes_become_toggles_under_a_dated_linked_heading_at_the_end_of_the_top
     ]
     assert notion.lines(notion.page(KOTLIN)) == ["paragraph: Что такое suspend?"]
     assert notion.owner_content() == before
+    toggle = notion.child(notion.page(JAVA), "Что гарантирует `volatile`?")
+    assert notion.spans(toggle) == [("Что гарантирует ", False), ("volatile", True), ("?", False)]
+    assert notion.spans(notion.records[toggle]["children"][3]) == [
+        ("Для счётчиков нужен ", False),
+        ("AtomicInteger", True),
+        (" или ", False),
+        ("LongAdder", True),
+        (".", False),
+    ]
+
+
+def test_the_correction_label_follows_the_language_of_the_note():
+    notion = knowledge_base()
+
+    publisher(notion).publish(
+        interview("2026-03-10", "alpha"),
+        (
+            note(
+                KAFKA,
+                "What does `acks=all` wait for?",
+                "For every in-sync replica.",
+                "The candidate said: all brokers.",
+            ),
+            note(KAFKA, "Что такое ISR?", "Реплики, не отставшие от лидера.", "Кандидат назвал ISR всеми репликами."),
+            note(KAFKA, "What is a `LEO`?", "The offset after the last record.\n\n* not a list item"),
+        ),
+    )
+
+    assert section_of(notion, KAFKA)[2:] == [
+        "toggle: What does `acks=all` wait for?",
+        "  paragraph: For every in-sync replica.",
+        "  paragraph: Correction: The candidate said: all brokers.",
+        "toggle: Что такое ISR?",
+        "  paragraph: Реплики, не отставшие от лидера.",
+        "  paragraph: Поправка: Кандидат назвал ISR всеми репликами.",
+        "toggle: What is a `LEO`?",
+        "  paragraph: The offset after the last record.",
+        "  paragraph: * not a list item",
+    ]
+
+
+def test_a_backtick_without_its_pair_stops_the_publish_before_anything_is_sent():
+    notion = knowledge_base()
+    stage = publisher(notion)
+    stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?"),))
+    before = notion.lines(notion.page(KOTLIN))
+    sent = len(notion.statuses)
+
+    with pytest.raises(ValueError):
+        stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?", "Нужен `suspend, а не поток."),))
+
+    assert notion.lines(notion.page(KOTLIN)) == before
+    assert len(notion.statuses) == sent
 
 
 def test_interviews_stay_newest_first_whatever_the_publishing_order():
