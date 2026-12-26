@@ -1,0 +1,67 @@
+import hashlib
+import json
+from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from content_scraper.cards import Card, fingerprint
+
+LESSONS_DIRECTORY = "lessons"
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Source(_Frozen):
+    title: str = Field(min_length=1)
+    url: str = Field(pattern=r"^https?://\S+$")
+
+
+class CoveredCard(_Frozen):
+    card_id: str = Field(min_length=1)
+    fingerprint: str = Field(min_length=1)
+
+
+class Lesson(_Frozen):
+    key: str = Field(min_length=1)
+    topic: str = Field(min_length=1)
+    subtopic: str | None
+    covers: tuple[CoveredCard, ...] = Field(min_length=1)
+    text: str = Field(min_length=1)
+    sources: tuple[Source, ...] = Field(min_length=1)
+    disagreements: tuple[str, ...]
+    written_at: datetime
+    seconds: float
+
+    def covers_card(self, card: Card) -> bool:
+        return CoveredCard(card_id=card.id, fingerprint=fingerprint(card)) in self.covers
+
+
+def lesson_key(cards: Sequence[Card]) -> str:
+    topics = {(card.topic, card.subtopic) for card in cards}
+    if len(topics) != 1:
+        raise ValueError("a lesson covers cards of one subtopic")
+    topic, subtopic = next(iter(topics))
+    wording = json.dumps([topic, subtopic, sorted([card.id, fingerprint(card)] for card in cards)], ensure_ascii=False)
+    return hashlib.sha256(wording.encode()).hexdigest()[:24]
+
+
+class LessonStore:
+    def __init__(self, study_directory: Path):
+        self._directory = study_directory / LESSONS_DIRECTORY
+        self._directory.mkdir(parents=True, exist_ok=True)
+
+    def save(self, lesson: Lesson) -> None:
+        path = self._directory / f"{lesson.key}.json"
+        path.write_text(lesson.model_dump_json(indent=2), encoding="utf-8")
+
+    def all(self) -> tuple[Lesson, ...]:
+        lessons = [Lesson.model_validate_json(path.read_text(encoding="utf-8")) for path in sorted(self._directory.glob("*.json"))]
+        return tuple(sorted(lessons, key=lambda lesson: (lesson.written_at, lesson.key)))
+
+    def covering(self, card: Card) -> Lesson | None:
+        written = [lesson for lesson in self.all() if lesson.covers_card(card)]
+        return written[-1] if written else None

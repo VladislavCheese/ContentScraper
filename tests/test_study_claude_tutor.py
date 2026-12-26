@@ -1,0 +1,273 @@
+import json
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+from test_study_support import card
+
+from content_scraper.cards import CardKind
+from content_scraper.study.claude_tutor import (
+    ANSWER_PROMPT,
+    FAST_MODEL,
+    JUDGEMENT_SCHEMA,
+    LESSON_MODEL,
+    LESSON_PROMPT,
+    LESSON_SCHEMA,
+    RETELLING_PROMPT,
+    RETOLD_STORY_PROMPT,
+    STORY_PROMPT,
+    ClaudeCodeTutor,
+    lesson_request,
+)
+from content_scraper.study.lessons import Source
+from content_scraper.study.tutor import Judgement, TutorError
+
+FAKE_CLI_SOURCE = """#!{python}
+import json
+import os
+import sys
+from pathlib import Path
+
+home = Path(__file__).parent
+call_number = len(list(home.glob("call-*.json")))
+record = {{
+    "arguments": sys.argv[1:],
+    "stdin": sys.stdin.buffer.read().decode("utf-8"),
+    "directory_entries": os.listdir("."),
+    "variables": sorted(os.environ),
+}}
+(home / f"call-{{call_number}}.json").write_text(json.dumps(record), encoding="utf-8")
+behaviour = json.loads((home / "behaviour.json").read_text(encoding="utf-8"))[call_number]
+sys.stdout.buffer.write(behaviour["stdout"].encode("utf-8"))
+sys.exit(behaviour["exit_code"])
+"""
+
+MAP_CARD = card(
+    "map-1",
+    question="How is a map built in Go?",
+    answer="A hash table of buckets.",
+    key_points=("hash table of buckets", "grows by doubling"),
+    terms=("bucket",),
+    common_mistake="Calling it safe for concurrent writes.",
+)
+STORY_CARD = card("soft-1", kind=CardKind.BEHAVIOURAL, question="Tell me about a conflict.", key_points=("own actions", "result"))
+SPEC = "https://go.dev/ref/spec"
+BLOG = "https://go.dev/blog/maps"
+
+
+class FakeCli:
+    def __init__(self, home: Path):
+        self._home = home
+        self.executable = str(home / "claude")
+        Path(self.executable).write_text(FAKE_CLI_SOURCE.format(python=sys.executable), encoding="utf-8")
+        Path(self.executable).chmod(stat.S_IRWXU)
+
+    def will_print(self, *outputs: str, exit_code: int = 0) -> None:
+        behaviour = [{"stdout": output, "exit_code": exit_code} for output in outputs]
+        (self._home / "behaviour.json").write_text(json.dumps(behaviour), encoding="utf-8")
+
+    def calls(self) -> list[dict]:
+        return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(self._home.glob("call-*.json"))]
+
+
+@pytest.fixture
+def fake_cli(tmp_path) -> FakeCli:
+    home = tmp_path / "fake-cli"
+    home.mkdir()
+    return FakeCli(home)
+
+
+def _option(arguments: list[str], name: str) -> str:
+    return arguments[arguments.index(name) + 1]
+
+
+def _result(structured_output: dict, **overrides) -> str:
+    result = {"type": "result", "subtype": "success", "is_error": False, "result": "done", "structured_output": structured_output}
+    return json.dumps(result | overrides, ensure_ascii=False)
+
+
+def _fetch(call_id: str, url: str, failed: bool = False) -> list[str]:
+    asked = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call_id, "name": "WebFetch", "input": {"url": url, "prompt": "read"}}]}}
+    answered = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": call_id, "is_error": failed, "content": "page text"}]}}
+    return [json.dumps(asked), json.dumps(answered)]
+
+
+def _lesson_stream(sources: list[dict], *fetches: list[str], disagreements: tuple[str, ...] = ()) -> str:
+    lines = [json.dumps({"type": "system", "subtype": "init"})]
+    for fetch in fetches:
+        lines.extend(fetch)
+    lines.append(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "writing"}]}}))
+    lines.append(json.dumps({"type": "user", "message": {"content": "plain text"}}))
+    lines.append(_result({"lesson": " Урок про map. ", "sources": sources, "disagreements": list(disagreements)}))
+    return "\n".join(lines) + "\n"
+
+
+def test_a_lesson_is_written_with_web_tools_and_keeps_only_pages_it_opened(fake_cli):
+    fake_cli.will_print(
+        _lesson_stream(
+            [{"title": "The Go Programming Language Specification", "url": f"{SPEC}#Map_types"}, {"title": "Go maps in action", "url": BLOG}],
+            _fetch("call-1", SPEC),
+            _fetch("call-2", f"{BLOG}/"),
+            disagreements=("Карточка 1 говорит одно, спецификация другое.",),
+        )
+    )
+
+    draft = ClaudeCodeTutor(fake_cli.executable).write_lesson("Go", "map", [MAP_CARD])
+
+    assert draft.text == "Урок про map."
+    assert draft.sources == (
+        Source(title="The Go Programming Language Specification", url=f"{SPEC}#Map_types"),
+        Source(title="Go maps in action", url=BLOG),
+    )
+    assert draft.disagreements == ("Карточка 1 говорит одно, спецификация другое.",)
+    (call,) = fake_cli.calls()
+    arguments = call["arguments"]
+    assert _option(arguments, "--tools") == "WebSearch,WebFetch"
+    assert _option(arguments, "--allowedTools") == "WebSearch,WebFetch"
+    assert _option(arguments, "--model") == LESSON_MODEL
+    assert _option(arguments, "--system-prompt") == LESSON_PROMPT
+    assert json.loads(_option(arguments, "--json-schema")) == LESSON_SCHEMA
+    assert _option(arguments, "--output-format") == "stream-json"
+    assert {"--safe-mode", "--strict-mcp-config", "--no-session-persistence"} <= set(arguments)
+    assert call["stdin"] == lesson_request("Go", "map", [MAP_CARD])
+    assert call["directory_entries"] == []
+    assert not [name for name in call["variables"] if name.startswith(("ANTHROPIC_", "CLAUDE"))]
+
+
+def test_a_lesson_that_cites_a_page_it_did_not_open_is_refused(fake_cli):
+    fake_cli.will_print(_lesson_stream([{"title": "Spec", "url": SPEC}, {"title": "Blog", "url": BLOG}], _fetch("call-1", SPEC)))
+
+    with pytest.raises(TutorError, match=f"did not open: {BLOG}"):
+        ClaudeCodeTutor(fake_cli.executable).write_lesson("Go", "map", [MAP_CARD])
+
+
+def test_a_page_that_failed_to_open_does_not_count_as_a_source(fake_cli):
+    fake_cli.will_print(_lesson_stream([{"title": "Spec", "url": SPEC}], _fetch("call-1", SPEC, failed=True)))
+
+    with pytest.raises(TutorError, match="did not open"):
+        ClaudeCodeTutor(fake_cli.executable).write_lesson("Go", "map", [MAP_CARD])
+
+
+def test_a_lesson_without_sources_is_refused(fake_cli):
+    fake_cli.will_print(_lesson_stream([]))
+
+    with pytest.raises(TutorError, match="lesson schema"):
+        ClaudeCodeTutor(fake_cli.executable).write_lesson("Go", "map", [MAP_CARD])
+
+
+@pytest.mark.parametrize(
+    ("stdout", "exit_code", "message"),
+    [
+        ("not json\n", 0, "not JSON"),
+        (json.dumps({"type": "system"}) + "\n", 0, "no result"),
+        (_result({}, subtype="error_max_turns", is_error=True) + "\n", 0, "error_max_turns"),
+        (json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "text"}) + "\n", 0, "no structured output"),
+        (_result({"lesson": "x", "sources": [], "disagreements": []}) + "\n", 1, "exited with 1"),
+    ],
+)
+def test_a_lesson_run_that_did_not_finish_properly_is_an_error(fake_cli, stdout, exit_code, message):
+    fake_cli.will_print(stdout, exit_code=exit_code)
+
+    with pytest.raises(TutorError, match=message):
+        ClaudeCodeTutor(fake_cli.executable).write_lesson("Go", "map", [MAP_CARD])
+
+
+def test_a_missing_cli_is_an_error(tmp_path):
+    with pytest.raises(TutorError, match="no Claude Code CLI"):
+        ClaudeCodeTutor(str(tmp_path / "absent")).write_lesson("Go", "map", [MAP_CARD])
+    with pytest.raises(TutorError, match="no Claude Code CLI"):
+        ClaudeCodeTutor(str(tmp_path / "absent")).judge_answer(MAP_CARD, "an answer")
+
+
+def test_the_lesson_request_carries_the_cards_with_terms_trap_and_links():
+    request = lesson_request("Go", "map", [MAP_CARD, card("map-2", question="Is a map ordered?")])
+
+    assert "Topic: Go\nSubtopic: map" in request
+    assert '<card number="1" kind="theory" language="en">' in request
+    assert "Question: How is a map built in Go?" in request
+    assert "- hash table of buckets" in request
+    assert "- bucket: What bucket means." in request
+    assert "Common mistake: Calling it safe for concurrent writes." in request
+    assert "- https://docs.example.test/page" in request
+    assert '<card number="2"' in request and "Question: Is a map ordered?" in request
+
+
+def test_the_lesson_prompt_asks_for_what_the_owner_asked():
+    assert "official documentation, the language specification, an RFC" in LESSON_PROMPT
+    assert "are not sources" in LESSON_PROMPT
+    assert "Written in Russian" in LESSON_PROMPT
+    assert "it must not restate the cards" in LESSON_PROMPT
+    assert "Java, Kotlin or Spring" in LESSON_PROMPT
+    assert "The usual trap" in LESSON_PROMPT
+    assert "worked example" in LESSON_PROMPT
+    assert "five minutes" in LESSON_PROMPT
+
+
+def test_an_answer_is_judged_per_key_point_by_the_fast_model_without_tools(fake_cli):
+    fake_cli.will_print(
+        _result({"points": [{"number": 2, "covered": False}, {"number": 1, "covered": True}], "mistakes": [" Map не потокобезопасен. ", " "], "comment": " Добавь про рост. "})
+    )
+
+    judgement = ClaudeCodeTutor(fake_cli.executable).judge_answer(MAP_CARD, "it is a hash table")
+
+    assert judgement == Judgement(covered=(True, False), mistakes=("Map не потокобезопасен.",), comment="Добавь про рост.")
+    (call,) = fake_cli.calls()
+    arguments = call["arguments"]
+    assert _option(arguments, "--model") == FAST_MODEL
+    assert _option(arguments, "--effort") == "low"
+    assert _option(arguments, "--tools") == ""
+    assert _option(arguments, "--system-prompt") == ANSWER_PROMPT
+    assert json.loads(_option(arguments, "--json-schema")) == JUDGEMENT_SCHEMA
+    assert "<question>\nHow is a map built in Go?\n</question>" in call["stdin"]
+    assert "1. hash table of buckets\n2. grows by doubling" in call["stdin"]
+    assert "<answer>\nit is a hash table\n</answer>" in call["stdin"]
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        [{"number": 1, "covered": True}],
+        [{"number": 1, "covered": True}, {"number": 3, "covered": True}],
+        [{"number": 1, "covered": True}, {"number": 1, "covered": False}, {"number": 2, "covered": True}],
+        [{"number": 1, "covered": "yes"}, {"number": 2, "covered": True}],
+    ],
+)
+def test_a_judgement_that_does_not_match_the_key_points_is_refused(fake_cli, points):
+    fake_cli.will_print(_result({"points": points, "mistakes": [], "comment": ""}))
+
+    with pytest.raises(TutorError, match="judgement"):
+        ClaudeCodeTutor(fake_cli.executable).judge_answer(MAP_CARD, "an answer")
+
+
+def test_a_retelling_gets_feedback_against_the_lesson_and_the_key_points(fake_cli):
+    fake_cli.will_print(_result({"feedback": " Верно про buckets.\n- Не сказал про рост. "}))
+
+    feedback = ClaudeCodeTutor(fake_cli.executable).hear_retelling("Текст урока.", [MAP_CARD], "map это хеш-таблица")
+
+    assert feedback == "Верно про buckets.\n- Не сказал про рост."
+    (call,) = fake_cli.calls()
+    assert _option(call["arguments"], "--system-prompt") == RETELLING_PROMPT
+    assert "<lesson>\nТекст урока.\n</lesson>" in call["stdin"]
+    assert "Card 1: How is a map built in Go?" in call["stdin"]
+    assert "<retelling>\nmap это хеш-таблица\n</retelling>" in call["stdin"]
+    assert "A hash table of buckets." not in call["stdin"]
+    assert "You do not grade it" in RETELLING_PROMPT
+
+
+def test_a_story_and_its_retelling_are_checked_with_their_own_prompts(fake_cli):
+    reply = _result({"points": [{"number": 1, "covered": True}, {"number": 2, "covered": False}], "mistakes": ["Нет результата."], "comment": ""})
+    fake_cli.will_print(reply, reply)
+    tutor = ClaudeCodeTutor(fake_cli.executable)
+
+    written = tutor.review_story(STORY_CARD, "We argued and I fixed it.")
+    retold = tutor.judge_retold_story(STORY_CARD, "We argued and I fixed it.", "I fixed it.")
+
+    assert written == retold == Judgement(covered=(True, False), mistakes=("Нет результата.",), comment="")
+    first, second = fake_cli.calls()
+    assert _option(first["arguments"], "--system-prompt") == STORY_PROMPT
+    assert "<story>\nWe argued and I fixed it.\n</story>" in first["stdin"]
+    assert _option(second["arguments"], "--system-prompt") == RETOLD_STORY_PROMPT
+    assert "<written_story>\nWe argued and I fixed it.\n</written_story>" in second["stdin"]
+    assert "<retelling>\nI fixed it.\n</retelling>" in second["stdin"]
+    assert "never add facts" in STORY_PROMPT

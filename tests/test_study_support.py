@@ -1,0 +1,148 @@
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Term, Verification
+from content_scraper.study.engine import StudyEngine
+from content_scraper.study.lessons import LessonStore, Source
+from content_scraper.study.state import LearnerState, TopicChoice
+from content_scraper.study.tutor import Judgement, LessonDraft
+
+MORNING = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+
+
+def card(
+    card_id: str,
+    *,
+    topic: str = "Go",
+    subtopic: str | None = "map",
+    kind: CardKind = CardKind.THEORY,
+    question: str | None = None,
+    answer: str | None = None,
+    key_points: tuple[str, ...] = ("first point", "second point"),
+    terms: tuple[str, ...] = (),
+    asked: int = 1,
+    verification: Verification = Verification.CONFIRMED,
+    common_mistake: str | None = None,
+) -> Card:
+    return Card(
+        id=card_id,
+        origin=Origin.INTERVIEW,
+        kind=kind,
+        topic=topic,
+        subtopic=subtopic,
+        language="en",
+        question=question or f"Question of {card_id}?",
+        answer=answer or f"Reference answer of {card_id}.",
+        key_points=key_points,
+        follow_ups=(),
+        common_mistake=common_mistake,
+        terms=tuple(Term(name=name, explanation=f"What {name} means.") for name in terms),
+        verification=verification,
+        sources=("https://docs.example.test/page",),
+        occurrences=tuple(
+            Occurrence(
+                post_id=f"post-{number}",
+                asked_on=date(2026, 1, 1 + number),
+                title=f"Made-up interview {number}",
+                url=f"https://example.test/posts/{number}",
+                company=None,
+                stage=None,
+                outcome=Outcome.UNKNOWN,
+            )
+            for number in range(asked)
+        ),
+        note_url=None,
+    )
+
+
+class Clock:
+    def __init__(self, start: datetime = MORNING):
+        self.moment = start
+
+    def __call__(self) -> datetime:
+        return self.moment
+
+    def advance(self, **delta: float) -> None:
+        self.moment += timedelta(**delta)
+
+
+class ScriptedTutor:
+    def __init__(self):
+        self.lessons_written: list[tuple[str, ...]] = []
+        self.retellings: list[str] = []
+        self.answers: list[tuple[str, str]] = []
+        self.stories: list[tuple[str, str]] = []
+        self.retold: list[tuple[str, str, str]] = []
+        self.fail_next: Exception | None = None
+
+    def write_lesson(self, topic: str, subtopic: str | None, cards: Sequence[Card]) -> LessonDraft:
+        self._maybe_fail()
+        ids = tuple(card.id for card in cards)
+        self.lessons_written.append(ids)
+        return LessonDraft(
+            text=f"Lesson {len(self.lessons_written)} about {subtopic} for {', '.join(ids)}.",
+            sources=(Source(title="Made-up documentation", url="https://docs.example.test/page"),),
+            disagreements=(),
+        )
+
+    def hear_retelling(self, lesson: str, cards: Sequence[Card], retelling: str) -> str:
+        self._maybe_fail()
+        self.retellings.append(retelling)
+        return f"Feedback on: {retelling}"
+
+    def judge_answer(self, card: Card, answer: str) -> Judgement:
+        self._maybe_fail()
+        self.answers.append((card.id, answer))
+        return marks(answer)
+
+    def review_story(self, card: Card, story: str) -> Judgement:
+        self._maybe_fail()
+        self.stories.append((card.id, story))
+        return marks(story.split()[-1])
+
+    def judge_retold_story(self, card: Card, story: str, retelling: str) -> Judgement:
+        self._maybe_fail()
+        self.retold.append((card.id, story, retelling))
+        return marks(retelling.split()[-1])
+
+    def _maybe_fail(self) -> None:
+        if self.fail_next is not None:
+            error, self.fail_next = self.fail_next, None
+            raise error
+
+
+def marks(text: str) -> Judgement:
+    signs = [sign for sign in text if sign in "+-"]
+    return Judgement(
+        covered=tuple(sign == "+" for sign in signs),
+        mistakes=("A wrong statement.",) if "!" in text else (),
+        comment=f"Comment on {text}",
+    )
+
+
+class Study:
+    def __init__(self, directory: Path, cards: Sequence[Card], clock: Clock | None = None, tutor: ScriptedTutor | None = None):
+        self.directory = directory
+        self.clock = clock or Clock()
+        self.tutor = tutor or ScriptedTutor()
+        self.notices: list[str] = []
+        self.state = LearnerState(directory)
+        self.lessons = LessonStore(directory)
+        self.engine = self.engine_for(cards)
+
+    def engine_for(self, cards: Sequence[Card]) -> StudyEngine:
+        self.engine = StudyEngine(
+            cards,
+            self.state,
+            self.lessons,
+            self.tutor,
+            now=self.clock,
+            timer=lambda: 0.0,
+            zone=UTC,
+            notify=self.notices.append,
+        )
+        return self.engine
+
+    def choose(self, *topics: str) -> None:
+        self.state.choose_topics([TopicChoice(topic=topic, subtopics=None) for topic in topics])

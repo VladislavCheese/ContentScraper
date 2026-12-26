@@ -5,6 +5,7 @@ description = "Turns material from sources the owner is subscribed to into notes
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.25.0",
+    "fsrs>=6.3.4",
     "httpx>=0.27",
     "json5>=0.9",
     "mlx-whisper>=0.4.3",
