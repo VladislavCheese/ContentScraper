@@ -13,7 +13,7 @@ from content_scraper.study.state import LearnerState, Stage, Step
 CARD = card("q-1", key_points=("first", "second", "third"))
 
 
-def _record(directory, covered, at=MORNING, mistakes=(), member=CARD) -> RecordedResult:
+def _record(directory, covered, at=MORNING, mistakes=(), member=CARD, key=None) -> RecordedResult:
     return record_external_result(
         directory,
         member,
@@ -22,6 +22,7 @@ def _record(directory, covered, at=MORNING, mistakes=(), member=CARD) -> Recorde
         mistakes=mistakes,
         at=at,
         source="interview",
+        key=key,
     )
 
 
@@ -114,3 +115,79 @@ def test_the_interviewer_can_read_the_story_the_owner_wrote(tmp_path):
     study.engine.reply("I fixed the build myself. +")
 
     assert owner_story(tmp_path / "study", "soft-1") == "I fixed the build myself. +"
+
+
+def test_a_result_recorded_under_a_key_is_recorded_once(tmp_path):
+    first = _record(tmp_path / "study", (True, True, True), key="interview:session-1:3")
+    after_first = LearnerState(tmp_path / "study").get("q-1")
+
+    second = _record(tmp_path / "study", (False, False, False), at=MORNING + timedelta(hours=1), key="interview:session-1:3")
+
+    state = LearnerState(tmp_path / "study")
+    assert not first.repeated and second.repeated
+    assert (second.rating, second.stage, second.due, second.back_to_lesson) == (first.rating, first.stage, first.due, first.back_to_lesson)
+    assert state.get("q-1") == after_first
+    (entry,) = state.reviews()
+    assert entry.external_key == "interview:session-1:3" and entry.grade is Rating.Good
+
+
+def test_results_under_different_keys_and_without_a_key_are_all_recorded(tmp_path):
+    _record(tmp_path / "study", (True, True, True), key="interview:session-1:3")
+    _record(tmp_path / "study", (True, True, True), at=MORNING + timedelta(minutes=10), key="interview:session-2:1")
+    _record(tmp_path / "study", (True, True, True), at=MORNING + timedelta(days=5))
+    _record(tmp_path / "study", (True, True, True), at=MORNING + timedelta(days=30))
+
+    assert [entry.external_key for entry in LearnerState(tmp_path / "study").reviews()] == [
+        "interview:session-1:3",
+        "interview:session-2:1",
+        None,
+        None,
+    ]
+
+
+def test_a_repeat_reports_the_card_as_it_stands_now(tmp_path):
+    first = _record(tmp_path / "study", (True, True, True), key="interview:session-1:3")
+    later = _record(tmp_path / "study", (True, True, True), at=MORNING + timedelta(minutes=10), key="interview:session-1:4")
+
+    repeat = _record(tmp_path / "study", (True, True, True), at=MORNING + timedelta(days=1), key="interview:session-1:3")
+
+    assert repeat.repeated and repeat.rating is first.rating
+    assert (repeat.stage, repeat.due) == (later.stage, later.due)
+
+
+def test_a_blank_key_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="key"):
+        _record(tmp_path / "study", (True, True, True), key=" ")
+
+    assert not (tmp_path / "study").exists()
+
+
+def test_an_external_result_says_whether_the_answer_was_spoken(tmp_path):
+    record_external_result(
+        tmp_path / "study", CARD, answer="said aloud", covered=(True, True, True), mistakes=(), at=MORNING, source="interview", spoken=True
+    )
+    _record(tmp_path / "study", (True, True, True), at=MORNING + timedelta(minutes=10))
+
+    assert [entry.spoken for entry in LearnerState(tmp_path / "study").reviews()] == [True, False]
+
+
+def test_reading_a_story_creates_nothing(tmp_path):
+    assert owner_story(tmp_path / "study", "soft-1") is None
+    assert not (tmp_path / "study").exists()
+
+    (tmp_path / "empty").mkdir()
+
+    assert owner_story(tmp_path / "empty", "soft-1") is None
+    assert list((tmp_path / "empty").iterdir()) == []
+
+
+def test_reading_a_story_does_not_change_the_state_file(tmp_path):
+    state = LearnerState(tmp_path / "study")
+    state.sync([CARD])
+    state.save_story("q-1", "My own story.")
+    state.close()
+    before = sorted((path.name, path.read_bytes()) for path in (tmp_path / "study").iterdir())
+
+    assert owner_story(tmp_path / "study", "q-1") == "My own story."
+    assert owner_story(tmp_path / "study", "unknown") is None
+    assert sorted((path.name, path.read_bytes()) for path in (tmp_path / "study").iterdir()) == before

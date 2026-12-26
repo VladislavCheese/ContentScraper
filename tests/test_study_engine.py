@@ -1,13 +1,14 @@
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 from fsrs import Rating
-from test_study_support import MORNING, Study, card
+from test_study_support import MORNING, ScriptedTutor, Study, card
 
 from content_scraper.cards import CardKind, fingerprint
-from content_scraper.study.engine import LESSON_CARDS, NoTopicsChosen, Waiting
-from content_scraper.study.state import Stage, Step
-from content_scraper.study.tutor import TutorError
+from content_scraper.study import record_external_result, texts
+from content_scraper.study.engine import LESSON_CARDS, SKIP_COMMAND, STOP_COMMAND, NoTopicsChosen, StudyEngine, Waiting
+from content_scraper.study.state import LearnerState, Stage, Step
+from content_scraper.study.tutor import LessonDraft, TutorError
 
 MAP_CARDS = [
     card("map-1", question="How is a map built?", answer="Buckets of eight slots.", key_points=("buckets", "grows by doubling"), asked=3),
@@ -499,3 +500,251 @@ def test_the_story_command_means_nothing_on_a_technical_card(tmp_path):
 
     assert turn.waiting is Waiting.RETELLING
     assert "только на поведенческом" in _text(turn)
+
+
+def test_a_turn_says_which_language_the_reply_is_expected_in_and_what_to_hint_to_speech_recognition(tmp_path):
+    cards = [
+        card("map-1", question="How is a map built?", key_points=("buckets", "doubling"), terms=("bucket", "load factor")),
+        card("map-2", question="Is a map safe for concurrent writes?", key_points=("no", "fatal error"), terms=("sync.Map", "bucket")),
+    ]
+    study = _study(tmp_path, cards)
+
+    lesson = study.engine.start()
+
+    (stored,) = study.lessons.all()
+    assert lesson.said == () and len(lesson.asks) == 2
+    assert lesson.language == "ru"
+    assert lesson.speech_hints == ("bucket", "load factor", "sync.Map", "map")
+    assert lesson.lesson_key == stored.key
+
+    question = study.engine.reply("my retelling")
+
+    assert question.said == (question.messages[0],) and question.asks == (question.messages[-1],)
+    assert "Feedback on" in question.said[0] and question.asks[0].endswith("How is a map built?")
+    assert question.language == "en"
+    assert question.speech_hints == ("bucket", "load factor", "map")
+    assert question.lesson_key == stored.key
+
+    end = study.engine.reply("++")
+    end = study.engine.reply("++")
+
+    assert end.asks == () and end.language is None and end.speech_hints == () and end.lesson_key is None
+
+
+class NamingTutor(ScriptedTutor):
+    def write_lesson(self, topic, subtopic, cards):
+        draft = super().write_lesson(topic, subtopic, cards)
+        return LessonDraft(text="Про `hmap` и `runtime.mapassign`, а ещё `x := 1` и `load factor`.", sources=draft.sources, disagreements=())
+
+
+def test_names_the_lesson_puts_in_backticks_are_hinted_too(tmp_path):
+    study = Study(tmp_path / "study", MAP_CARDS, tutor=NamingTutor())
+    study.choose("Go")
+
+    lesson = study.engine.start()
+
+    assert lesson.speech_hints == ("map", "hmap", "runtime.mapassign", "load factor")
+
+
+def test_a_review_question_belongs_to_no_lesson(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    _teach(study, ["++", "++"])
+    study.clock.advance(minutes=11)
+
+    review = study.engine.start()
+
+    assert review.waiting is Waiting.ANSWER and review.lesson_key is None and review.language == "en"
+
+
+def test_a_spoken_reply_is_checked_by_the_tutor_for_speech_and_logged_as_spoken(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+
+    study.engine.reply("retold aloud", spoken=True)
+    study.engine.reply("++ said aloud", spoken=True)
+    study.engine.reply("++ typed")
+
+    assert study.tutor.heard_aloud == ["retold aloud", "++ said aloud"]
+    assert study.tutor.answers == [("map-1", "++ said aloud"), ("map-2", "++ typed")]
+    spoken = {(entry.card_id, entry.step): entry.spoken for entry in study.state.reviews()}
+    assert spoken == {
+        ("map-1", Step.EXPLAIN): True,
+        ("map-2", Step.EXPLAIN): True,
+        ("map-1", Step.QUESTION): True,
+        ("map-2", Step.QUESTION): False,
+    }
+
+
+def test_a_session_is_resumed_after_a_restart_at_the_question_it_stopped_on_and_counts_what_came_before(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+    study.engine.reply("my retelling")
+    shown = study.engine.reply("+- partly")
+    assert shown.card_id == "map-2" and study.engine.unfinished
+
+    again = study.restarted(MAP_CARDS)
+    resumed = again.engine.resume()
+
+    assert resumed.said == () and resumed.asks == shown.asks
+    assert (resumed.waiting, resumed.card_id, resumed.language, resumed.speech_hints, resumed.lesson_key) == (
+        shown.waiting,
+        shown.card_id,
+        shown.language,
+        shown.speech_hints,
+        shown.lesson_key,
+    )
+
+    end = again.engine.reply("++ all of it")
+
+    assert end.waiting is None and not again.engine.unfinished
+    assert "Good 1" in end.messages[-1] and "Hard 1" in end.messages[-1]
+    assert again.tutor.lessons_written == [("map-1", "map-2")]
+    assert again.engine.resume() is None
+
+
+def test_a_session_is_resumed_at_the_lesson_without_writing_it_again(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    shown = study.engine.start()
+
+    again = study.restarted(MAP_CARDS)
+    resumed = again.engine.resume()
+
+    assert resumed.waiting is Waiting.RETELLING and resumed.asks == shown.asks
+    assert again.tutor.lessons_written == [("map-1", "map-2")]
+    assert again.engine.reply("my retelling").card_id == "map-1"
+
+
+def test_a_resumed_session_keeps_what_was_set_aside_and_how_many_lessons_a_card_has_seen(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+    study.engine.reply("my retelling")
+    study.engine.reply(SKIP_COMMAND)
+    study.engine.reply("-- nothing")
+    study.engine.reply("my retelling again")
+
+    again = study.restarted(MAP_CARDS)
+    resumed = again.engine.resume()
+    end = again.engine.reply("-- nothing again")
+
+    assert resumed.card_id == "map-2"
+    assert texts.SET_ASIDE in end.messages and end.waiting is None
+    assert "Again 2" in end.messages[-1]
+
+
+def test_a_behavioural_session_is_resumed_at_the_story_review_and_not_at_the_question(tmp_path):
+    study = _study(tmp_path, [STORY_CARD])
+    study.engine.start()
+    shown = study.engine.reply("We argued about a review and I fixed the build +++")
+    assert shown.waiting is Waiting.STORY_REVISION
+
+    again = study.restarted([STORY_CARD])
+    resumed = again.engine.resume()
+
+    assert resumed.waiting is Waiting.STORY_REVISION and resumed.asks == shown.asks
+    assert again.engine.reply("дальше").waiting is Waiting.RETOLD_STORY
+
+
+def test_nothing_is_resumed_before_a_session_or_after_it_ended(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+
+    assert study.engine.resume() is None and not study.engine.unfinished
+
+    study.engine.start()
+    study.engine.reply(STOP_COMMAND)
+
+    assert study.restarted(MAP_CARDS).engine.resume() is None
+
+
+def test_starting_anew_drops_the_unfinished_session(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+    study.engine.reply("my retelling")
+    study.engine.reply("-- nothing")
+    again = study.restarted(MAP_CARDS)
+
+    again.engine.start()
+    end = again.engine.reply(STOP_COMMAND)
+
+    assert "Again" not in end.messages[-1]
+
+
+def test_a_step_whose_card_changed_meanwhile_is_not_resumed_and_the_session_goes_on(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+    study.engine.reply("my retelling")
+    study.engine.reply("++ all")
+    reworded = [MAP_CARDS[0], card("map-2", question="Can two goroutines write to a map?", key_points=("no", "fatal error"))]
+
+    again = study.restarted(reworded)
+    resumed = again.engine.resume()
+
+    assert resumed.said == (texts.STEP_GONE,)
+    assert resumed.waiting is Waiting.RETELLING
+    assert again.tutor.lessons_written[-1] == ("map-2",)
+    again.engine.reply("my retelling")
+    assert "Good 2" in again.engine.reply("++ all").messages[-1]
+
+
+def test_a_question_answered_elsewhere_meanwhile_is_not_asked_again_on_resume(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+    study.engine.reply("my retelling")
+    assert study.engine.reply("++ all").card_id == "map-2"
+    study.state.close()
+    record_external_result(
+        study.directory, MAP_CARDS[1], answer="said at the interview", covered=(True, True), mistakes=(), at=study.clock(), source="interview"
+    )
+
+    resumed = Study(study.directory, MAP_CARDS, study.clock, study.tutor).engine.resume()
+
+    assert resumed.said[0] == texts.STEP_GONE and resumed.waiting is None
+
+
+def test_a_failed_model_call_leaves_the_saved_step_in_place(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+    shown = study.engine.reply("my retelling")
+    study.tutor.fail_next = TutorError("the model did not answer")
+    with pytest.raises(TutorError):
+        study.engine.reply("++ all")
+
+    resumed = study.restarted(MAP_CARDS).engine.resume()
+
+    assert resumed.asks == shown.asks and resumed.card_id == "map-1"
+
+
+def test_a_saved_session_of_another_version_is_an_error(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+    study.state.save_session(study.state.saved_session().replace('"version":1', '"version":7'))
+
+    with pytest.raises(ValueError, match="version 7"):
+        study.engine.resume()
+
+
+def test_a_retired_card_named_to_the_engine_hands_its_schedule_over_before_the_session(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    _teach(study, ["++", "++"])
+    merged = card("map-merged", question="How is a map built and is it safe?", key_points=("buckets", "not safe"))
+    study.state.close()
+    state = LearnerState(study.directory)
+
+    engine = StudyEngine(
+        [merged],
+        state,
+        study.lessons,
+        study.tutor,
+        now=study.clock,
+        timer=lambda: 0.0,
+        zone=UTC,
+        notify=study.notices.append,
+        retired={"map-1": "map-merged", "map-2": "map-merged"},
+    )
+
+    assert engine.synced.handed_over == (("map-1", "map-merged"), ("map-2", "map-merged"))
+    assert state.get("map-merged").stage is Stage.LEARNING and state.get("map-merged").changed
+    lesson = engine.start()
+    assert lesson.waiting is Waiting.RETELLING and study.tutor.lessons_written[-1] == ("map-merged",)
+    engine.reply("my retelling")
+    assert "Good 1" in engine.reply("++").messages[-1]
+    assert len([entry for entry in state.reviews() if entry.card_id == "map-merged"]) == 6

@@ -1,28 +1,42 @@
+import re
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, tzinfo
 from enum import StrEnum
 from pathlib import Path
 
 from fsrs import Rating
+from pydantic import BaseModel, ConfigDict
 
-from content_scraper.cards import CARDS_FILE, Card, CardKind, fingerprint, load_cards
+from content_scraper.cards import CARDS_FILE, Card, CardKind, Verification, fingerprint, load_cards
 from content_scraper.study import texts
 from content_scraper.study.external import STUDY_DIRECTORY
 from content_scraper.study.lessons import CoveredCard, Lesson, LessonStore, lesson_key
 from content_scraper.study.plan import Group, Plan, build_plan
 from content_scraper.study.schedule import rating_for, recalled_in_full
-from content_scraper.study.state import CardState, LearnerState, ReviewEntry, Step, SyncReport, point_results
+from content_scraper.study.state import (
+    NOTHING_RETIRED,
+    CardState,
+    LearnerState,
+    ReviewEntry,
+    Step,
+    SyncReport,
+    point_results,
+)
 from content_scraper.study.tutor import Judgement, Tutor, TutorError
 
 LESSON_CARDS = 5
 LESSONS_PER_CARD_IN_SESSION = 2
+LESSON_LANGUAGE = "ru"
+SPEECH_HINTS = 40
 STUDY_SOURCE = "study"
 STOP_COMMAND = "/stop"
 SKIP_COMMAND = "/skip"
 REWRITE_STORY_COMMAND = "/story"
 KEEP_STORY_WORDS = ("дальше", "далее", "next", "/next")
+SESSION_VERSION = 1
+NAME_IN_BACKTICKS = re.compile(r"`([A-Za-z][\w.]*(?: [A-Za-z][\w.]*)?)`")
 
 
 class NoTopicsChosen(Exception):
@@ -39,9 +53,17 @@ class Waiting(StrEnum):
 
 @dataclass(frozen=True)
 class Turn:
-    messages: tuple[str, ...]
+    said: tuple[str, ...]
+    asks: tuple[str, ...]
     waiting: Waiting | None
     card_id: str | None
+    language: str | None
+    speech_hints: tuple[str, ...]
+    lesson_key: str | None
+
+    @property
+    def messages(self) -> tuple[str, ...]:
+        return (*self.said, *self.asks)
 
 
 @dataclass
@@ -49,6 +71,36 @@ class _Block:
     lesson: Lesson | None
     cards: tuple[Card, ...]
     to_ask: list[Card]
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class _Asked(_Frozen):
+    waiting: Waiting
+    card_id: str | None
+    asks: tuple[str, ...]
+    language: str
+    speech_hints: tuple[str, ...]
+    lesson_key: str | None
+
+
+class _SavedBlock(_Frozen):
+    lesson_key: str | None
+    cards: tuple[str, ...]
+    to_ask: tuple[str, ...]
+
+
+class _SavedSession(_Frozen):
+    version: int
+    asked: _Asked
+    block: _SavedBlock | None
+    set_aside: tuple[str, ...]
+    lessons_seen: dict[str, int]
+    grades: dict[int, int]
+    wording: dict[str, str]
+    reviewed_at: datetime | None
 
 
 class StudyEngine:
@@ -63,8 +115,10 @@ class StudyEngine:
         timer: Callable[[], float],
         zone: tzinfo,
         notify: Callable[[str], None],
+        retired: Mapping[str, str] = NOTHING_RETIRED,
     ):
         self._cards = tuple(cards)
+        self._by_id = {card.id: card for card in self._cards}
         self._state = state
         self._lessons = lessons
         self._tutor = tutor
@@ -72,17 +126,16 @@ class StudyEngine:
         self._timer = timer
         self._zone = zone
         self._notify = notify
-        self._waiting: Waiting | None = None
+        self._asked: _Asked | None = None
         self._block: _Block | None = None
-        self._current: Card | None = None
         self._set_aside: set[str] = set()
         self._lessons_seen: Counter[str] = Counter()
         self._grades: Counter[Rating] = Counter()
-        self.synced: SyncReport = state.sync(self._cards)
+        self.synced: SyncReport = state.sync(self._cards, retired)
 
     @property
     def waiting(self) -> Waiting | None:
-        return self._waiting
+        return None if self._asked is None else self._asked.waiting
 
     @property
     def cards(self) -> tuple[Card, ...]:
@@ -108,50 +161,81 @@ class StudyEngine:
     def new_left_today(self) -> int:
         return max(0, self._state.new_per_day() - self._state.introduced_on(self._today()))
 
+    @property
+    def unfinished(self) -> bool:
+        return self._state.saved_session() is not None
+
     def start(self) -> Turn:
-        self._waiting = None
+        self._state.forget_session()
+        self._asked = None
         self._block = None
-        self._current = None
         self._set_aside = set()
         self._lessons_seen = Counter()
         self._grades = Counter()
         return self._advance([])
 
-    def reply(self, text: str) -> Turn:
-        if self._waiting is None:
-            raise RuntimeError("the session is not waiting for a reply: call start first")
+    def resume(self) -> Turn | None:
+        stored = self._state.saved_session()
+        if stored is None:
+            return None
+        saved = _SavedSession.model_validate_json(stored)
+        if saved.version != SESSION_VERSION:
+            raise ValueError(f"saved study session of version {saved.version}, expected {SESSION_VERSION}")
+        self._set_aside = set(saved.set_aside)
+        self._lessons_seen = Counter(saved.lessons_seen)
+        self._grades = Counter({Rating(value): count for value, count in saved.grades.items()})
+        if not self._still_stands(saved):
+            self._asked = None
+            self._block = None
+            return self._advance([texts.STEP_GONE])
+        self._asked = saved.asked
+        self._block = None
+        if saved.block is not None:
+            self._block = _Block(
+                lesson=None if saved.block.lesson_key is None else self._lessons.by_key(saved.block.lesson_key),
+                cards=tuple(self._by_id[card_id] for card_id in saved.block.cards),
+                to_ask=[self._by_id[card_id] for card_id in saved.block.to_ask],
+            )
+        return self._turn((), saved.asked.asks)
+
+    def reply(self, text: str, *, spoken: bool = False) -> Turn:
+        if self._asked is None:
+            raise RuntimeError("the session is not waiting for a reply: call start or resume first")
+        waiting = self._asked.waiting
         said = text.strip()
-        if said.casefold() == STOP_COMMAND:
+        command = said.casefold()
+        if command == STOP_COMMAND:
             return self._finish([])
-        if said.casefold() == SKIP_COMMAND:
+        if command == SKIP_COMMAND:
             return self._skip()
-        if said.casefold() == REWRITE_STORY_COMMAND:
-            if self._waiting is not Waiting.RETOLD_STORY:
-                return Turn(messages=(texts.STORY_ONLY_ON_BEHAVIOURAL,), waiting=self._waiting, card_id=self._card_id())
-            return self._begin_story(self._asked(), [])
+        if command == REWRITE_STORY_COMMAND:
+            if waiting is not Waiting.RETOLD_STORY:
+                return self._turn((texts.STORY_ONLY_ON_BEHAVIOURAL,), ())
+            return self._begin_story(self._card(), [])
         if not said:
-            return Turn(messages=(texts.EMPTY_REPLY,), waiting=self._waiting, card_id=self._card_id())
-        if self._waiting is Waiting.RETELLING:
-            return self._heard_retelling(said)
-        if self._waiting is Waiting.ANSWER:
-            return self._heard_answer(said)
-        if self._waiting is Waiting.STORY:
-            return self._heard_story(said)
-        if self._waiting is Waiting.STORY_REVISION:
+            return self._turn((texts.EMPTY_REPLY,), ())
+        if waiting is Waiting.RETELLING:
+            return self._heard_retelling(said, spoken)
+        if waiting is Waiting.ANSWER:
+            return self._heard_answer(said, spoken)
+        if waiting is Waiting.STORY:
+            return self._heard_story(said, spoken)
+        if waiting is Waiting.STORY_REVISION:
             if said.casefold().rstrip(".!") in KEEP_STORY_WORDS:
                 return self._ask_to_retell_story()
-            return self._heard_story(said)
-        return self._heard_retold_story(said)
+            return self._heard_story(said, spoken)
+        return self._heard_retold_story(said, spoken)
 
     def prepare_lessons(self, limit: int) -> Iterator[Lesson]:
         plan = self.plan()
         written = 0
         for group in (*plan.relearn, *plan.new):
-            uncovered = [card for card in _technical(group.cards) if self._lessons.covering(card) is None]
-            for start in range(0, len(uncovered), LESSON_CARDS):
+            for cards in lesson_groups(group.cards, self._lessons):
+                if self._lessons.covering(cards[0]) is not None:
+                    continue
                 if written == limit:
                     return
-                yield self._write_lesson(uncovered[start : start + LESSON_CARDS])
+                yield self._write_lesson(cards)
                 written += 1
 
     def _advance(self, said: list[str]) -> Turn:
@@ -174,25 +258,22 @@ class StudyEngine:
         first = group.cards[0]
         if first.kind is CardKind.BEHAVIOURAL:
             return self._begin_story(first, said)
-        lesson, cards = self._lesson_block(_technical(group.cards))
+        cards = lesson_groups(group.cards, self._lessons)[0]
+        lesson = self._lessons.covering(cards[0])
+        if lesson is None:
+            self._notify(texts.WRITING_LESSON)
+            lesson = self._write_lesson(cards)
         for card in cards:
             self._lessons_seen[card.id] += 1
         self._block = _Block(lesson=lesson, cards=cards, to_ask=[])
-        self._current = None
-        self._waiting = Waiting.RETELLING
-        return Turn(
-            messages=(*said, texts.lesson(lesson, len(cards)), texts.ASK_TO_RETELL),
-            waiting=self._waiting,
-            card_id=None,
+        return self._asks(
+            said,
+            (texts.lesson(lesson, len(cards)), texts.ASK_TO_RETELL),
+            Waiting.RETELLING,
+            None,
+            LESSON_LANGUAGE,
+            _speech_hints(cards, lesson.text),
         )
-
-    def _lesson_block(self, cards: tuple[Card, ...]) -> tuple[Lesson, tuple[Card, ...]]:
-        written = self._lessons.covering(cards[0])
-        if written is not None:
-            return written, tuple(card for card in cards if written.covers_card(card))
-        uncovered = tuple(card for card in cards if self._lessons.covering(card) is None)[:LESSON_CARDS]
-        self._notify(texts.WRITING_LESSON)
-        return self._write_lesson(uncovered), uncovered
 
     def _write_lesson(self, cards: Sequence[Card]) -> Lesson:
         started = self._timer()
@@ -211,78 +292,74 @@ class StudyEngine:
         self._lessons.save(lesson)
         return lesson
 
-    def _heard_retelling(self, retelling: str) -> Turn:
+    def _heard_retelling(self, retelling: str, spoken: bool) -> Turn:
         block = self._block
         if block is None or block.lesson is None:
             raise RuntimeError("a retelling arrived without a lesson")
         self._notify(texts.HEARING_RETELLING)
         started = self._timer()
-        feedback = self._tutor.hear_retelling(block.lesson.text, block.cards, retelling)
+        feedback = self._listener(spoken).hear_retelling(block.lesson.text, block.cards, retelling)
         seconds = self._timer() - started
         for card in block.cards:
-            self._log(card, Step.EXPLAIN, retelling, None, (), None, feedback, seconds)
+            self._state.log(self._entry(card, Step.EXPLAIN, retelling, None, (), None, feedback, seconds, spoken))
         self._state.mark_explained(block.cards, self._today())
         block.to_ask = list(block.cards)
         return self._advance([texts.retelling_feedback(feedback, len(block.cards))])
 
     def _ask(self, card: Card, said: list[str]) -> Turn:
-        self._current = card
         if card.kind is CardKind.BEHAVIOURAL:
-            self._waiting = Waiting.RETOLD_STORY
-            return Turn(messages=(*said, texts.behavioural_question(card)), waiting=self._waiting, card_id=card.id)
-        self._waiting = Waiting.ANSWER
-        return Turn(messages=(*said, texts.question(card)), waiting=self._waiting, card_id=card.id)
+            return self._asks(said, (texts.behavioural_question(card),), Waiting.RETOLD_STORY, card, card.language, _speech_hints((card,)))
+        return self._asks(said, (texts.question(card),), Waiting.ANSWER, card, card.language, _speech_hints((card,)))
 
-    def _heard_answer(self, answer: str) -> Turn:
-        card = self._asked()
+    def _heard_answer(self, answer: str, spoken: bool) -> Turn:
+        card = self._card()
         self._notify(texts.CHECKING_ANSWER)
         started = self._timer()
-        judgement = self._tutor.judge_answer(card, answer)
+        judgement = self._listener(spoken).judge_answer(card, answer)
         seconds = self._timer() - started
-        return self._graded(card, answer, judgement, seconds, card.answer)
+        return self._graded(card, answer, judgement, seconds, card.answer, spoken)
 
     def _begin_story(self, card: Card, said: list[str]) -> Turn:
         self._lessons_seen[card.id] += 1
         self._block = _Block(lesson=None, cards=(card,), to_ask=[])
-        self._current = card
         story = self._state.get(card.id).story
-        self._waiting = Waiting.STORY if story is None else Waiting.STORY_REVISION
-        return Turn(messages=(*said, texts.story_brief(card, story)), waiting=self._waiting, card_id=card.id)
+        waiting = Waiting.STORY if story is None else Waiting.STORY_REVISION
+        return self._asks(said, (texts.story_brief(card, story),), waiting, card, card.language, _speech_hints((card,)))
 
-    def _heard_story(self, story: str) -> Turn:
-        card = self._asked()
+    def _heard_story(self, story: str, spoken: bool) -> Turn:
+        card = self._card()
         self._notify(texts.CHECKING_ANSWER)
         started = self._timer()
-        judgement = self._checked(card, self._tutor.review_story(card, story))
+        judgement = self._checked(card, self._listener(spoken).review_story(card, story))
         seconds = self._timer() - started
         self._state.save_story(card.id, story)
         self._state.mark_explained((card,), self._today())
-        self._log(card, Step.STORY, story, judgement.covered, judgement.mistakes, None, judgement.comment, seconds)
-        self._waiting = Waiting.STORY_REVISION
-        return Turn(messages=(texts.story_review(card, judgement),), waiting=self._waiting, card_id=card.id)
+        self._state.log(
+            self._entry(card, Step.STORY, story, judgement.covered, judgement.mistakes, None, judgement.comment, seconds, spoken)
+        )
+        return self._asks([], (texts.story_review(card, judgement),), Waiting.STORY_REVISION, card, card.language, _speech_hints((card,)))
 
     def _ask_to_retell_story(self) -> Turn:
-        card = self._asked()
-        self._waiting = Waiting.RETOLD_STORY
-        return Turn(messages=(texts.retell_story_now(card),), waiting=self._waiting, card_id=card.id)
+        card = self._card()
+        return self._asks([], (texts.retell_story_now(card),), Waiting.RETOLD_STORY, card, card.language, _speech_hints((card,)))
 
-    def _heard_retold_story(self, retelling: str) -> Turn:
-        card = self._asked()
+    def _heard_retold_story(self, retelling: str, spoken: bool) -> Turn:
+        card = self._card()
         story = self._state.get(card.id).story
         if story is None:
             raise RuntimeError(f"card {card.id} has no stored story to compare the retelling with")
         self._notify(texts.CHECKING_ANSWER)
         started = self._timer()
-        judgement = self._tutor.judge_retold_story(card, story, retelling)
+        judgement = self._listener(spoken).judge_retold_story(card, story, retelling)
         seconds = self._timer() - started
-        return self._graded(card, retelling, judgement, seconds, story)
+        return self._graded(card, retelling, judgement, seconds, story, spoken)
 
-    def _graded(self, card: Card, answer: str, judgement: Judgement, seconds: float, reference: str) -> Turn:
+    def _graded(self, card: Card, answer: str, judgement: Judgement, seconds: float, reference: str, spoken: bool) -> Turn:
         judgement = self._checked(card, judgement)
         before = self._state.get(card.id)
         rating = rating_for(judgement.covered, len(judgement.mistakes), recalled_in_full(before.memory, before.last_grade))
-        after = self._state.grade(card, rating, self._now())
-        self._log(card, Step.QUESTION, answer, judgement.covered, judgement.mistakes, rating, judgement.comment, seconds)
+        entry = self._entry(card, Step.QUESTION, answer, judgement.covered, judgement.mistakes, rating, judgement.comment, seconds, spoken)
+        after = self._state.grade_and_log(card, rating, self._now(), entry)
         self._grades[rating] += 1
         said = [texts.graded(card, judgement, rating, reference, _due(after), self._now(), self._zone)]
         if rating is Rating.Again and self._lessons_seen[card.id] >= LESSONS_PER_CARD_IN_SESSION:
@@ -291,17 +368,17 @@ class StudyEngine:
         return self._advance(said)
 
     def _skip(self) -> Turn:
-        if self._waiting is Waiting.RETELLING and self._block is not None:
+        if self.waiting is Waiting.RETELLING and self._block is not None:
             self._set_aside.update(card.id for card in self._block.cards)
             self._block = None
         else:
-            self._set_aside.add(self._asked().id)
+            self._set_aside.add(self._card().id)
         return self._advance([texts.SKIPPED])
 
     def _finish(self, said: list[str]) -> Turn:
-        self._waiting = None
+        self._asked = None
         self._block = None
-        self._current = None
+        self._state.forget_session()
         plan = self.plan()
         summary = texts.session_end(
             grades=self._grades,
@@ -312,7 +389,89 @@ class StudyEngine:
             now=self._now(),
             zone=self._zone,
         )
-        return Turn(messages=(*said, summary), waiting=None, card_id=None)
+        return self._turn((*said, summary), ())
+
+    def _asks(
+        self,
+        said: Sequence[str],
+        asks: tuple[str, ...],
+        waiting: Waiting,
+        card: Card | None,
+        language: str,
+        speech_hints: tuple[str, ...],
+    ) -> Turn:
+        lesson = None if self._block is None else self._block.lesson
+        self._asked = _Asked(
+            waiting=waiting,
+            card_id=None if card is None else card.id,
+            asks=asks,
+            language=language,
+            speech_hints=speech_hints,
+            lesson_key=None if lesson is None else lesson.key,
+        )
+        self._save_session()
+        return self._turn(tuple(said), asks)
+
+    def _turn(self, said: tuple[str, ...], asks: tuple[str, ...]) -> Turn:
+        asked = self._asked
+        if asked is None:
+            return Turn(said=said, asks=asks, waiting=None, card_id=None, language=None, speech_hints=(), lesson_key=None)
+        return Turn(
+            said=said,
+            asks=asks,
+            waiting=asked.waiting,
+            card_id=asked.card_id,
+            language=asked.language,
+            speech_hints=asked.speech_hints,
+            lesson_key=asked.lesson_key,
+        )
+
+    def _save_session(self) -> None:
+        asked = self._asked
+        if asked is None:
+            raise RuntimeError("there is no step to save")
+        block = self._block
+        involved = [] if block is None else list(block.cards)
+        reviewed_at = None
+        if asked.card_id is not None:
+            involved.append(self._by_id[asked.card_id])
+            memory = self._state.get(asked.card_id).memory
+            reviewed_at = None if memory is None else memory.last_review
+        saved = _SavedSession(
+            version=SESSION_VERSION,
+            asked=asked,
+            block=None
+            if block is None
+            else _SavedBlock(
+                lesson_key=None if block.lesson is None else block.lesson.key,
+                cards=tuple(card.id for card in block.cards),
+                to_ask=tuple(card.id for card in block.to_ask),
+            ),
+            set_aside=tuple(sorted(self._set_aside)),
+            lessons_seen=dict(self._lessons_seen),
+            grades={rating.value: count for rating, count in self._grades.items()},
+            wording={card.id: fingerprint(card) for card in involved},
+            reviewed_at=reviewed_at,
+        )
+        self._state.save_session(saved.model_dump_json())
+
+    def _still_stands(self, saved: _SavedSession) -> bool:
+        for card_id, wording in saved.wording.items():
+            card = self._by_id.get(card_id)
+            if card is None or card.verification is Verification.DISPUTED or fingerprint(card) != wording:
+                return False
+        if saved.block is not None and saved.block.lesson_key is not None and self._lessons.by_key(saved.block.lesson_key) is None:
+            return False
+        if saved.asked.card_id is None:
+            return True
+        state = self._state.get(saved.asked.card_id)
+        reviewed_at = None if state.memory is None else state.memory.last_review
+        if reviewed_at != saved.reviewed_at:
+            return False
+        return state.story is not None or saved.asked.waiting not in (Waiting.STORY_REVISION, Waiting.RETOLD_STORY)
+
+    def _listener(self, spoken: bool) -> Tutor:
+        return self._tutor.for_speech() if spoken else self._tutor
 
     def _checked(self, card: Card, judgement: Judgement) -> Judgement:
         if len(judgement.covered) != len(card.key_points):
@@ -321,7 +480,7 @@ class StudyEngine:
             )
         return judgement
 
-    def _log(
+    def _entry(
         self,
         card: Card,
         step: Step,
@@ -331,30 +490,27 @@ class StudyEngine:
         grade: Rating | None,
         feedback: str,
         seconds: float,
-    ) -> None:
-        self._state.log(
-            ReviewEntry(
-                card_id=card.id,
-                at=self._now(),
-                step=step,
-                source=STUDY_SOURCE,
-                fingerprint=fingerprint(card),
-                answer=answer,
-                key_points=() if covered is None else point_results(card, covered),
-                mistakes=tuple(mistakes),
-                grade=grade,
-                feedback=feedback,
-                model_seconds=seconds,
-            )
+        spoken: bool,
+    ) -> ReviewEntry:
+        return ReviewEntry(
+            card_id=card.id,
+            at=self._now(),
+            step=step,
+            source=STUDY_SOURCE,
+            fingerprint=fingerprint(card),
+            answer=answer,
+            key_points=() if covered is None else point_results(card, covered),
+            mistakes=tuple(mistakes),
+            grade=grade,
+            feedback=feedback,
+            model_seconds=seconds,
+            spoken=spoken,
         )
 
-    def _asked(self) -> Card:
-        if self._current is None:
+    def _card(self) -> Card:
+        if self._asked is None or self._asked.card_id is None:
             raise RuntimeError("no card is being asked")
-        return self._current
-
-    def _card_id(self) -> str | None:
-        return None if self._current is None else self._current.id
+        return self._by_id[self._asked.card_id]
 
     def _today(self) -> date:
         return self._now().astimezone(self._zone).date()
@@ -368,6 +524,7 @@ def open_study(
     timer: Callable[[], float],
     zone: tzinfo,
     notify: Callable[[str], None],
+    retired: Mapping[str, str] = NOTHING_RETIRED,
 ) -> StudyEngine:
     cards = load_cards(data_directory / CARDS_FILE).cards
     study_directory = data_directory / STUDY_DIRECTORY
@@ -380,11 +537,44 @@ def open_study(
         timer=timer,
         zone=zone,
         notify=notify,
+        retired=retired,
     )
 
 
-def _technical(cards: Sequence[Card]) -> tuple[Card, ...]:
-    return tuple(card for card in cards if card.kind is not CardKind.BEHAVIOURAL)
+def lesson_groups(cards: Sequence[Card], lessons: LessonStore) -> tuple[tuple[Card, ...], ...]:
+    taught = [card for card in cards if card.kind is not CardKind.BEHAVIOURAL]
+    groups: list[tuple[Card, ...]] = []
+    placed: set[str] = set()
+    uncovered: list[Card] = []
+    for card in taught:
+        if card.id in placed:
+            continue
+        written = lessons.covering(card)
+        if written is None:
+            uncovered.append(card)
+            continue
+        together = tuple(other for other in taught if other.id not in placed and written.covers_card(other))
+        placed.update(other.id for other in together)
+        groups.append(together)
+    first_uncovered = {cards[0].id: cards for cards in _chunks(uncovered)}
+    ordered: list[tuple[Card, ...]] = []
+    for card in taught:
+        if card.id in first_uncovered:
+            ordered.append(first_uncovered[card.id])
+        ordered.extend(group for group in groups if group[0].id == card.id)
+    return tuple(ordered)
+
+
+def _chunks(cards: Sequence[Card]) -> list[tuple[Card, ...]]:
+    return [tuple(cards[start : start + LESSON_CARDS]) for start in range(0, len(cards), LESSON_CARDS)]
+
+
+def _speech_hints(cards: Sequence[Card], lesson_text: str = "") -> tuple[str, ...]:
+    names = [term.name for card in cards for term in card.terms]
+    names.extend(card.subtopic for card in cards if card.subtopic is not None)
+    names.extend(NAME_IN_BACKTICKS.findall(lesson_text))
+    unique = list(dict.fromkeys(name.strip() for name in names if name.strip()))
+    return tuple(unique[:SPEECH_HINTS])
 
 
 def _due(state: CardState) -> datetime:

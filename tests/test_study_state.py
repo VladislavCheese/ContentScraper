@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import timedelta
 
 import pytest
@@ -6,7 +7,7 @@ from test_study_support import MORNING, card
 
 from content_scraper.cards import Verification, fingerprint
 from content_scraper.study.plan import build_plan
-from content_scraper.study.state import DEFAULT_NEW_PER_DAY, LearnerState, Stage, TopicChoice
+from content_scraper.study.state import DEFAULT_NEW_PER_DAY, STATE_FILE, LearnerState, ReviewEntry, Stage, Step, TopicChoice
 
 GO = (TopicChoice(topic="Go", subtopics=None),)
 
@@ -166,3 +167,194 @@ def test_a_time_without_a_zone_is_refused(state):
 
     with pytest.raises(ValueError, match="zone"):
         state.grade(card("q-1"), Rating.Good, MORNING.replace(tzinfo=None))
+
+
+def test_a_state_file_written_before_the_new_columns_is_upgraded_in_place(tmp_path):
+    directory = tmp_path / "study"
+    directory.mkdir()
+    old = sqlite3.connect(directory / STATE_FILE)
+    old.executescript(
+        """
+        CREATE TABLE card_state (card_id TEXT PRIMARY KEY, active INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+            changed INTEGER NOT NULL DEFAULT 0, stage TEXT NOT NULL, back_to_lesson INTEGER NOT NULL DEFAULT 0,
+            fsrs_state INTEGER, fsrs_step INTEGER, stability REAL, difficulty REAL, due TEXT, last_review TEXT,
+            last_grade INTEGER, lapses INTEGER NOT NULL DEFAULT 0, story TEXT, introduced_on TEXT);
+        CREATE TABLE review_log (id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL, at TEXT NOT NULL,
+            step TEXT NOT NULL, source TEXT NOT NULL, fingerprint TEXT NOT NULL, answer TEXT NOT NULL,
+            key_points TEXT NOT NULL, mistakes TEXT NOT NULL, grade INTEGER, feedback TEXT, model_seconds REAL);
+        CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO card_state (card_id, active, fingerprint, stage, story) VALUES ('q-1', 1, 'abc', 'explained', 'My story.');
+        INSERT INTO review_log (card_id, at, step, source, fingerprint, answer, key_points, mistakes, grade)
+            VALUES ('q-1', '2026-03-02T09:00:00+00:00', 'question', 'study', 'abc', 'an answer', '[]', '[]', 3);
+        """
+    )
+    old.commit()
+    old.close()
+
+    state = LearnerState(directory)
+    state.close()
+    state = LearnerState(directory)
+
+    assert state.get("q-1").story == "My story." and state.get("q-1").retired_to is None
+    (entry,) = state.reviews()
+    assert (entry.spoken, entry.external_key, entry.recorded_for, entry.grade) == (False, None, None, Rating.Good)
+    assert state.saved_session() is None
+
+
+def _studied(state: LearnerState, member, *ratings, start=MORNING) -> None:
+    for number, rating in enumerate(ratings):
+        at = start + timedelta(minutes=10 * number)
+        state.grade(member, rating, at)
+        state.log(
+            ReviewEntry(
+                card_id=member.id,
+                at=at,
+                step=Step.QUESTION,
+                source="study",
+                fingerprint=fingerprint(member),
+                answer=f"answer {number}",
+                key_points=(),
+                mistakes=(),
+                grade=rating,
+                feedback=None,
+                model_seconds=None,
+            )
+        )
+
+
+def test_a_retired_card_hands_its_schedule_story_and_history_over_to_its_successor(state):
+    old, successor = card("q-old"), card("q-new", question="A merged question?")
+    state.sync([old])
+    _studied(state, old, Rating.Good, Rating.Good)
+    state.save_story("q-old", "My own story.")
+    before = state.get("q-old")
+
+    report = state.sync([successor], retired={"q-old": "q-new"})
+
+    after = state.get("q-new")
+    assert report.handed_over == (("q-old", "q-new"),)
+    assert report.added == ("q-new",) and report.deactivated == ()
+    assert (after.stage, after.memory, after.last_grade, after.story) == (Stage.REVIEW, before.memory, Rating.Good, "My own story.")
+    assert after.active and after.introduced_on == before.introduced_on
+    retired = state.get("q-old")
+    assert not retired.active and retired.retired_to == "q-new"
+    assert [(entry.card_id, entry.recorded_for, entry.answer) for entry in state.reviews()] == [
+        ("q-new", "q-old", "answer 0"),
+        ("q-new", "q-old", "answer 1"),
+    ]
+
+
+def test_a_successor_worded_differently_goes_to_a_check_before_its_next_review(state):
+    old, successor = card("q-old"), card("q-new", question="A merged question?")
+    state.sync([old])
+    _studied(state, old, Rating.Good, Rating.Good)
+
+    report = state.sync([successor], retired={"q-old": "q-new"})
+
+    assert report.changed == ("q-new",)
+    assert state.get("q-new").changed and state.get("q-new").needs_lesson
+    assert _ids(_plan(state, [successor]).relearn) == ["q-new"]
+    assert not state.grade(successor, Rating.Good, MORNING + timedelta(hours=1)).changed
+
+
+def test_a_successor_with_the_same_wording_is_simply_due_when_the_old_card_was(state):
+    old = card("q-old", question="The same question?", answer="The same answer.")
+    successor = card("q-new", question="The same question?", answer="The same answer.")
+    state.sync([old])
+    _studied(state, old, Rating.Good, Rating.Good)
+
+    report = state.sync([successor], retired={"q-old": "q-new"})
+
+    assert report.changed == () and not state.get("q-new").needs_lesson
+    assert _plan(state, [successor], now=MORNING + timedelta(days=30)).reviews == (successor,)
+
+
+def test_a_handover_happens_once(state):
+    old, successor = card("q-old"), card("q-new")
+    state.sync([old])
+    _studied(state, old, Rating.Good)
+    state.sync([successor], retired={"q-old": "q-new"})
+    _studied(state, successor, Rating.Good, start=MORNING + timedelta(hours=1))
+    moved_on = state.get("q-new")
+
+    report = state.sync([successor], retired={"q-old": "q-new"})
+
+    assert report.handed_over == ()
+    assert state.get("q-new") == moved_on
+    assert len(state.reviews()) == 2
+
+
+def test_a_chain_of_retired_cards_ends_at_the_last_successor(state):
+    first, last = card("q-a"), card("q-c")
+    state.sync([first])
+    _studied(state, first, Rating.Good)
+
+    report = state.sync([last], retired={"q-a": "q-b", "q-b": "q-c"})
+
+    assert report.handed_over == (("q-a", "q-c"),)
+    assert state.get("q-c").stage is Stage.LEARNING and state.get("q-a").retired_to == "q-c"
+
+
+def test_when_both_cards_were_studied_the_successor_keeps_the_later_schedule_and_all_the_history(state):
+    old, successor = card("q-old"), card("q-new")
+    state.sync([old, successor])
+    _studied(state, old, Rating.Good, Rating.Good, Rating.Again, start=MORNING + timedelta(days=3))
+    _studied(state, successor, Rating.Good)
+    own = state.get("q-new")
+    assert state.get("q-old").lapses == 1
+
+    state.sync([successor], retired={"q-old": "q-new"})
+
+    merged = state.get("q-new")
+    assert merged.memory != own.memory
+    assert merged.memory.last_review == MORNING + timedelta(days=3, minutes=20)
+    assert merged.lapses == 1 and merged.back_to_lesson
+    assert len([entry for entry in state.reviews() if entry.card_id == "q-new"]) == 4
+
+
+def test_two_cards_merged_into_one_leave_the_schedule_reviewed_last(state):
+    left, right, merged = card("q-left"), card("q-right"), card("q-merged")
+    state.sync([left, right])
+    _studied(state, left, Rating.Good, Rating.Good)
+    _studied(state, right, Rating.Good, start=MORNING + timedelta(days=1))
+    later = state.get("q-right").memory
+
+    report = state.sync([merged], retired={"q-left": "q-merged", "q-right": "q-merged"})
+
+    assert report.handed_over == (("q-left", "q-merged"), ("q-right", "q-merged"))
+    assert state.get("q-merged").memory == later
+    assert {entry.recorded_for for entry in state.reviews()} == {"q-left", "q-right"}
+    assert {entry.card_id for entry in state.reviews()} == {"q-merged"}
+
+
+def test_a_retired_card_that_was_never_studied_hands_over_nothing_but_is_marked(state):
+    old, successor = card("q-old"), card("q-new")
+    state.sync([old, successor])
+    _studied(state, successor, Rating.Good)
+    own = state.get("q-new")
+
+    state.sync([successor], retired={"q-old": "q-new"})
+
+    assert state.get("q-new") == own
+    assert state.get("q-old").retired_to == "q-new" and not state.get("q-old").active
+
+
+def test_a_retired_id_the_learner_never_saw_or_that_is_still_among_the_cards_is_left_alone(state):
+    old, successor = card("q-old"), card("q-new")
+    state.sync([old, successor])
+    _studied(state, old, Rating.Good)
+
+    report = state.sync([old, successor], retired={"q-old": "q-new", "q-unseen": "q-new"})
+
+    assert report.handed_over == ()
+    assert state.get("q-old").active and state.get("q-new").stage is Stage.NEW
+    assert not state.knows("q-unseen")
+
+
+def test_a_retired_card_whose_successor_is_missing_or_that_points_in_a_circle_is_an_error(state):
+    state.sync([card("q-old")])
+
+    with pytest.raises(ValueError, match="q-gone"):
+        state.sync([card("q-other")], retired={"q-old": "q-gone"})
+    with pytest.raises(ValueError, match="point at each other"):
+        state.sync([card("q-other")], retired={"q-old": "q-mid", "q-mid": "q-old"})

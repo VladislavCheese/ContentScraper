@@ -7,6 +7,7 @@ from content_scraper.study.plan import Group, Plan
 from content_scraper.study.progress import TopicProgress
 from content_scraper.study.state import CardState, Stage, SyncReport, TopicChoice
 from content_scraper.study.texts import when
+from content_scraper.study.topics import subtopic_names, topic_names
 
 QUESTION_CHARS = 100
 
@@ -26,10 +27,6 @@ def sync_summary(report: SyncReport, total: int) -> str:
     return ", ".join(parts) + "."
 
 
-def topic_names(cards: Sequence[Card]) -> tuple[str, ...]:
-    return tuple(sorted({card.topic for card in cards}))
-
-
 def topics_list(cards: Sequence[Card], states: Mapping[str, CardState], choices: Sequence[TopicChoice]) -> str:
     lines = []
     for number, topic in enumerate(topic_names(cards), start=1):
@@ -37,8 +34,7 @@ def topics_list(cards: Sequence[Card], states: Mapping[str, CardState], choices:
         choice = next((choice for choice in choices if choice.topic == topic), None)
         mark = "[x]" if choice is not None else "[ ]"
         lines.append(f"{mark} {number}. {topic}: {_counts(topic_cards, states)}")
-        subtopics = sorted({card.subtopic for card in topic_cards if card.subtopic is not None})
-        for subtopic in subtopics:
+        for subtopic in subtopic_names(cards, topic):
             inside = [card for card in topic_cards if card.subtopic == subtopic]
             chosen = choice is not None and (choice.subtopics is None or subtopic in choice.subtopics)
             lines.append(f"    {'[x]' if chosen else '[ ]'} {subtopic}: {_counts(inside, states)}")

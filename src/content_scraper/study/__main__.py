@@ -7,16 +7,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
-from content_scraper.cards import CARDS_FILE, Card
-from content_scraper.study import report
+from content_scraper.cards import CARDS_FILE
+from content_scraper.study import report, texts
 from content_scraper.study.claude_tutor import ClaudeCodeTutor
 from content_scraper.study.engine import NoTopicsChosen, StudyEngine, open_study
 from content_scraper.study.progress import progress
-from content_scraper.study.state import TopicChoice
+from content_scraper.study.topics import ALL_TOPICS, BadTopicChoice, topic_choices
 from content_scraper.study.tutor import Tutor, TutorError
 
 CLAUDE_EXECUTABLE = "claude"
-SUBTOPIC_SEPARATOR = "::"
 COMMAND_PREFIX = "/"
 CHOOSE_FIRST = "Темы не выбраны. Посмотри список командой topics и выбери командой choose."
 
@@ -56,7 +55,7 @@ def main(
         if args.command == "topics":
             say(report.topics_list(cards, state.all(), state.chosen_topics()))
         elif args.command == "choose":
-            state.choose_topics(_choices(cards, args.topics, args.all))
+            state.choose_topics(topic_choices(cards, [ALL_TOPICS] if args.all else args.topics))
             say(report.topics_list(cards, state.all(), state.chosen_topics()))
         elif args.command == "limit":
             state.set_new_per_day(args.new_per_day)
@@ -69,11 +68,11 @@ def main(
             for lesson in engine.prepare_lessons(args.limit):
                 say(f"Урок готов за {lesson.seconds:.0f} с: {lesson.topic} · {lesson.subtopic}, карточек {len(lesson.covers)}.")
         else:
-            _session(engine, stdin, say)
+            _session(engine, stdin, say, args.new)
     except NoTopicsChosen:
         say(CHOOSE_FIRST)
         return 1
-    except (StudyCommandError, TutorError) as error:
+    except (StudyCommandError, BadTopicChoice, TutorError) as error:
         say(str(error))
         return 1
     finally:
@@ -81,8 +80,12 @@ def main(
     return 0
 
 
-def _session(engine: StudyEngine, stdin: TextIO, say: Callable[[str], None]) -> None:
-    turn = engine.start()
+def _session(engine: StudyEngine, stdin: TextIO, say: Callable[[str], None], anew: bool) -> None:
+    turn = None if anew else engine.resume()
+    if turn is None:
+        turn = engine.start()
+    else:
+        say(texts.RESUMED)
     while True:
         say("\n\n".join(turn.messages))
         if turn.waiting is None:
@@ -106,40 +109,6 @@ def _reply(stdin: TextIO) -> str:
             lines.append(text)
 
 
-def _choices(cards: Sequence[Card], wanted: Sequence[str], everything: bool) -> tuple[TopicChoice, ...]:
-    names = report.topic_names(cards)
-    if everything:
-        return tuple(TopicChoice(topic=name, subtopics=None) for name in names)
-    if not wanted:
-        raise StudyCommandError("Назови темы: номер или название из списка topics, подтему через «::», или --all.")
-    subtopics: dict[str, list[str] | None] = {}
-    for item in wanted:
-        named, separator, subtopic = item.partition(SUBTOPIC_SEPARATOR)
-        topic = _topic(named.strip(), names)
-        if not separator:
-            subtopics[topic] = None
-            continue
-        known = {card.subtopic for card in cards if card.topic == topic}
-        if subtopic.strip() not in known:
-            raise StudyCommandError(f"В теме «{topic}» нет подтемы «{subtopic.strip()}».")
-        if topic not in subtopics:
-            subtopics[topic] = []
-        chosen = subtopics[topic]
-        if chosen is not None:
-            chosen.append(subtopic.strip())
-    return tuple(TopicChoice(topic=topic, subtopics=None if chosen is None else tuple(chosen)) for topic, chosen in subtopics.items())
-
-
-def _topic(named: str, names: Sequence[str]) -> str:
-    if named.isdigit():
-        if not 1 <= int(named) <= len(names):
-            raise StudyCommandError(f"Темы с номером {named} нет, всего тем {len(names)}.")
-        return names[int(named) - 1]
-    if named not in names:
-        raise StudyCommandError(f"Темы «{named}» нет. Есть: {'; '.join(names)}.")
-    return named
-
-
 def _claude_tutor() -> ClaudeCodeTutor:
     executable = shutil.which(CLAUDE_EXECUTABLE)
     if executable is None:
@@ -161,7 +130,8 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("progress")
     preparing = commands.add_parser("lessons")
     preparing.add_argument("--limit", type=int, default=3)
-    commands.add_parser("start")
+    starting = commands.add_parser("start")
+    starting.add_argument("--new", action="store_true")
     return parser
 
 

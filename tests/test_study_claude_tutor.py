@@ -16,7 +16,13 @@ from content_scraper.study.claude_tutor import (
     LESSON_SCHEMA,
     RETELLING_PROMPT,
     RETOLD_STORY_PROMPT,
+    SPOKEN_ANSWER_PROMPT,
+    SPOKEN_NOTE,
+    SPOKEN_RETELLING_PROMPT,
+    SPOKEN_RETOLD_STORY_PROMPT,
+    SPOKEN_STORY_PROMPT,
     STORY_PROMPT,
+    TYPED_NOTE,
     ClaudeCodeTutor,
     lesson_request,
 )
@@ -289,3 +295,41 @@ def test_a_story_and_its_retelling_are_checked_with_their_own_prompts(fake_cli):
     assert "<written_story>\nWe argued and I fixed it.\n</written_story>" in second["stdin"]
     assert "<retelling>\nI fixed it.\n</retelling>" in second["stdin"]
     assert "never add facts" in STORY_PROMPT
+
+
+def test_a_spoken_answer_is_judged_with_the_prompt_that_reads_through_recognition_noise(fake_cli):
+    judged = _result({"points": [{"number": 1, "covered": True}, {"number": 2, "covered": True}], "mistakes": [], "comment": ""})
+    fake_cli.will_print(judged, judged, judged, _result({"feedback": "Всё на месте."}), judged)
+    typed = ClaudeCodeTutor(fake_cli.executable, fast_model="made-up-model", fast_timeout_seconds=30.0)
+    spoken = typed.for_speech()
+
+    spoken.judge_answer(MAP_CARD, "хэш таблица из бакетов растёт вдвое")
+    spoken.review_story(STORY_CARD, "we argued and i fixed it")
+    spoken.judge_retold_story(STORY_CARD, "We argued and I fixed it.", "i fixed it")
+    spoken.hear_retelling("Текст урока.", [MAP_CARD], "мап это хэш таблица")
+    typed.judge_answer(MAP_CARD, "a hash table of buckets that doubles")
+
+    prompts = [_option(call["arguments"], "--system-prompt") for call in fake_cli.calls()]
+    assert prompts == [SPOKEN_ANSWER_PROMPT, SPOKEN_STORY_PROMPT, SPOKEN_RETOLD_STORY_PROMPT, SPOKEN_RETELLING_PROMPT, ANSWER_PROMPT]
+    assert {_option(call["arguments"], "--model") for call in fake_cli.calls()} == {"made-up-model"}
+
+
+def test_the_spoken_prompts_differ_from_the_typed_ones_only_in_how_the_text_arrived():
+    pairs = [
+        (ANSWER_PROMPT, SPOKEN_ANSWER_PROMPT),
+        (STORY_PROMPT, SPOKEN_STORY_PROMPT),
+        (RETOLD_STORY_PROMPT, SPOKEN_RETOLD_STORY_PROMPT),
+        (RETELLING_PROMPT, SPOKEN_RETELLING_PROMPT),
+    ]
+
+    for typed, spoken in pairs:
+        assert TYPED_NOTE in typed and SPOKEN_NOTE in spoken
+        assert typed.replace(TYPED_NOTE, "") == spoken.replace(SPOKEN_NOTE, "")
+        assert "<<" not in typed and "<<" not in spoken
+
+
+def test_the_spoken_note_forgives_recognition_noise_and_not_substance():
+    for forgiven in ("similar-sounding word", "split or merged", "numbers are misheard", "never a mistake and never a gap"):
+        assert forgiven in SPOKEN_NOTE
+    for kept in ("not to substance", "only when the reader voiced it", "stays wrong", "Do not complete a thought"):
+        assert kept in SPOKEN_NOTE

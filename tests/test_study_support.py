@@ -75,6 +75,10 @@ class ScriptedTutor:
         self.stories: list[tuple[str, str]] = []
         self.retold: list[tuple[str, str, str]] = []
         self.fail_next: Exception | None = None
+        self.heard_aloud: list[str] = []
+
+    def for_speech(self) -> "HearingTutor":
+        return HearingTutor(self)
 
     def write_lesson(self, topic: str, subtopic: str | None, cards: Sequence[Card]) -> LessonDraft:
         self._maybe_fail()
@@ -112,6 +116,27 @@ class ScriptedTutor:
             raise error
 
 
+class HearingTutor:
+    def __init__(self, tutor: ScriptedTutor):
+        self._tutor = tutor
+
+    def hear_retelling(self, lesson: str, cards: Sequence[Card], retelling: str) -> str:
+        self._tutor.heard_aloud.append(retelling)
+        return self._tutor.hear_retelling(lesson, cards, retelling)
+
+    def judge_answer(self, card: Card, answer: str) -> Judgement:
+        self._tutor.heard_aloud.append(answer)
+        return self._tutor.judge_answer(card, answer)
+
+    def review_story(self, card: Card, story: str) -> Judgement:
+        self._tutor.heard_aloud.append(story)
+        return self._tutor.review_story(card, story)
+
+    def judge_retold_story(self, card: Card, story: str, retelling: str) -> Judgement:
+        self._tutor.heard_aloud.append(retelling)
+        return self._tutor.judge_retold_story(card, story, retelling)
+
+
 def marks(text: str) -> Judgement:
     signs = [sign for sign in text if sign in "+-"]
     return Judgement(
@@ -143,6 +168,10 @@ class Study:
             notify=self.notices.append,
         )
         return self.engine
+
+    def restarted(self, cards: Sequence[Card]) -> "Study":
+        self.state.close()
+        return Study(self.directory, cards, self.clock, self.tutor)
 
     def choose(self, *topics: str) -> None:
         self.state.choose_topics([TopicChoice(topic=topic, subtopics=None) for topic in topics])

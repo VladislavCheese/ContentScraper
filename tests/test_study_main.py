@@ -6,6 +6,7 @@ from test_study_support import MORNING, ScriptedTutor, card
 
 from content_scraper.cards import CARDS_FILE, save_cards
 from content_scraper.study.__main__ import main
+from content_scraper.study.engine import open_study
 from content_scraper.study.state import LearnerState, Stage, TopicChoice
 
 CARDS = (
@@ -135,3 +136,35 @@ def test_the_end_of_input_stops_the_session(data_dir):
     code, output = _run(data_dir, "start", typed="/skip\n")
 
     assert code == 0 and "Пропущено" in output and "Сессия закончена." in output
+
+
+def _interrupted_after_the_lesson(data_dir, tutor: ScriptedTutor) -> None:
+    engine = open_study(data_dir, tutor, now=lambda: MORNING, timer=lambda: 0.0, zone=UTC, notify=lambda text: None)
+    engine.start()
+    engine.reply("a map is a hash table")
+    engine.close()
+
+
+def test_an_interrupted_session_is_picked_up_by_the_next_start(data_dir):
+    tutor = ScriptedTutor()
+    _run(data_dir, "choose", "Go::map")
+    _interrupted_after_the_lesson(data_dir, tutor)
+
+    code, output = _run(data_dir, "start", typed="++ buckets\n\n", tutor=tutor)
+
+    assert code == 0
+    assert "Продолжаю сессию" in output and "Урок: Go · map" not in output
+    assert output.index("How is a map built?") < output.index("Оценка: Good")
+    assert tutor.lessons_written == [("go-1",)]
+    assert "Продолжаю сессию" not in _run(data_dir, "start", typed="/stop\n", tutor=tutor)[1]
+
+
+def test_a_new_session_can_be_asked_for_over_an_interrupted_one(data_dir):
+    tutor = ScriptedTutor()
+    _run(data_dir, "choose", "Go::map")
+    _interrupted_after_the_lesson(data_dir, tutor)
+
+    code, output = _run(data_dir, "start", "--new", typed="/stop\n", tutor=tutor)
+
+    assert code == 0 and "Продолжаю сессию" not in output
+    assert "How is a map built?" in output and "Сессия закончена." in output

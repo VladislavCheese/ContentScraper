@@ -1,10 +1,11 @@
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 
 from fsrs import Rating, State
 
@@ -13,6 +14,7 @@ from content_scraper.study.schedule import Memory, schedule
 
 STATE_FILE = "state.sqlite"
 DEFAULT_NEW_PER_DAY = 10
+NOTHING_RETIRED: Mapping[str, str] = MappingProxyType({})
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS card_state (
@@ -54,8 +56,17 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 """
 
+_ADDED_COLUMNS = (
+    ("card_state", "retired_to", "TEXT"),
+    ("review_log", "spoken", "INTEGER NOT NULL DEFAULT 0"),
+    ("review_log", "external_key", "TEXT"),
+    ("review_log", "recorded_for", "TEXT"),
+)
+_ADDED_INDEXES = "CREATE UNIQUE INDEX IF NOT EXISTS review_log_by_external_key ON review_log (external_key)"
+
 _TOPICS_SETTING = "topics"
 _NEW_PER_DAY_SETTING = "new_per_day"
+_SESSION_SETTING = "session"
 
 
 class Stage(StrEnum):
@@ -96,6 +107,7 @@ class CardState:
     lapses: int
     story: str | None
     introduced_on: date | None
+    retired_to: str | None
 
     @property
     def needs_lesson(self) -> bool:
@@ -109,6 +121,7 @@ class SyncReport:
     deactivated: tuple[str, ...]
     reactivated: tuple[str, ...]
     held: tuple[str, ...]
+    handed_over: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,6 +143,9 @@ class ReviewEntry:
     grade: Rating | None
     feedback: str | None
     model_seconds: float | None
+    spoken: bool = False
+    external_key: str | None = None
+    recorded_for: str | None = None
 
 
 class LearnerState:
@@ -138,23 +154,30 @@ class LearnerState:
         self._db = sqlite3.connect(directory / STATE_FILE)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        for table, column, definition in _ADDED_COLUMNS:
+            present = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            if column not in present:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        self._db.execute(_ADDED_INDEXES)
         self._db.commit()
 
     def close(self) -> None:
         self._db.close()
 
-    def sync(self, cards: Sequence[Card]) -> SyncReport:
+    def sync(self, cards: Sequence[Card], retired: Mapping[str, str] = NOTHING_RETIRED) -> SyncReport:
+        present = {card.id: card for card in cards}
+        before = self.all()
+        added = [card.id for card in cards if card.id not in before]
+        for card_id in added:
+            self._insert_new(card_id, fingerprint(present[card_id]))
+        handed_over = self._hand_over(retired, present)
         known = self.all()
-        added, changed, reactivated = [], [], []
+        changed, reactivated = [], []
         for card in cards:
             current = fingerprint(card)
-            state = known.get(card.id)
-            if state is None:
-                self._insert_new(card.id, current)
-                added.append(card.id)
-                continue
+            state = known[card.id]
             if not state.active:
-                self._db.execute("UPDATE card_state SET active = 1 WHERE card_id = ?", (card.id,))
+                self._db.execute("UPDATE card_state SET active = 1, retired_to = NULL WHERE card_id = ?", (card.id,))
                 reactivated.append(card.id)
             if state.stage is Stage.NEW:
                 self._db.execute("UPDATE card_state SET fingerprint = ? WHERE card_id = ?", (current, card.id))
@@ -163,7 +186,6 @@ class LearnerState:
             self._db.execute("UPDATE card_state SET changed = ? WHERE card_id = ?", (int(differs), card.id))
             if differs and not state.changed:
                 changed.append(card.id)
-        present = {card.id for card in cards}
         deactivated = [card_id for card_id, state in known.items() if state.active and card_id not in present]
         for card_id in deactivated:
             self._db.execute("UPDATE card_state SET active = 0 WHERE card_id = ?", (card_id,))
@@ -174,7 +196,45 @@ class LearnerState:
             deactivated=tuple(deactivated),
             reactivated=tuple(reactivated),
             held=tuple(card.id for card in cards if card.verification is Verification.DISPUTED),
+            handed_over=tuple(handed_over),
         )
+
+    def _hand_over(self, retired: Mapping[str, str], present: Mapping[str, Card]) -> list[tuple[str, str]]:
+        handed_over = []
+        for old_id in sorted(retired):
+            if old_id in present or not self.knows(old_id):
+                continue
+            old = self.get(old_id)
+            if old.retired_to is not None:
+                continue
+            successor_id = _last_successor(old_id, retired)
+            if successor_id not in present:
+                raise ValueError(f"card {old_id} is retired in favour of {successor_id}, which is not among the cards")
+            successor = self.get(successor_id)
+            if old.stage is not Stage.NEW and (successor.stage is Stage.NEW or _reviewed_at(old) > _reviewed_at(successor)):
+                self._db.execute(
+                    "UPDATE card_state SET (fingerprint, stage, back_to_lesson, fsrs_state, fsrs_step, stability, difficulty,"
+                    " due, last_review, last_grade) = (SELECT fingerprint, stage, back_to_lesson, fsrs_state, fsrs_step,"
+                    " stability, difficulty, due, last_review, last_grade FROM card_state WHERE card_id = ?) WHERE card_id = ?",
+                    (old_id, successor_id),
+                )
+            introduced = min((day for day in (old.introduced_on, successor.introduced_on) if day is not None), default=None)
+            self._db.execute(
+                "UPDATE card_state SET lapses = ?, story = ?, introduced_on = ? WHERE card_id = ?",
+                (
+                    old.lapses + successor.lapses,
+                    successor.story if successor.story is not None else old.story,
+                    None if introduced is None else introduced.isoformat(),
+                    successor_id,
+                ),
+            )
+            self._db.execute(
+                "UPDATE review_log SET recorded_for = COALESCE(recorded_for, card_id), card_id = ? WHERE card_id = ?",
+                (successor_id, old_id),
+            )
+            self._db.execute("UPDATE card_state SET active = 0, retired_to = ? WHERE card_id = ?", (successor_id, old_id))
+            handed_over.append((old_id, successor_id))
+        return handed_over
 
     def all(self) -> dict[str, CardState]:
         rows = self._db.execute("SELECT * FROM card_state ORDER BY card_id").fetchall()
@@ -211,6 +271,21 @@ class LearnerState:
         self._db.commit()
 
     def grade(self, card: Card, rating: Rating, at: datetime) -> CardState:
+        self._grade(card, rating, at)
+        self._db.commit()
+        return self.get(card.id)
+
+    def grade_and_log(self, card: Card, rating: Rating, at: datetime, entry: ReviewEntry) -> CardState:
+        self._grade(card, rating, at)
+        self._log(entry)
+        self._db.commit()
+        return self.get(card.id)
+
+    def log(self, entry: ReviewEntry) -> None:
+        self._log(entry)
+        self._db.commit()
+
+    def _grade(self, card: Card, rating: Rating, at: datetime) -> None:
         state = self.get(card.id)
         scheduled = schedule(state.memory, rating, at)
         memory = scheduled.memory
@@ -233,13 +308,11 @@ class LearnerState:
                 card.id,
             ),
         )
-        self._db.commit()
-        return self.get(card.id)
 
-    def log(self, entry: ReviewEntry) -> None:
+    def _log(self, entry: ReviewEntry) -> None:
         self._db.execute(
             "INSERT INTO review_log (card_id, at, step, source, fingerprint, answer, key_points, mistakes, grade,"
-            " feedback, model_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " feedback, model_seconds, spoken, external_key, recorded_for) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 entry.card_id,
                 _stamp(entry.at),
@@ -252,8 +325,24 @@ class LearnerState:
                 None if entry.grade is None else entry.grade.value,
                 entry.feedback,
                 entry.model_seconds,
+                int(entry.spoken),
+                entry.external_key,
+                entry.recorded_for,
             ),
         )
+
+    def recorded_under(self, external_key: str) -> ReviewEntry | None:
+        row = self._db.execute("SELECT * FROM review_log WHERE external_key = ?", (external_key,)).fetchone()
+        return None if row is None else _review_entry(row)
+
+    def save_session(self, saved: str) -> None:
+        self._set(_SESSION_SETTING, saved)
+
+    def saved_session(self) -> str | None:
+        return self._setting(_SESSION_SETTING)
+
+    def forget_session(self) -> None:
+        self._db.execute("DELETE FROM settings WHERE name = ?", (_SESSION_SETTING,))
         self._db.commit()
 
     def reviews(self, since: datetime | None = None) -> tuple[ReviewEntry, ...]:
@@ -313,6 +402,34 @@ def point_results(card: Card, covered: Sequence[bool]) -> tuple[PointResult, ...
     return tuple(PointResult(point=point, covered=bool(result)) for point, result in zip(card.key_points, covered, strict=True))
 
 
+def story_on_file(directory: Path, card_id: str) -> str | None:
+    path = directory / STATE_FILE
+    if not path.exists():
+        return None
+    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        row = db.execute("SELECT story FROM card_state WHERE card_id = ?", (card_id,)).fetchone()
+    finally:
+        db.close()
+    return None if row is None else row[0]
+
+
+def _last_successor(card_id: str, retired: Mapping[str, str]) -> str:
+    passed = [card_id]
+    while passed[-1] in retired:
+        following = retired[passed[-1]]
+        if following in passed:
+            raise ValueError(f"retired cards point at each other: {' -> '.join([*passed, following])}")
+        passed.append(following)
+    return passed[-1]
+
+
+def _reviewed_at(state: CardState) -> datetime:
+    if state.memory is None or state.memory.last_review is None:
+        return datetime.min.replace(tzinfo=UTC)
+    return state.memory.last_review
+
+
 def _stamp(moment: datetime) -> str:
     if moment.tzinfo is None:
         raise ValueError("the learner state stores only times with a zone")
@@ -346,6 +463,7 @@ def _card_state(row: sqlite3.Row) -> CardState:
         lapses=row["lapses"],
         story=row["story"],
         introduced_on=None if row["introduced_on"] is None else date.fromisoformat(row["introduced_on"]),
+        retired_to=row["retired_to"],
     )
 
 
@@ -362,4 +480,7 @@ def _review_entry(row: sqlite3.Row) -> ReviewEntry:
         grade=None if row["grade"] is None else Rating(row["grade"]),
         feedback=row["feedback"],
         model_seconds=row["model_seconds"],
+        spoken=bool(row["spoken"]),
+        external_key=row["external_key"],
+        recorded_for=row["recorded_for"],
     )

@@ -62,6 +62,10 @@ class LessonStore:
         lessons = [Lesson.model_validate_json(path.read_text(encoding="utf-8")) for path in sorted(self._directory.glob("*.json"))]
         return tuple(sorted(lessons, key=lambda lesson: (lesson.written_at, lesson.key)))
 
+    def by_key(self, key: str) -> Lesson | None:
+        path = self._directory / f"{key}.json"
+        return Lesson.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
+
     def covering(self, card: Card) -> Lesson | None:
         written = [lesson for lesson in self.all() if lesson.covers_card(card)]
         return written[-1] if written else None
