@@ -3,6 +3,7 @@ import itertools
 import logging
 import os
 import random
+import shutil
 import sys
 import tempfile
 import time
@@ -13,7 +14,6 @@ from pathlib import Path
 
 import httpx
 
-from content_scraper.cards import CARDS_FILE
 from content_scraper.interview import database_path
 from content_scraper.interview.claude import ASSESS_EFFORT, ASSESS_MODEL, TURN_EFFORT, TURN_MODEL, ClaudeCodeInterviewer
 from content_scraper.interview.desk import Desk
@@ -23,6 +23,8 @@ from content_scraper.interview.speech import Ear, SpeechError, Voice
 from content_scraper.interview.storage import SessionStore
 from content_scraper.interview.telegram import API_BASE, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
 from content_scraper.stages.transcribe import MlxWhisper
+from content_scraper.study.claude_tutor import ClaudeCodeTutor
+from content_scraper.study.tutor import TutorError
 
 CLAUDE_EXECUTABLE = "claude"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -31,6 +33,10 @@ HUB_OFFLINE_VARIABLE = "HF_HUB_OFFLINE"
 
 
 class MissingVariable(Exception):
+    pass
+
+
+class MissingProgram(Exception):
     pass
 
 
@@ -49,6 +55,12 @@ def owner_id(environment: dict[str, str]) -> int:
 
 
 def build_desk(args: argparse.Namespace) -> Desk:
+    claude = shutil.which(CLAUDE_EXECUTABLE)
+    if claude is None:
+        raise MissingProgram(f"{CLAUDE_EXECUTABLE} is not installed: the interviewer and the tutor run through it")
+    zone = datetime.now().astimezone().tzinfo
+    if zone is None:
+        raise RuntimeError("the local time zone is unknown")
     model = ClaudeCodeInterviewer(
         CLAUDE_EXECUTABLE,
         turn_model=args.turn_model,
@@ -57,12 +69,14 @@ def build_desk(args: argparse.Namespace) -> Desk:
         assess_effort=args.assess_effort,
     )
     return Desk(
-        cards_file=args.cards if args.cards is not None else args.data_dir / CARDS_FILE,
+        data_directory=args.data_dir,
         store=SessionStore(database_path(args.data_dir)),
         model=model,
+        tutor=ClaudeCodeTutor(claude),
         clock=lambda: datetime.now(UTC),
         rng=random.Random(),
         new_session_id=lambda: uuid.uuid4().hex,
+        zone=zone,
     )
 
 
@@ -95,17 +109,30 @@ def recording_named(line: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def study_commands(args: argparse.Namespace) -> list[str]:
+    commands = [] if args.learn is None else [f"/learn {args.learn}"]
+    if args.daily is not None:
+        commands.append(f"/daily {args.daily}")
+    return commands
+
+
 def run_local(args: argparse.Namespace, lines: Iterable[str]) -> None:
-    converse(build_desk(args), Ear(MlxWhisper), Voice(), settings_commands(args), lines, print)
+    if args.mode == "study":
+        converse(build_desk(args), Ear(MlxWhisper), Voice(), study_commands(args), "/study", lines, print)
+    else:
+        converse(build_desk(args), Ear(MlxWhisper), Voice(), settings_commands(args), "/begin", lines, print)
 
 
-def converse(desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], lines: Iterable[str], show: Callable[[str], None]) -> None:
+def converse(
+    desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], first: str, lines: Iterable[str], show: Callable[[str], None]
+) -> None:
+    desk.notices_to(show)
     for command in settings:
         for out in desk.handle(command):
             show(out.text)
     with tempfile.TemporaryDirectory() as scratch:
         spoken_reply = Path(scratch) / "reply.ogg"
-        for line in itertools.chain(["/begin"], lines):
+        for line in itertools.chain([first], lines):
             line = line.strip()
             if not line:
                 continue
@@ -126,11 +153,11 @@ def converse(desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], lines:
                         speaking = time.monotonic()
                         voice.speak(out.text, out.spoken_in, spoken_reply)
                         spoke += time.monotonic() - speaking
-            except (ModelFailed, SpeechError) as error:
+            except (ModelFailed, SpeechError, TutorError) as error:
                 show(f"Не получилось, ход не засчитан: {error}")
             finished = time.monotonic()
             show(
-                f"[ход: распознавание {heard - started:.1f} с, интервьюер и разбор {finished - heard - spoke:.1f} с, "
+                f"[ход: распознавание {heard - started:.1f} с, модель {finished - heard - spoke:.1f} с, "
                 f"голосовой ответ {spoke:.1f} с]\n"
             )
 
@@ -138,7 +165,6 @@ def converse(desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], lines:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m content_scraper.interview")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
-    parser.add_argument("--cards", type=Path)
     parser.add_argument("--turn-model", default=TURN_MODEL)
     parser.add_argument("--turn-effort", choices=EFFORTS, default=TURN_EFFORT)
     parser.add_argument("--assess-model", default=ASSESS_MODEL)
@@ -154,6 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     length.add_argument("--questions", type=int)
     length.add_argument("--minutes", type=int)
     local.add_argument("--voice", action="store_true")
+    study = modes.add_parser("study")
+    study.add_argument("--learn")
+    study.add_argument("--daily", type=int)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     os.environ.setdefault(HUB_OFFLINE_VARIABLE, "1")
@@ -162,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             run_bot(args)
         else:
             run_local(args, sys.stdin)
-    except MissingVariable as error:
+    except (MissingVariable, MissingProgram) as error:
         print(error, file=sys.stderr)
         return 2
     return 0

@@ -59,10 +59,12 @@ def assessment(session_id: str, grades: dict[str, Grade]) -> Assessment:
                 question=f"Question of {card_id}?",
                 answer_text="It is a hash table.",
                 key_points=tuple(KeyPointResult(text=point, covered=number == 0) for number, point in enumerate(MAP_POINTS)),
+                bonus_points=(),
                 fell_into_common_mistake=card_grade is Grade.FAILED,
                 grade=card_grade,
                 remark="Say how it grows.",
                 delivery=None,
+                story_difference=None,
             )
             for position, (card_id, card_grade) in enumerate(grades.items())
         ),

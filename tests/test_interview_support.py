@@ -18,6 +18,8 @@ from content_scraper.interview.records import (
     TurnRequest,
 )
 from content_scraper.interview.storage import SessionStore
+from content_scraper.study.lessons import Source
+from content_scraper.study.tutor import Judgement, LessonDraft
 
 STARTED_AT = datetime(2026, 12, 27, 10, 0, tzinfo=UTC)
 
@@ -104,8 +106,25 @@ def told_well() -> Delivery:
     return Delivery(story_expected=True, situation=True, task=True, action=True, result=True, concrete_result=True, length=SpokenLength.FINE, remark="")
 
 
-def verdict_on(number: int, marks: Sequence[bool], *, mistake: bool = False, remark: str = "", delivery: Delivery | None = None) -> ItemVerdict:
-    return ItemVerdict(number=number, key_points=tuple(marks), fell_into_common_mistake=mistake, remark=remark, delivery=delivery)
+def verdict_on(
+    number: int,
+    marks: Sequence[bool],
+    *,
+    mistake: bool = False,
+    remark: str = "",
+    delivery: Delivery | None = None,
+    bonus: Sequence[bool] = (),
+    story_difference: str | None = None,
+) -> ItemVerdict:
+    return ItemVerdict(
+        number=number,
+        key_points=tuple(marks),
+        bonus_points=tuple(bonus),
+        fell_into_common_mistake=mistake,
+        remark=remark,
+        delivery=delivery,
+        story_difference=story_difference,
+    )
 
 
 class ScriptedInterviewer:
@@ -181,17 +200,73 @@ def session_ids() -> Callable[[], str]:
     return lambda: f"session-{next(numbers)}"
 
 
-def desk_over(tmp_path: Path, cards: Sequence[Card], model: ScriptedInterviewer, clock: Clock | None = None) -> Desk:
-    cards_file = tmp_path / "cards.json"
-    save_cards(cards_file, tuple(cards), STARTED_AT)
-    return Desk(
-        cards_file=cards_file,
+class ScriptedTutor:
+    def __init__(self):
+        self.lessons_written: list[tuple[str, ...]] = []
+        self.heard: list[str] = []
+        self.fail_next: Exception | None = None
+
+    def write_lesson(self, topic: str, subtopic: str | None, cards: Sequence[Card]) -> LessonDraft:
+        self._maybe_fail()
+        ids = tuple(card.id for card in cards)
+        self.lessons_written.append(ids)
+        return LessonDraft(
+            text=f"Lesson about {topic} for {', '.join(ids)}.\n\n```go\nfmt.Println(len(m))\n```",
+            sources=(Source(title="Made-up documentation", url="https://docs.example.test/page"),),
+            disagreements=(),
+        )
+
+    def hear_retelling(self, lesson: str, cards: Sequence[Card], retelling: str) -> str:
+        self._maybe_fail()
+        self.heard.append(retelling)
+        return f"Feedback on: {retelling}"
+
+    def judge_answer(self, card: Card, answer: str) -> Judgement:
+        self._maybe_fail()
+        self.heard.append(answer)
+        return marked(card, answer)
+
+    def review_story(self, card: Card, story: str) -> Judgement:
+        self._maybe_fail()
+        self.heard.append(story)
+        return marked(card, story)
+
+    def judge_retold_story(self, card: Card, story: str, retelling: str) -> Judgement:
+        self._maybe_fail()
+        self.heard.append(retelling)
+        return marked(card, retelling)
+
+    def _maybe_fail(self) -> None:
+        if self.fail_next is not None:
+            error, self.fail_next = self.fail_next, None
+            raise error
+
+
+def marked(card: Card, said: str) -> Judgement:
+    return Judgement(covered=tuple("weak" not in said for _ in card.key_points), mistakes=(), comment=f"Comment on: {said}")
+
+
+def desk_over(
+    tmp_path: Path,
+    cards: Sequence[Card],
+    model: ScriptedInterviewer,
+    clock: Clock | None = None,
+    tutor: ScriptedTutor | None = None,
+    notices: list[str] | None = None,
+) -> Desk:
+    save_cards(tmp_path / "cards.json", tuple(cards), STARTED_AT)
+    desk = Desk(
+        data_directory=tmp_path,
         store=SessionStore(tmp_path / "interview" / "sessions.sqlite"),
         model=model,
+        tutor=tutor if tutor is not None else ScriptedTutor(),
         clock=clock if clock is not None else Clock(),
         rng=random.Random(7),
         new_session_id=session_ids(),
+        zone=UTC,
     )
+    desk.notices_to((notices if notices is not None else []).append)
+    return desk
 
 
 def texts(outs) -> list[str]:

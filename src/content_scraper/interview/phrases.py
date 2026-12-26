@@ -14,6 +14,8 @@ class Phrases:
     nothing_answered: str
     covered: str
     missed: str
+    also_strong: str
+    story_difference: str
     grades: dict[str, str]
     common_mistake: str
     delivery: str
@@ -46,6 +48,8 @@ PHRASES = {
         nothing_answered="Ни на один вопрос ответа не было, оценивать нечего.",
         covered="+",
         missed="−",
+        also_strong="Ещё сильное",
+        story_difference="Чем ответ отличается от вашей записанной истории",
         grades={"passed": "ответ засчитан", "partial": "ответ неполный", "failed": "ответ не засчитан", "skipped": "без ответа"},
         common_mistake="Типичная ошибка допущена",
         delivery="Подача",
@@ -76,6 +80,8 @@ PHRASES = {
         nothing_answered="No question was answered, there is nothing to assess.",
         covered="+",
         missed="−",
+        also_strong="Also strong",
+        story_difference="How the answer differs from your written story",
         grades={"passed": "answer accepted", "partial": "answer incomplete", "failed": "answer not accepted", "skipped": "no answer"},
         common_mistake="Fell into the common mistake",
         delivery="Delivery",

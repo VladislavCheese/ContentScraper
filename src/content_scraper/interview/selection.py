@@ -1,15 +1,14 @@
 import random
-import re
 from collections import Counter
 from collections.abc import Collection, Sequence
 
 from content_scraper.cards import Card, CardKind, Verification
+from content_scraper.interview.contract import asked_at_a_recruiter_stage
 from content_scraper.interview.plan import InterviewKind, Plan
 
 FAILED_BOOST = 3
 MIXED_OPENS_WITH_EXPERIENCE_FROM = 3
 MIXED_DESIGN_EVERY = 5
-RECRUITER_STAGE_WORDS = frozenset({"hr", "recruiter", "рекрутер"})
 
 TECHNICAL_KINDS = frozenset({CardKind.THEORY, CardKind.CODE})
 DESIGN_KINDS = frozenset({CardKind.DESIGN})
@@ -19,7 +18,7 @@ KINDS_OF = {
     InterviewKind.TECHNICAL: TECHNICAL_KINDS,
     InterviewKind.DESIGN: DESIGN_KINDS,
     InterviewKind.BEHAVIOURAL: frozenset({CardKind.BEHAVIOURAL}),
-    InterviewKind.RECRUITER: PERSONAL_KINDS,
+    InterviewKind.RECRUITER: frozenset(CardKind),
 }
 
 
@@ -29,13 +28,6 @@ class NoCards(Exception):
 
 def _same(left: str, right: str) -> bool:
     return left.strip().casefold() == right.strip().casefold()
-
-
-def asked_at_a_recruiter_stage(card: Card) -> bool:
-    return any(
-        occurrence.stage is not None and RECRUITER_STAGE_WORDS & set(re.findall(r"\w+", occurrence.stage.casefold()))
-        for occurrence in card.occurrences
-    )
 
 
 def _slot(plan: Plan, position: int) -> frozenset[CardKind] | None:
@@ -62,9 +54,10 @@ def usable(card: Card, plan: Plan) -> bool:
             return True
         if card.kind not in TECHNICAL_KINDS | DESIGN_KINDS:
             return False
+    elif plan.kind is InterviewKind.RECRUITER:
+        if card.kind is not CardKind.BEHAVIOURAL and not asked_at_a_recruiter_stage(card):
+            return False
     elif card.kind not in KINDS_OF[plan.kind]:
-        return False
-    if plan.kind is InterviewKind.RECRUITER and not asked_at_a_recruiter_stage(card):
         return False
     if plan.topics and not any(_same(card.topic, topic) for topic in plan.topics):
         return False

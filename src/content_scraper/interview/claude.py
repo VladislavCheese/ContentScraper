@@ -72,6 +72,8 @@ Return for each question, under its number:
 
 key_points: one true or false per key point, in the order given.
 
+bonus_points: one true or false per bonus point, in the order given; an empty list when the card has none. Bonus points are extras: mention the covered ones as strengths and never treat a missed one as a gap, neither in the remark nor in the summary.
+
 fell_into_common_mistake: true only when the card names a common mistake and the candidate actually made it; false otherwise.
 
 remark: one or two sentences to the candidate on what to fix in this answer: what was missing, and anything they said on the subject that is factually wrong. An empty string when there is nothing to fix.
@@ -82,6 +84,8 @@ delivery: for a question marked behavioural or experience, how the answer was to
 - concrete_result: whether it names a concrete outcome, best of all a measurable one; true when no story is expected;
 - length: short when the answer would take under half a minute to say (about 60 words), long when over two and a half minutes (about 350 words), otherwise fine;
 - remark: one sentence on the delivery, or an empty string.
+
+story_difference: when the question comes with the candidate's own written story, one to three sentences on how the spoken answer differs from it: which facts, numbers or steps of the written story were left out or changed, and what was added. Say plainly when the spoken answer follows the story. Null when no written story is given.
 
 Then the overall result:
 
@@ -112,10 +116,12 @@ ASSESS_SCHEMA = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["number", "key_points", "fell_into_common_mistake", "remark", "delivery"],
+                "required": ["number", "key_points", "bonus_points", "fell_into_common_mistake", "remark", "delivery", "story_difference"],
                 "properties": {
                     "number": {"type": "integer"},
                     "key_points": {"type": "array", "items": {"type": "boolean"}},
+                    "bonus_points": {"type": "array", "items": {"type": "boolean"}},
+                    "story_difference": _STRING_OR_NULL,
                     "fell_into_common_mistake": {"type": "boolean"},
                     "remark": {"type": "string"},
                     "delivery": {
@@ -212,7 +218,10 @@ def _assess_item_text(item: AssessItem) -> list[str]:
         item.reference_answer,
         "Key points:",
         *_numbered(item.key_points),
+        "Bonus points:",
+        *(_numbered(item.bonus_points) or ["none"]),
         f"Common mistake: {'none named' if item.common_mistake is None else item.common_mistake}",
+        *(["The candidate's own written story:", item.owner_story] if item.owner_story is not None else ["No written story."]),
         "Conversation:",
         *_conversation(item.exchanges),
         "",

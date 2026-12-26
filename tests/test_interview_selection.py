@@ -96,14 +96,21 @@ def test_each_kind_of_interview_takes_its_own_cards():
         card("design", kind=CardKind.DESIGN),
         card("story", kind=CardKind.BEHAVIOURAL, topic="Conflict"),
         card("story-at-screening", kind=CardKind.BEHAVIOURAL, topic="Reasons for changing jobs", stage="hr screening"),
-        card("experience-with-hr", kind=CardKind.EXPERIENCE, topic="Background", stage="HR"),
+        card("experience-with-manager", kind=CardKind.EXPERIENCE, topic="Background", stage="hiring manager"),
+        card("theory-at-screening", topic="Background", stage="hr screening"),
         card("experience", kind=CardKind.EXPERIENCE, topic="Background"),
         card("story-at-technical-screening", kind=CardKind.BEHAVIOURAL, topic="Conflict", stage="technical screening"),
     )
 
     assert set(drawn_first(cards, plan(InterviewKind.DESIGN))) == {"design"}
     assert set(drawn_first(cards, plan(InterviewKind.BEHAVIOURAL))) == {"story", "story-at-screening", "story-at-technical-screening"}
-    assert set(drawn_first(cards, plan(InterviewKind.RECRUITER))) == {"story-at-screening", "experience-with-hr"}
+    assert set(drawn_first(cards, plan(InterviewKind.RECRUITER))) == {
+        "story",
+        "story-at-screening",
+        "story-at-technical-screening",
+        "experience-with-manager",
+        "theory-at-screening",
+    }
 
 
 def test_a_mixed_interview_opens_with_experience_and_closes_with_design():

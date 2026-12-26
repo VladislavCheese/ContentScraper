@@ -73,7 +73,7 @@ def test_the_debrief_marks_each_key_point_grades_each_question_and_lists_what_to
         )
     )
 
-    assessment = assess(state, cards, model)
+    assessment = assess(state, cards, model, {})
 
     first, second = assessment.results
     assert [(point.text, point.covered) for point in first.key_points] == list(zip(MAP_POINTS, [True, False, False]))
@@ -91,7 +91,7 @@ def test_the_debrief_call_gets_the_card_and_the_whole_conversation():
         AssessReply(items=(verdict_on(1, [True] * 3), verdict_on(2, [True] * 2)), summary="Strong.")
     )
 
-    assess(state, cards, model)
+    assess(state, cards, model, {})
 
     request = model.assess_requests[0]
     sent = assess_request_text(request)
@@ -130,10 +130,12 @@ def answered_with(covered: int, of: int = 6, mistake: bool = False) -> QuestionR
         question="Question?",
         answer_text="Answer.",
         key_points=tuple(KeyPointResult(text=f"point {number}", covered=mark) for number, mark in enumerate(marks)),
+        bonus_points=(),
         fell_into_common_mistake=mistake,
         grade=grade(marks, mistake),
         remark="",
         delivery=None,
+        story_difference=None,
     )
 
 
@@ -166,7 +168,7 @@ def test_a_behavioural_answer_gets_a_remark_on_how_it_was_told():
         AssessReply(items=(verdict_on(1, [True, True, False], delivery=told),), summary="Too thin.")
     )
 
-    assessment = assess(state, cards, model)
+    assessment = assess(state, cards, model, {})
     report = render_report(assessment, cards)
 
     assert assessment.results[0].delivery == told
@@ -178,14 +180,14 @@ def test_delivery_is_required_for_a_behavioural_answer_and_refused_for_a_technic
     state, cards, model = finished_session((STORY,), [moving_on(next_question=None)], ["We argued."], InterviewKind.BEHAVIOURAL)
     model.will_assess(AssessReply(items=(verdict_on(1, [True, True, True]),), summary="Fine."))
     with pytest.raises(ModelBrokeContract, match="delivery"):
-        assess(state, cards, model)
+        assess(state, cards, model, {})
 
     state, cards, model = finished_session((GOROUTINE,), [moving_on(next_question=None)], ["A thread."])
     model.will_assess(
         AssessReply(items=(verdict_on(1, [True, True], delivery=told_well()),), summary="Fine.")
     )
     with pytest.raises(ModelBrokeContract, match="delivery"):
-        assess(state, cards, model)
+        assess(state, cards, model, {})
 
 
 @pytest.mark.parametrize(
@@ -201,7 +203,7 @@ def test_a_debrief_that_does_not_match_the_questions_is_an_error(items, complain
     model.will_assess(AssessReply(items=items, summary="Fine."))
 
     with pytest.raises(ModelBrokeContract, match=complaint):
-        assess(state, cards, model)
+        assess(state, cards, model, {})
 
 
 def test_a_common_mistake_marked_on_a_card_that_names_none_is_an_error():
@@ -209,7 +211,7 @@ def test_a_common_mistake_marked_on_a_card_that_names_none_is_an_error():
     model.will_assess(AssessReply(items=(verdict_on(1, [True, True], mistake=True),), summary="Fine."))
 
     with pytest.raises(ModelBrokeContract, match="common mistake"):
-        assess(state, cards, model)
+        assess(state, cards, model, {})
 
 
 def test_a_skipped_question_is_not_sent_for_judging_and_counts_as_unanswered():
@@ -218,7 +220,7 @@ def test_a_skipped_question_is_not_sent_for_judging_and_counts_as_unanswered():
     )
     model.will_assess(AssessReply(items=(verdict_on(2, [True, False]),), summary="Half."))
 
-    assessment = assess(state, cards, model)
+    assessment = assess(state, cards, model, {})
 
     assert [item.number for item in model.assess_requests[0].items] == [2]
     assert model.assess_requests[0].unanswered == 1
@@ -229,7 +231,7 @@ def test_a_skipped_question_is_not_sent_for_judging_and_counts_as_unanswered():
 def test_an_interview_without_a_single_answer_is_not_sent_to_the_model():
     state, cards, model = finished_session((map_card(),), [], [])
 
-    assessment = assess(state, cards, model)
+    assessment = assess(state, cards, model, {})
 
     assert model.assess_requests == []
     assert assessment.verdict is None
@@ -244,7 +246,7 @@ def test_the_report_shows_key_points_and_keeps_the_reference_answer_for_a_reques
             items=(verdict_on(1, [True, False, False], mistake=True, remark="Say how it grows."), verdict_on(2, [True, True])), summary="Knows the basics.",
         )
     )
-    assessment = assess(state, cards, model)
+    assessment = assess(state, cards, model, {})
 
     report = render_report(assessment, cards)
 
@@ -263,7 +265,7 @@ def test_the_reference_answer_is_shown_per_question_with_what_was_recognised():
     model.will_assess(
         AssessReply(items=(verdict_on(1, [True] * 3), verdict_on(2, [True] * 2)), summary="Strong.")
     )
-    assessment = assess(state, cards, model)
+    assessment = assess(state, cards, model, {})
     explained = cards | {"q-map": map_card(terms=(Term(name="bucket", explanation="A group of eight slots."),), sources=("https://go.dev/blog/maps",))}
 
     reference = render_reference(assessment, explained, 1)
@@ -281,7 +283,7 @@ def test_a_card_that_changed_or_left_the_base_is_said_so_in_the_reference():
     model.will_assess(
         AssessReply(items=(verdict_on(1, [True] * 3), verdict_on(2, [True] * 2)), summary="Strong.")
     )
-    assessment = assess(state, cards, model)
+    assessment = assess(state, cards, model, {})
     rewritten = {"q-map": map_card(answer="A Swiss table since Go 1.24.")}
 
     assert EN.card_changed in render_reference(assessment, rewritten, 1)
@@ -301,6 +303,6 @@ def test_an_answer_that_is_not_a_story_is_not_measured_against_the_story_structu
     told = told_well().model_copy(update={"story_expected": False, "remark": "Concise."})
     model.will_assess(AssessReply(items=(verdict_on(1, [True], delivery=told),), summary="Fine."))
 
-    report = render_report(assess(state, cards, model), cards)
+    report = render_report(assess(state, cards, model, {}), cards)
 
     assert "Delivery: length is fine. Concise." in report

@@ -166,7 +166,9 @@ def test_the_debrief_goes_to_the_stronger_model_with_the_whole_card(cli):
                 question="Как устроена map в Go?",
                 reference_answer=MAP_ANSWER,
                 key_points=MAP_POINTS,
+                bonus_points=("iteration order is random",),
                 common_mistake=MAP_MISTAKE,
+                owner_story=None,
                 exchanges=CONVERSATION,
             ),
         ),
@@ -175,7 +177,15 @@ def test_the_debrief_goes_to_the_stronger_model_with_the_whole_card(cli):
     cli.will_return(
         {
             "items": [
-                {"number": 1, "key_points": [True, False, False], "fell_into_common_mistake": False, "remark": "Нет про рост.", "delivery": None}
+                {
+                    "number": 1,
+                    "key_points": [True, False, False],
+                    "bonus_points": [True],
+                    "fell_into_common_mistake": False,
+                    "remark": "Нет про рост.",
+                    "delivery": None,
+                    "story_difference": None,
+                }
             ],
             "summary": "Знает основу.",
         }
@@ -184,7 +194,18 @@ def test_the_debrief_goes_to_the_stronger_model_with_the_whole_card(cli):
     reply = ClaudeCodeInterviewer(cli.executable).assess(request)
 
     assert reply == AssessReply(
-        items=(ItemVerdict(number=1, key_points=(True, False, False), fell_into_common_mistake=False, remark="Нет про рост.", delivery=None),), summary="Знает основу.",
+        items=(
+            ItemVerdict(
+                number=1,
+                key_points=(True, False, False),
+                bonus_points=(True,),
+                fell_into_common_mistake=False,
+                remark="Нет про рост.",
+                delivery=None,
+                story_difference=None,
+            ),
+        ),
+        summary="Знает основу.",
     )
     call = cli.call()
     assert (option(call, "--model"), option(call, "--effort")) == (ASSESS_MODEL, ASSESS_EFFORT)
@@ -192,12 +213,16 @@ def test_the_debrief_goes_to_the_stronger_model_with_the_whole_card(cli):
     assert json.loads(option(call, "--json-schema")) == ASSESS_SCHEMA
     assert MAP_ANSWER in call["stdin"]
     assert "Questions left without an answer: 2" in call["stdin"]
+    assert "Bonus points:\n0. iteration order is random" in call["stdin"]
+    assert "No written story." in call["stdin"]
 
 
 def test_the_debrief_prompt_keeps_the_bar_near_the_card():
     assert "passes even when it is worded or structured differently" in ASSESS_PROMPT
     assert "goes beyond the card is never a reason to mark down" in ASSESS_PROMPT
     assert "Do not name a hiring verdict" in ASSESS_PROMPT
+    assert "never treat a missed one as a gap" in ASSESS_PROMPT
+    assert "how the spoken answer differs from it" in ASSESS_PROMPT
     assert "verdict" not in ASSESS_SCHEMA["properties"]
 
 

@@ -16,10 +16,14 @@ from content_scraper.interview.__main__ import (
     owner_id,
     recording_named,
     required,
+    study_commands,
 )
+from content_scraper.interview.desk import IDLE
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.speech import SpeechError
+from content_scraper.study.texts import ASK_TO_RETELL, WRITING_LESSON
 from content_scraper.interview.telegram import (
+    FENCE,
     MESSAGE_CHARS,
     OWNER_VARIABLE,
     RETRY_SECONDS,
@@ -249,7 +253,7 @@ def test_a_voice_message_outside_an_interview_or_without_words_is_explained(tele
         setup.bot.poll()
 
     said = telegram.texts()
-    assert said[0] == "Интервью не идёт. /begin — начать, /start — настройки и команды."
+    assert said[0] == IDLE
     assert said[-2] == "Не расслышал ответ, запишите его ещё раз."
     assert said[-1] == "Принимаю текст и голосовые сообщения."
     assert setup.desk.listening() is not None
@@ -269,7 +273,7 @@ def test_a_failed_turn_is_reported_and_the_bot_keeps_serving(telegram, tmp_path)
 
     said = telegram.texts()
     assert "Не получилось: IndexError. Ход не засчитан, повторите сообщение." in said
-    assert said[-1].startswith("Interview debrief")
+    assert said[-2].startswith("Interview debrief")
 
 
 def test_an_unreachable_telegram_is_waited_out_without_showing_the_token(telegram, tmp_path, caplog):
@@ -369,7 +373,7 @@ def test_local_mode_asks_before_it_reads_the_next_line_and_takes_typed_and_recor
         yield f"{recording}\n"
         yield "/answer 2\n"
 
-    converse(desk, ear, voice, ["/language en", "/length 2", "/voice on"], typed(), shown.append)
+    converse(desk, ear, voice, ["/language en", "/length 2", "/voice on"], "/begin", typed(), shown.append)
 
     assert ear.recordings == [(VOICE_BYTES, "en", "Here is the next question?")]
     assert "[распознано] A lightweight thread." in shown
@@ -377,3 +381,87 @@ def test_local_mode_asks_before_it_reads_the_next_line_and_takes_typed_and_recor
     assert any(line.startswith("Interview debrief") for line in shown)
     assert any(line.startswith("Question 2. What is a goroutine?") for line in shown)
     assert sum(line.startswith("[ход:") for line in shown) == 4
+
+
+def test_a_lesson_is_split_between_paragraphs_and_never_inside_a_code_block():
+    paragraphs = [f"paragraph {number} " + "x" * 90 for number in range(38)]
+    code = "\n".join(["```go", *(f"value{number} := {number}" for number in range(40)), "```"])
+
+    parts = message_parts("\n".join([*paragraphs, code, "The fragment prints forty values."]))
+
+    assert len(parts) == 2
+    assert all(len(part) <= MESSAGE_CHARS for part in parts)
+    assert parts[0].splitlines() == paragraphs
+    assert parts[1] == f"{code}\nThe fragment prints forty values."
+
+
+def test_a_code_block_longer_than_a_message_is_cut_into_blocks_that_each_open_and_close():
+    lines = [f"value{number} := {number} // " + "y" * 80 for number in range(100)]
+    code = "\n".join(["```go", *lines, "```"])
+
+    parts = message_parts(f"Before the fragment.\n{code}\nAfter the fragment.")
+
+    assert len(parts) == 3
+    assert all(len(part) <= MESSAGE_CHARS for part in parts)
+    assert parts[0].startswith("Before the fragment.\n```go\n")
+    assert parts[-1].endswith(f"{FENCE}\nAfter the fragment.")
+    blocks = [part.removeprefix("Before the fragment.\n").removesuffix("\nAfter the fragment.").splitlines() for part in parts]
+    assert all(block[0] == "```go" and block[-1] == FENCE for block in blocks)
+    assert [line for block in blocks for line in block[1:-1]] == lines
+
+
+def test_the_owner_studies_in_the_bot_by_voice(telegram, tmp_path):
+    setup = Setup(telegram, tmp_path, ScriptedInterviewer(), ear=FakeEar(heard="A map is a hash table."))
+    telegram.will_deliver(text_from(OWNER, "/learn 1"), text_from(OWNER, "/study"))
+    telegram.will_deliver(voice_from(OWNER))
+    telegram.will_deliver(voice_from(STRANGER))
+
+    for _ in range(3):
+        setup.bot.poll()
+
+    said = telegram.texts()
+    assert said[1:3] == [WRITING_LESSON, "В базе карточек: 1."]
+    assert said[3].startswith("Урок: Go (после него вопросов: 1)") and "```go\nfmt.Println(len(m))\n```" in said[3]
+    assert said[4] == ASK_TO_RETELL
+    assert telegram.sent()[4]["reply_markup"]["keyboard"] == [[{"text": "/skip"}], [{"text": "/stop"}]]
+    assert setup.ear.recordings == [(VOICE_BYTES, "ru", "Урок: Go (после него вопросов: 1)")]
+    assert said[5:8] == [
+        "Распознано: A map is a hash table.",
+        "Читаю пересказ.",
+        "Feedback on: A map is a hash table.\n\nДальше вопросы по уроку без подсказок: 1.",
+    ]
+    assert said[8] == "Вопрос · Go\n\nHow is a map implemented in Go?"
+    assert len(said) == 9
+    assert telegram.voices == []
+
+
+def test_local_mode_runs_a_study_session_with_typed_and_recorded_answers(tmp_path):
+    recording = tmp_path / "retelling.ogg"
+    recording.write_bytes(VOICE_BYTES)
+    shown: list[str] = []
+    desk = desk_over(tmp_path, (map_card(),), ScriptedInterviewer())
+    ear = FakeEar(heard="A map is a hash table.")
+
+    def typed():
+        assert ASK_TO_RETELL in shown
+        yield f"{recording}\n"
+        assert "Вопрос · Go\n\nHow is a map implemented in Go?" in shown
+        yield "Buckets of eight entries.\n"
+        yield "/progress\n"
+
+    converse(desk, ear, FakeVoice(), ["/learn 1"], "/study", typed(), shown.append)
+
+    assert WRITING_LESSON in shown
+    assert ear.recordings == [(VOICE_BYTES, "ru", "Урок: Go (после него вопросов: 1)")]
+    assert "[распознано] A map is a hash table." in shown
+    assert any(line.startswith("Оценка: Good, вспомнил.") for line in shown)
+    assert any(line.startswith("Go: новых 0, учу 1") for line in shown)
+    assert desk.listening() is None
+
+
+def test_local_study_mode_takes_its_topics_and_daily_limit_from_the_command_line():
+    parser_like = type("Args", (), {"learn": "1, 3", "daily": 5})
+    nothing_named = type("Args", (), {"learn": None, "daily": None})
+
+    assert study_commands(parser_like) == ["/learn 1, 3", "/daily 5"]
+    assert study_commands(nothing_named) == []

@@ -4,7 +4,15 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from content_scraper.interview.records import Assessment, CardResult, Grade, KeyPointResult, SessionState
+from content_scraper.interview.records import (
+    Assessment,
+    CardResult,
+    Grade,
+    KeyPointResult,
+    PendingStudyRecord,
+    SessionState,
+    StudyRecordOutcome,
+)
 
 DATABASE_FILE = "sessions.sqlite"
 
@@ -31,6 +39,12 @@ CREATE TABLE IF NOT EXISTS results (
     PRIMARY KEY (session_id, position)
 );
 CREATE INDEX IF NOT EXISTS results_by_card ON results (card_id, asked_at);
+CREATE TABLE IF NOT EXISTS study_records (
+    session_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    PRIMARY KEY (session_id, position)
+);
 CREATE TABLE IF NOT EXISTS settings (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -132,6 +146,37 @@ class SessionStore:
             return None
         state, assessment = row
         return SessionState.model_validate_json(state), None if assessment is None else Assessment.model_validate_json(assessment)
+
+    def not_in_study_yet(self) -> tuple[PendingStudyRecord, ...]:
+        rows = self._connection.execute(
+            "SELECT results.session_id, results.position, results.card_id, results.fingerprint, sessions.finished_at, "
+            "results.key_points, results.fell_into_common_mistake, results.answer_text "
+            "FROM results JOIN sessions ON sessions.id = results.session_id "
+            "LEFT JOIN study_records ON study_records.session_id = results.session_id AND study_records.position = results.position "
+            "WHERE results.grade != ? AND study_records.session_id IS NULL "
+            "ORDER BY sessions.finished_at, results.position",
+            (Grade.SKIPPED,),
+        ).fetchall()
+        return tuple(
+            PendingStudyRecord(
+                session_id=session_id,
+                position=position,
+                card_id=card_id,
+                fingerprint=card_fingerprint,
+                answered_at=datetime.fromisoformat(finished_at),
+                key_points=tuple(KeyPointResult.model_validate(point) for point in json.loads(key_points)),
+                fell_into_common_mistake=bool(mistake),
+                answer_text=answer_text,
+            )
+            for session_id, position, card_id, card_fingerprint, finished_at, key_points, mistake, answer_text in rows
+        )
+
+    def mark_in_study(self, record: PendingStudyRecord, outcome: StudyRecordOutcome) -> None:
+        with self._connection:
+            self._connection.execute(
+                "INSERT INTO study_records (session_id, position, outcome) VALUES (?, ?, ?)",
+                (record.session_id, record.position, outcome),
+            )
 
     def results(self) -> dict[str, tuple[CardResult, ...]]:
         return _results_by_card(self._connection)

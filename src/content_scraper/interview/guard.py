@@ -2,6 +2,7 @@ import re
 from collections.abc import Iterable, Sequence
 
 from content_scraper.cards import Card
+from content_scraper.interview.contract import bonus_points
 
 MIN_WORD_CHARS = 4
 STEM_CHARS = 5
@@ -26,7 +27,7 @@ def _runs(words: list[str]) -> set[tuple[str, ...]]:
 def secrets_of(card: Card) -> tuple[str, ...]:
     answer_lines = [line.strip() for line in re.split(r"[\n.;]+", card.answer) if line.strip()]
     mistake = [card.common_mistake] if card.common_mistake is not None else []
-    return (*card.key_points, *mistake, *answer_lines)
+    return (*card.key_points, *bonus_points(card), *mistake, *answer_lines)
 
 
 def _tells(secret: str, spoken_stems: set[str], said_stems: set[str]) -> bool:

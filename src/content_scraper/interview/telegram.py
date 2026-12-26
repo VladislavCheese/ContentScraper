@@ -6,7 +6,8 @@ from pathlib import Path
 
 import httpx
 
-from content_scraper.interview.desk import Desk, Out
+from content_scraper.interview.desk import IDLE, Desk
+from content_scraper.interview.records import Out
 from content_scraper.interview.speech import Ear, SpeechError, Voice
 
 API_BASE = "https://api.telegram.org"
@@ -16,6 +17,7 @@ POLL_SECONDS = 50
 POLL_GRACE_SECONDS = 15
 RETRY_SECONDS = 5.0
 MESSAGE_CHARS = 4000
+FENCE = "```"
 
 logger = logging.getLogger(__name__)
 
@@ -24,21 +26,60 @@ class TelegramError(Exception):
     pass
 
 
+def _opens_code(line: str) -> bool:
+    return line.lstrip().startswith(FENCE)
+
+
+def _lines_and_code_blocks(text: str) -> list[str]:
+    units: list[str] = []
+    block: list[str] | None = None
+    for line in text.split("\n"):
+        if block is None:
+            if _opens_code(line):
+                block = [line]
+            else:
+                units.append(line)
+            continue
+        block.append(line)
+        if line.strip() == FENCE:
+            units.append("\n".join(block))
+            block = None
+    if block is not None:
+        units.append("\n".join(block))
+    return units
+
+
+def _cut(line: str, room: int) -> list[str]:
+    return [line[start : start + room] for start in range(0, len(line), room)] or [""]
+
+
+def _code_block_in_pieces(block: str) -> list[str]:
+    opening, *body = block.split("\n")
+    if body and body[-1].strip() == FENCE:
+        body = body[:-1]
+    room = MESSAGE_CHARS - len(opening) - len(FENCE) - 2
+    pieces: list[list[str]] = [[]]
+    for line in (cut for line in body for cut in _cut(line, room)):
+        if pieces[-1] and sum(len(kept) + 1 for kept in pieces[-1]) + len(line) > room:
+            pieces.append([])
+        pieces[-1].append(line)
+    return ["\n".join([opening, *piece, FENCE]) for piece in pieces]
+
+
 def message_parts(text: str) -> list[str]:
     parts: list[str] = []
     part = ""
-    for line in text.split("\n"):
-        while len(line) > MESSAGE_CHARS:
-            if part:
-                parts.append(part)
-                part = ""
-            parts.append(line[:MESSAGE_CHARS])
-            line = line[MESSAGE_CHARS:]
-        if part and len(part) + 1 + len(line) > MESSAGE_CHARS:
-            parts.append(part)
-            part = line
+    for unit in _lines_and_code_blocks(text):
+        if len(unit) > MESSAGE_CHARS:
+            pieces = _code_block_in_pieces(unit) if _opens_code(unit) else _cut(unit, MESSAGE_CHARS)
         else:
-            part = f"{part}\n{line}" if part else line
+            pieces = [unit]
+        for piece in pieces:
+            if part and len(part) + 1 + len(piece) > MESSAGE_CHARS:
+                parts.append(part)
+                part = piece
+            else:
+                part = f"{part}\n{piece}" if part else piece
     if part.strip():
         parts.append(part)
     return parts
@@ -107,6 +148,8 @@ class Bot:
         self._voice = voice
         self._pause = pause
         self._offset = 0
+        self._chat_id: int | None = None
+        desk.notices_to(self._notice)
 
     def run(self) -> None:
         while True:
@@ -127,6 +170,7 @@ class Bot:
         if message is None or message.get("from", {}).get("id") != self._owner_id:
             return
         chat_id = message["chat"]["id"]
+        self._chat_id = chat_id
         try:
             started = time.monotonic()
             said = self._said(message, chat_id)
@@ -134,7 +178,7 @@ class Bot:
                 return
             heard = time.monotonic()
             self._api.show_activity(chat_id, "typing")
-            for out in self._desk.handle(said):
+            for out in self._desk.handle(said, spoken="voice" in message):
                 self._send(chat_id, out)
             logger.info("turn: speech %.1f s, reply %.1f s", heard - started, time.monotonic() - heard)
         except (httpx.TransportError, TelegramError):
@@ -151,7 +195,7 @@ class Bot:
             return None
         listening = self._desk.listening()
         if listening is None:
-            self._api.send_text(chat_id, "Интервью не идёт. /begin — начать, /start — настройки и команды.", ())
+            self._api.send_text(chat_id, IDLE, ())
             return None
         with tempfile.TemporaryDirectory() as scratch:
             recording = Path(scratch) / "answer.ogg"
@@ -161,6 +205,11 @@ class Bot:
             self._api.send_text(chat_id, "Не расслышал ответ, запишите его ещё раз.", ())
             return None
         return said
+
+    def _notice(self, text: str) -> None:
+        if self._chat_id is None:
+            raise RuntimeError("a notice arrived before any message of the owner")
+        self._api.send_text(self._chat_id, text, ())
 
     def _send(self, chat_id: int, out: Out) -> None:
         for part in message_parts(out.text):

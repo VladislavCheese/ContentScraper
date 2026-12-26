@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
@@ -10,6 +11,19 @@ from content_scraper.interview.plan import InterviewKind, Plan
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+@dataclass(frozen=True)
+class Out:
+    text: str
+    spoken_in: str | None = None
+    choices: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Listening:
+    language: str
+    question: str | None
 
 
 class Role(StrEnum):
@@ -98,7 +112,9 @@ class AssessItem(_Frozen):
     question: str
     reference_answer: str
     key_points: tuple[str, ...]
+    bonus_points: tuple[str, ...]
     common_mistake: str | None
+    owner_story: str | None
     exchanges: tuple[Exchange, ...]
 
 
@@ -129,9 +145,11 @@ class Delivery(_Frozen):
 class ItemVerdict(_Frozen):
     number: int
     key_points: tuple[bool, ...]
+    bonus_points: tuple[bool, ...]
     fell_into_common_mistake: bool
     remark: str
     delivery: Delivery | None
+    story_difference: str | None
 
 
 class Verdict(StrEnum):
@@ -165,10 +183,12 @@ class QuestionResult(_Frozen):
     question: str
     answer_text: str
     key_points: tuple[KeyPointResult, ...]
+    bonus_points: tuple[KeyPointResult, ...]
     fell_into_common_mistake: bool
     grade: Grade
     remark: str
     delivery: Delivery | None
+    story_difference: str | None
 
 
 class Assessment(_Frozen):
@@ -178,6 +198,22 @@ class Assessment(_Frozen):
     summary: str
     results: tuple[QuestionResult, ...]
     study: tuple[str, ...]
+
+
+class PendingStudyRecord(_Frozen):
+    session_id: str
+    position: int
+    card_id: str
+    fingerprint: str
+    answered_at: datetime
+    key_points: tuple[KeyPointResult, ...]
+    fell_into_common_mistake: bool
+    answer_text: str
+
+
+class StudyRecordOutcome(StrEnum):
+    RECORDED = "recorded"
+    CARD_CHANGED = "card_changed"
 
 
 class CardResult(_Frozen):

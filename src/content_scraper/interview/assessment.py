@@ -1,6 +1,7 @@
 from collections.abc import Mapping, Sequence
 
 from content_scraper.cards import Card, fingerprint
+from content_scraper.interview.contract import bonus_points
 from content_scraper.interview.engine import ModelBrokeContract, answered
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.records import (
@@ -59,18 +60,28 @@ def _unanswered(position: int, asked: Asked, card: Card) -> QuestionResult:
         question=card.question,
         answer_text="",
         key_points=tuple(KeyPointResult(text=point, covered=False) for point in card.key_points),
+        bonus_points=tuple(KeyPointResult(text=point, covered=False) for point in bonus_points(card)),
         fell_into_common_mistake=False,
         grade=Grade.SKIPPED,
         remark="",
         delivery=None,
+        story_difference=None,
     )
 
 
-def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict) -> QuestionResult:
+def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict, owner_story: str | None) -> QuestionResult:
     if len(verdict.key_points) != len(card.key_points):
         raise ModelBrokeContract(
             f"question {position + 1}: {len(verdict.key_points)} key point marks for {len(card.key_points)} key points"
         )
+    bonus = bonus_points(card)
+    if len(verdict.bonus_points) != len(bonus):
+        raise ModelBrokeContract(
+            f"question {position + 1}: {len(verdict.bonus_points)} bonus point marks for {len(bonus)} bonus points"
+        )
+    difference = None if verdict.story_difference is None else verdict.story_difference.strip()
+    if bool(difference) != (owner_story is not None):
+        raise ModelBrokeContract(f"question {position + 1}: the difference from the written story is told exactly when there is a story")
     if (verdict.delivery is not None) != (card.kind in PERSONAL_KINDS):
         raise ModelBrokeContract(f"question {position + 1}: delivery is judged for behavioural and experience questions only")
     mistake = verdict.fell_into_common_mistake
@@ -85,14 +96,16 @@ def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict) -> Qu
         key_points=tuple(
             KeyPointResult(text=point, covered=covered) for point, covered in zip(card.key_points, verdict.key_points)
         ),
+        bonus_points=tuple(KeyPointResult(text=point, covered=covered) for point, covered in zip(bonus, verdict.bonus_points)),
         fell_into_common_mistake=mistake,
         grade=grade(verdict.key_points, mistake),
         remark=verdict.remark.strip(),
         delivery=verdict.delivery,
+        story_difference=difference or None,
     )
 
 
-def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer) -> Assessment:
+def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer, owner_stories: Mapping[str, str]) -> Assessment:
     to_judge = [position for position, asked in enumerate(state.asked) if answered(asked)]
     language = state.plan.language
     if not to_judge:
@@ -116,7 +129,9 @@ def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer) -
                     question=cards[state.asked[position].card_id].question,
                     reference_answer=cards[state.asked[position].card_id].answer,
                     key_points=cards[state.asked[position].card_id].key_points,
+                    bonus_points=bonus_points(cards[state.asked[position].card_id]),
                     common_mistake=cards[state.asked[position].card_id].common_mistake,
+                    owner_story=owner_stories.get(state.asked[position].card_id),
                     exchanges=tuple(state.asked[position].exchanges),
                 )
                 for position in to_judge
@@ -128,7 +143,7 @@ def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer) -
     if sorted(verdicts) != [position + 1 for position in to_judge] or len(verdicts) != len(reply.items):
         raise ModelBrokeContract(f"verdicts for questions {sorted(verdict.number for verdict in reply.items)}, asked for {to_judge}")
     results = tuple(
-        _judged(position, asked, cards[asked.card_id], verdicts[position + 1])
+        _judged(position, asked, cards[asked.card_id], verdicts[position + 1], owner_stories.get(asked.card_id))
         if position + 1 in verdicts
         else _unanswered(position, asked, cards[asked.card_id])
         for position, asked in enumerate(state.asked)
@@ -175,10 +190,15 @@ def render_report(assessment: Assessment, cards: Mapping[str, Card]) -> str:
                 if card is None or card.common_mistake is None
                 else f"{phrases.common_mistake}: {card.common_mistake}"
             )
+        strong = [point.text for point in result.bonus_points if point.covered]
+        if strong:
+            lines.append(f"{phrases.also_strong}: {'; '.join(strong)}")
         if result.remark:
             lines.append(result.remark)
         if result.delivery is not None:
             lines.append(_delivery_line(result.delivery, assessment.language))
+        if result.story_difference is not None:
+            lines.append(f"{phrases.story_difference}: {result.story_difference}")
     lines.append("")
     to_study = [result for result in assessment.results if result.card_id in assessment.study]
     if to_study:

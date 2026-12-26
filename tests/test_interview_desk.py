@@ -14,10 +14,10 @@ from test_interview_support import (
 
 from content_scraper.cards import CardKind, Verification, save_cards
 from content_scraper.interview import card_results, database_path
-from content_scraper.interview.desk import Listening
+from content_scraper.interview.desk import IDLE
 from content_scraper.interview.engine import ModelBrokeContract
 from content_scraper.interview.phrases import PHRASES
-from content_scraper.interview.records import AssessReply, Grade, Intent
+from content_scraper.interview.records import AssessReply, Grade, Intent, Listening
 
 EN = PHRASES["en"]
 GOROUTINE = card("q-goroutine", question="What is a goroutine?")
@@ -72,7 +72,7 @@ def test_only_the_interviewers_turns_are_spoken(tmp_path):
     ending = list(desk.handle("A hash table."))
 
     assert [out.spoken_in for out in opening] == [None, "en"]
-    assert [out.spoken_in for out in ending] == ["en", None, None]
+    assert [out.spoken_in for out in ending] == ["en", None, None, None]
 
 
 def test_the_reference_answer_and_the_last_report_are_closed_while_an_interview_runs(tmp_path):
@@ -123,7 +123,7 @@ def test_a_card_that_was_failed_is_marked_to_come_back(tmp_path):
     desk = desk_over(tmp_path, TWO_CARDS, model)
     english_interview(desk, questions=1)
 
-    report = run(desk, "I do not remember.")[-1]
+    report = run(desk, "I do not remember.")[-2]
 
     assert "To study:\n- 1. How is a map implemented in Go? (q-map)" in report
     assert card_results(database_path(tmp_path))["q-map"][-1].grade is Grade.FAILED
@@ -140,7 +140,7 @@ def test_skipping_and_ending_early_lead_to_a_debrief(tmp_path):
     assert skipped == [f"{EN.skipped} Tell me, What is a goroutine?"]
     assert ended[0] == EN.closing
     assert EN.nothing_answered in ended[2]
-    assert run(desk, "/skip", "/end") == ["Интервью не идёт.", "Интервью не идёт."]
+    assert run(desk, "/skip", "/end") == [IDLE, IDLE]
 
 
 def test_a_running_interview_survives_a_restart(tmp_path):
@@ -233,7 +233,7 @@ def test_an_interview_no_card_fits_does_not_begin(tmp_path):
 def test_settings_stay_fixed_while_an_interview_runs_and_a_message_outside_one_is_explained(tmp_path):
     desk = desk_over(tmp_path, TWO_CARDS, ScriptedInterviewer())
 
-    assert run(desk, "A hash table.") == ["Интервью не идёт. /begin — начать, /start — настройки и команды."]
+    assert run(desk, "A hash table.") == [IDLE]
     assert run(desk, "/dance")[0].startswith("Такой команды нет: /dance")
 
     english_interview(desk)
