@@ -101,3 +101,19 @@ def test_the_sync_summary_names_every_kind_of_change(tmp_path):
 
     assert report.sync_summary(study.engine.synced, len(CARDS)) == "В базе карточек: 5, новых: 5, спорных, придержаны до разбора: 1."
     assert report.sync_summary(study.engine_for(CARDS[:2]).synced, 2) == "В базе карточек: 2, исчезли из базы и отложены: 3."
+
+
+def test_a_weak_card_with_a_long_question_takes_one_short_line(tmp_path):
+    long_question = "What does this print and why, " + "really " * 20 + "?\n\n```go\nfmt.Println(1)\n```"
+    cards = [card("go-1", question=long_question)]
+    study = Study(tmp_path / "study", cards)
+    study.choose("Go")
+    study.engine.start()
+    study.engine.reply("retold")
+    study.engine.reply("+-")
+
+    table = report.progress_table(progress(cards, study.state.all(), study.state.reviews(), study.clock()))
+
+    (weak_line,) = [line for line in table.splitlines() if "слабая" in line]
+    assert weak_line.endswith("…") and "fmt.Println" not in table
+    assert len(table.splitlines()) == 2

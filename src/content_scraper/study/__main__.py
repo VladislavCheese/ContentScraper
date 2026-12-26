@@ -7,14 +7,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
-from content_scraper.cards import CARDS_FILE, Card, load_cards
+from content_scraper.cards import CARDS_FILE, Card
 from content_scraper.study import report
 from content_scraper.study.claude_tutor import ClaudeCodeTutor
-from content_scraper.study.engine import NoTopicsChosen, StudyEngine
-from content_scraper.study.external import STUDY_DIRECTORY
-from content_scraper.study.lessons import LessonStore
+from content_scraper.study.engine import NoTopicsChosen, StudyEngine, open_study
 from content_scraper.study.progress import progress
-from content_scraper.study.state import LearnerState, TopicChoice
+from content_scraper.study.state import TopicChoice
 from content_scraper.study.tutor import Tutor, TutorError
 
 CLAUDE_EXECUTABLE = "claude"
@@ -40,28 +38,20 @@ def main(
     def say(text: str) -> None:
         print(text, file=stdout, flush=True)
 
-    cards_path = args.data_dir / CARDS_FILE
-    if not cards_path.exists():
-        say(f"Нет файла {cards_path}: базу карточек готовит сторона базы знаний.")
+    if not (args.data_dir / CARDS_FILE).exists():
+        say(f"Нет файла {args.data_dir / CARDS_FILE}: базу карточек готовит сторона базы знаний.")
         return 1
-    cards = load_cards(cards_path).cards
-    study_directory = args.data_dir / STUDY_DIRECTORY
-    state = LearnerState(study_directory)
-    lessons = LessonStore(study_directory)
     zone = datetime.now().astimezone().tzinfo
     if zone is None:
         raise StudyCommandError("the local time zone is unknown")
     try:
-        engine = StudyEngine(
-            cards,
-            state,
-            lessons,
-            tutor or _claude_tutor(),
-            now=now,
-            timer=time.monotonic,
-            zone=zone,
-            notify=say,
-        )
+        chosen_tutor = tutor or _claude_tutor()
+    except StudyCommandError as error:
+        say(str(error))
+        return 1
+    engine = open_study(args.data_dir, chosen_tutor, now=now, timer=time.monotonic, zone=zone, notify=say)
+    cards, state, lessons = engine.cards, engine.state, engine.lessons
+    try:
         say(report.sync_summary(engine.synced, len(cards)))
         if args.command == "topics":
             say(report.topics_list(cards, state.all(), state.chosen_topics()))
@@ -87,7 +77,7 @@ def main(
         say(str(error))
         return 1
     finally:
-        state.close()
+        engine.close()
     return 0
 
 

@@ -4,7 +4,8 @@ import pytest
 from fsrs import Rating
 from test_study_support import MORNING, Study, card
 
-from content_scraper.study import RecordedResult, record_external_result
+from content_scraper.cards import CardKind
+from content_scraper.study import RecordedResult, owner_story, record_external_result
 from content_scraper.study.engine import Waiting
 from content_scraper.study.progress import progress
 from content_scraper.study.state import LearnerState, Stage, Step
@@ -99,3 +100,17 @@ def test_a_result_with_the_wrong_number_of_key_points_is_refused(tmp_path):
 def test_a_result_must_name_its_source(tmp_path):
     with pytest.raises(ValueError, match="where it comes from"):
         record_external_result(tmp_path / "study", CARD, answer="x", covered=(True, True, True), mistakes=(), at=MORNING, source=" ")
+
+
+def test_the_interviewer_can_read_the_story_the_owner_wrote(tmp_path):
+    behavioural = card("soft-1", topic="Behavioural", kind=CardKind.BEHAVIOURAL, key_points=("own actions",))
+    study = Study(tmp_path / "study", [behavioural])
+    study.choose("Behavioural")
+
+    assert owner_story(tmp_path / "study", "soft-1") is None
+    assert owner_story(tmp_path / "study", "unknown") is None
+
+    study.engine.start()
+    study.engine.reply("I fixed the build myself. +")
+
+    assert owner_story(tmp_path / "study", "soft-1") == "I fixed the build myself. +"

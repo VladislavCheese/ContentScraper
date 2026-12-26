@@ -468,3 +468,34 @@ def test_technical_and_behavioural_cards_share_one_session(tmp_path):
     study.engine.reply("retold")
     story = study.engine.reply("++")
     assert story.waiting is Waiting.STORY and story.card_id == "soft-1"
+
+
+def test_the_owner_can_rewrite_the_story_before_retelling_it(tmp_path):
+    study = _study(tmp_path, [STORY_CARD])
+    study.engine.start()
+    study.engine.reply("My story ++-")
+    study.engine.reply("дальше")
+    study.engine.reply("retold ++-")
+    study.clock.advance(minutes=10)
+    review = study.engine.start()
+    assert "/story" in _text(review)
+
+    brief = study.engine.reply("/story")
+
+    assert brief.waiting is Waiting.STORY_REVISION and "My story ++-" in _text(brief)
+    study.engine.reply("My better story with a number +++")
+    assert study.state.get("soft-1").story == "My better story with a number +++"
+    study.engine.reply("дальше")
+    end = study.engine.reply("retold with the number +++")
+    assert "Good" in end.messages[0]
+    assert "Твоя история:\nMy better story with a number +++" in end.messages[0]
+
+
+def test_the_story_command_means_nothing_on_a_technical_card(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    study.engine.start()
+
+    turn = study.engine.reply("/story")
+
+    assert turn.waiting is Waiting.RETELLING
+    assert "только на поведенческом" in _text(turn)

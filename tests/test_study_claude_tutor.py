@@ -242,17 +242,35 @@ def test_a_judgement_that_does_not_match_the_key_points_is_refused(fake_cli, poi
 
 def test_a_retelling_gets_feedback_against_the_lesson_and_the_key_points(fake_cli):
     fake_cli.will_print(_result({"feedback": " Верно про buckets.\n- Не сказал про рост. "}))
+    code_card = card("map-2", kind=CardKind.CODE, question="What does this print?", key_points=("prints 42",))
 
-    feedback = ClaudeCodeTutor(fake_cli.executable).hear_retelling("Текст урока.", [MAP_CARD], "map это хеш-таблица")
+    feedback = ClaudeCodeTutor(fake_cli.executable).hear_retelling("Текст урока.", [MAP_CARD, code_card], "map это хеш-таблица")
 
     assert feedback == "Верно про buckets.\n- Не сказал про рост."
     (call,) = fake_cli.calls()
     assert _option(call["arguments"], "--system-prompt") == RETELLING_PROMPT
     assert "<lesson>\nТекст урока.\n</lesson>" in call["stdin"]
-    assert "Card 1: How is a map built in Go?" in call["stdin"]
+    assert "<takeaways>\n- hash table of buckets\n- grows by doubling\n</takeaways>" in call["stdin"]
     assert "<retelling>\nmap это хеш-таблица\n</retelling>" in call["stdin"]
-    assert "A hash table of buckets." not in call["stdin"]
     assert "You do not grade it" in RETELLING_PROMPT
+    assert "never hand over a finished answer" in RETELLING_PROMPT
+
+
+def test_the_retelling_check_does_not_see_the_questions_the_answers_or_the_output_of_a_code_card(fake_cli):
+    fake_cli.will_print(_result({"feedback": "Всё на месте."}), _result({"feedback": "Всё на месте."}))
+    code_card = card("map-2", kind=CardKind.CODE, question="What does this print?", key_points=("prints 42",))
+    tutor = ClaudeCodeTutor(fake_cli.executable)
+
+    tutor.hear_retelling("Текст урока.", [MAP_CARD, code_card], "пересказ")
+    tutor.hear_retelling("Текст урока.", [code_card], "пересказ")
+
+    mixed, only_code = fake_cli.calls()
+    for call in (mixed, only_code):
+        assert "prints 42" not in call["stdin"]
+        assert "What does this print?" not in call["stdin"]
+        assert "How is a map built in Go?" not in call["stdin"]
+        assert "A hash table of buckets." not in call["stdin"]
+    assert "compare with the lesson alone" in only_code["stdin"]
 
 
 def test_a_story_and_its_retelling_are_checked_with_their_own_prompts(fake_cli):

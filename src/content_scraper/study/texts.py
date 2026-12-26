@@ -3,7 +3,7 @@ from datetime import datetime, tzinfo
 
 from fsrs import Rating
 
-from content_scraper.cards import Card
+from content_scraper.cards import Card, CardKind
 from content_scraper.study.lessons import Lesson
 from content_scraper.study.tutor import Judgement
 
@@ -15,6 +15,7 @@ ASK_TO_RETELL = (
 WRITING_LESSON = "Пишу урок по первоисточникам, это занимает пару минут."
 HEARING_RETELLING = "Читаю пересказ."
 CHECKING_ANSWER = "Проверяю ответ."
+STORY_ONLY_ON_BEHAVIOURAL = "Команда /story работает только на поведенческом вопросе."
 SKIPPED = "Пропущено до следующей сессии."
 SET_ASIDE = "Эта карточка уже дважды проходила урок в этой сессии, вернёмся к ней в следующий раз."
 
@@ -45,7 +46,10 @@ def question(card: Card) -> str:
 
 
 def behavioural_question(card: Card) -> str:
-    return f"Вопрос · {card.topic}\n\n{card.question}\n\nРасскажи свою историю по памяти, не подглядывая."
+    return (
+        f"Вопрос · {card.topic}\n\n{card.question}\n\n"
+        "Расскажи свою историю по памяти, не подглядывая. Чтобы сначала переписать её, отправь /story."
+    )
 
 
 def story_brief(card: Card, story: str | None) -> str:
@@ -92,11 +96,13 @@ def graded(
         f"Оценка: {RATING_NAMES[rating]}. Раскрыто ключевых пунктов: {covered} из {len(judgement.covered)}.",
         _points(card, judgement),
     ]
+    behavioural = card.kind is CardKind.BEHAVIOURAL
     if judgement.mistakes:
-        parts.append("Неточности:\n" + "\n".join(f"- {mistake}" for mistake in judgement.mistakes))
+        title = "Структура и расхождения с твоей историей" if behavioural else "Неточности"
+        parts.append(f"{title}:\n" + "\n".join(f"- {mistake}" for mistake in judgement.mistakes))
     if judgement.comment:
         parts.append(judgement.comment)
-    parts.append(f"Эталонный ответ:\n{reference}")
+    parts.append(f"{'Твоя история' if behavioural else 'Эталонный ответ'}:\n{reference}")
     if card.common_mistake is not None:
         parts.append(f"Частая ошибка: {card.common_mistake}")
     parts.append(f"Следующее повторение: {when(due, now, zone)}.")

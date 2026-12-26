@@ -3,11 +3,13 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, tzinfo
 from enum import StrEnum
+from pathlib import Path
 
 from fsrs import Rating
 
-from content_scraper.cards import Card, CardKind, fingerprint
+from content_scraper.cards import CARDS_FILE, Card, CardKind, fingerprint, load_cards
 from content_scraper.study import texts
+from content_scraper.study.external import STUDY_DIRECTORY
 from content_scraper.study.lessons import CoveredCard, Lesson, LessonStore, lesson_key
 from content_scraper.study.plan import Group, Plan, build_plan
 from content_scraper.study.schedule import rating_for, recalled_in_full
@@ -19,6 +21,7 @@ LESSONS_PER_CARD_IN_SESSION = 2
 STUDY_SOURCE = "study"
 STOP_COMMAND = "/stop"
 SKIP_COMMAND = "/skip"
+REWRITE_STORY_COMMAND = "/story"
 KEEP_STORY_WORDS = ("дальше", "далее", "next", "/next")
 
 
@@ -81,6 +84,21 @@ class StudyEngine:
     def waiting(self) -> Waiting | None:
         return self._waiting
 
+    @property
+    def cards(self) -> tuple[Card, ...]:
+        return self._cards
+
+    @property
+    def state(self) -> LearnerState:
+        return self._state
+
+    @property
+    def lessons(self) -> LessonStore:
+        return self._lessons
+
+    def close(self) -> None:
+        self._state.close()
+
     def plan(self) -> Plan:
         choices = self._state.chosen_topics()
         if not choices:
@@ -107,6 +125,10 @@ class StudyEngine:
             return self._finish([])
         if said.casefold() == SKIP_COMMAND:
             return self._skip()
+        if said.casefold() == REWRITE_STORY_COMMAND:
+            if self._waiting is not Waiting.RETOLD_STORY:
+                return Turn(messages=(texts.STORY_ONLY_ON_BEHAVIOURAL,), waiting=self._waiting, card_id=self._card_id())
+            return self._begin_story(self._asked(), [])
         if not said:
             return Turn(messages=(texts.EMPTY_REPLY,), waiting=self._waiting, card_id=self._card_id())
         if self._waiting is Waiting.RETELLING:
@@ -336,6 +358,29 @@ class StudyEngine:
 
     def _today(self) -> date:
         return self._now().astimezone(self._zone).date()
+
+
+def open_study(
+    data_directory: Path,
+    tutor: Tutor,
+    *,
+    now: Callable[[], datetime],
+    timer: Callable[[], float],
+    zone: tzinfo,
+    notify: Callable[[str], None],
+) -> StudyEngine:
+    cards = load_cards(data_directory / CARDS_FILE).cards
+    study_directory = data_directory / STUDY_DIRECTORY
+    return StudyEngine(
+        cards,
+        LearnerState(study_directory),
+        LessonStore(study_directory),
+        tutor,
+        now=now,
+        timer=timer,
+        zone=zone,
+        notify=notify,
+    )
 
 
 def _technical(cards: Sequence[Card]) -> tuple[Card, ...]:

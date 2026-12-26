@@ -8,6 +8,8 @@ from content_scraper.study.progress import TopicProgress
 from content_scraper.study.state import CardState, Stage, SyncReport, TopicChoice
 from content_scraper.study.texts import when
 
+QUESTION_CHARS = 100
+
 
 def sync_summary(report: SyncReport, total: int) -> str:
     parts = [f"В базе карточек: {total}"]
@@ -75,8 +77,13 @@ def progress_table(topics: Sequence[TopicProgress]) -> str:
             f"пора повторить {topic.due}{held}, {recalled}"
         )
         for weak in topic.weakest:
-            lines.append(f"    слабая: {weak.recalled:.0%}, провалов {weak.lapses}: {weak.question}")
+            lines.append(f"    слабая: {weak.recalled:.0%}, провалов {weak.lapses}: {_one_line(weak.question)}")
     return "\n".join(lines)
+
+
+def _one_line(question: str) -> str:
+    first = question.strip().splitlines()[0]
+    return first if len(first) <= QUESTION_CHARS else first[: QUESTION_CHARS - 1] + "…"
 
 
 def _counts(cards: Sequence[Card], states: Mapping[str, CardState]) -> str:

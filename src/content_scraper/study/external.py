@@ -60,3 +60,11 @@ def record_external_result(
     if after.memory is None:
         raise RuntimeError(f"card {card.id} was graded but has no schedule")
     return RecordedResult(rating=rating, stage=after.stage, due=after.memory.due, back_to_lesson=after.back_to_lesson)
+
+
+def owner_story(study_directory: Path, card_id: str) -> str | None:
+    state = LearnerState(study_directory)
+    try:
+        return state.get(card_id).story if state.knows(card_id) else None
+    finally:
+        state.close()
