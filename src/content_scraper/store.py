@@ -1,10 +1,17 @@
 import json
+import os
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
+from content_scraper.cards import CARDS_FILE, Card, load_cards, save_cards
 from content_scraper.models import FetchedPost, Note, SoftAnswer, SoftQuestion, Transcript, TranscriptSegment
+from content_scraper.stages.card_ids import EMPTY_LEDGER, Ledger
 
 SOFT_QUESTIONS_FILE = "soft_questions.json"
+CARD_LEDGER_FILE = "cards_ledger.json"
+CARD_REPLIES_DIR = "cards_cache"
+CARD_LEDGER_VERSION = 1
 
 
 class Store:
@@ -33,6 +40,9 @@ class Store:
             skipped_block_types=tuple(raw["skipped_block_types"]),
         )
 
+    def has_transcripts(self, source: str, external_id: str) -> bool:
+        return self._path("transcripts", source, external_id).exists()
+
     def save_transcripts(self, source: str, external_id: str, transcripts: tuple[Transcript, ...]) -> None:
         self._write("transcripts", source, external_id, [asdict(item) for item in transcripts])
 
@@ -45,6 +55,9 @@ class Store:
             )
             for item in self._read("transcripts", source, external_id)
         )
+
+    def has_notes(self, source: str, external_id: str) -> bool:
+        return self._path("notes", source, external_id).exists()
 
     def save_notes(self, source: str, external_id: str, notes: tuple[Note, ...]) -> None:
         self._write("notes", source, external_id, [asdict(note) for note in notes])
@@ -65,6 +78,58 @@ class Store:
         path = self._root / SOFT_QUESTIONS_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps([asdict(question) for question in questions], ensure_ascii=False, indent=1), encoding="utf-8")
+
+    @property
+    def cards_path(self) -> Path:
+        return self._root / CARDS_FILE
+
+    def stored_cards(self) -> tuple[Card, ...] | None:
+        if not self.cards_path.exists():
+            return None
+        return load_cards(self.cards_path).cards
+
+    def save_cards(self, cards: tuple[Card, ...], generated_at: datetime) -> None:
+        unfinished = self.cards_path.with_suffix(".unfinished")
+        save_cards(unfinished, cards, generated_at)
+        os.replace(unfinished, self.cards_path)
+
+    def load_card_ledger(self) -> Ledger:
+        path = self._root / CARD_LEDGER_FILE
+        if not path.exists():
+            return EMPTY_LEDGER
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw["version"] != CARD_LEDGER_VERSION:
+            raise ValueError(f"card ledger version {raw['version']}, expected {CARD_LEDGER_VERSION}")
+        return Ledger(
+            next_number=raw["next_number"],
+            members={identifier: tuple(keys) for identifier, keys in raw["cards"].items()},
+            retired=raw["retired"],
+        )
+
+    def save_card_ledger(self, ledger: Ledger) -> None:
+        path = self._root / CARD_LEDGER_FILE
+        unfinished = path.with_suffix(".unfinished")
+        content = {
+            "version": CARD_LEDGER_VERSION,
+            "next_number": ledger.next_number,
+            "cards": ledger.members,
+            "retired": ledger.retired,
+        }
+        unfinished.write_text(json.dumps(content, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(unfinished, path)
+
+    def cached_reply(self, key: str) -> object | None:
+        path = self._root / CARD_REPLIES_DIR / f"{key}.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def save_reply(self, key: str, reply: object) -> None:
+        path = self._root / CARD_REPLIES_DIR / f"{key}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        unfinished = path.with_suffix(".unfinished")
+        unfinished.write_text(json.dumps(reply, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(unfinished, path)
 
     def _path(self, kind: str, source: str, external_id: str) -> Path:
         return self._root / kind / source / f"{external_id}.json"

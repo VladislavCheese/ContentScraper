@@ -46,6 +46,8 @@ The extract step runs through the locally installed Claude Code (`claude`), sign
 - `content-scraper run URL [--again]` takes one post from its link to Notion and resumes from the step that failed.
 - `content-scraper soft` takes the behavioural questions asked in English from every transcribed interview, merges the same question from different interviews into one and rewrites the page «Behavioral questions (English)» under the soft skills page. An answer retells in new wording how the candidate answered; the answers of one interview are taken once and kept in `data/soft_answers`.
 
+- `content-scraper cards [--regroup] [--workers N]` builds `data/cards.json` from the notes and the behavioural answers already extracted; it writes nothing to Notion. The same question from different interviews, in Russian or in English, becomes one card with every occurrence. A technical card with one note keeps the note's question and answer; a card with several notes gets one answer written from them. A behavioural card carries the answer of one candidate word for word as the transcript shows it, the author's when there is one. Ids come from the ledger `data/cards_ledger.json`: a known note keeps its card, a new note is compared only with what is already there, merged cards keep the older id. Every model reply is kept in `data/cards_cache` by its input, so a rerun asks only about what changed. `--regroup` forgets the stored grouping (not the ids) and is meant for a changed grouping instruction.
+
 ## Code rules
 
 - No comments, no docstrings that restate the signature, no fallbacks: an unexpected shape is an error, not a default.

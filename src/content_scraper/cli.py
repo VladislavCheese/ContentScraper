@@ -1,10 +1,11 @@
 import argparse
 import json
+import logging
 import os
 import shutil
 import sys
 import time
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -12,10 +13,11 @@ import httpx
 
 from content_scraper.contract import Source
 from content_scraper.models import Status
-from content_scraper.pipeline import NoAccess, Stages, process, soft_questions
+from content_scraper.pipeline import CardsRun, NoAccess, Stages, build_cards, process, soft_questions
 from content_scraper.registry import Registry
 from content_scraper.sources.krasavchik import Krasavchik, UnknownPost
-from content_scraper.stages.extract import DEFAULT_MODEL, ClaudeCodeExtractor, claude_code_output
+from content_scraper.stages.cards import CardBuilder
+from content_scraper.stages.extract import DEFAULT_MODEL, ClaudeCodeExtractor, ExtractError, claude_code_output
 from content_scraper.stages.publish_notion import NotionPublisher
 from content_scraper.stages.publish_soft import SoftSkillsPublisher
 from content_scraper.stages.soft import SoftSkills
@@ -29,6 +31,9 @@ NOTION_ROOT_VARIABLE = "NOTION_ROOT_PAGE_ID"
 NOTION_SOFT_VARIABLE = "NOTION_SOFT_PAGE_ID"
 SOFT_EFFORT = "high"
 SOFT_TIMEOUT_SECONDS = 1800.0
+CARDS_EFFORT = "high"
+CARDS_TIMEOUT_SECONDS = 1800.0
+CARDS_WORKERS = 4
 WITH_TRANSCRIPT = (Status.TRANSCRIBED, Status.EXTRACTED, Status.PUBLISHED)
 CLAUDE_EXECUTABLE = "claude"
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
@@ -146,6 +151,28 @@ def publish_soft_skills(store: Store, registry: Registry) -> int:
     return len(questions)
 
 
+def build_card_base(store: Store, registry: Registry, regroup: bool, workers: int) -> tuple[CardsRun, int]:
+    claude = shutil.which(CLAUDE_EXECUTABLE)
+    if claude is None:
+        raise MissingToken(f"{CLAUDE_EXECUTABLE} is not installed: the cards step runs through it")
+
+    def ask(system_prompt: str, schema: dict, request: str, label: str) -> object:
+        return claude_code_output(
+            executable=claude,
+            model=DEFAULT_MODEL,
+            effort=CARDS_EFFORT,
+            timeout_seconds=CARDS_TIMEOUT_SECONDS,
+            system_prompt=system_prompt,
+            schema=schema,
+            request=request,
+            label=label,
+        )
+
+    builder = CardBuilder(ask, store, workers=workers)
+    rows = registry.select(since=None, tag=None, statuses=WITH_TRANSCRIPT)
+    return build_cards(rows, builder, store, regroup, datetime.now(UTC)), builder.model_calls
+
+
 def _token(anonymous: bool) -> str | None:
     if anonymous:
         return None
@@ -173,6 +200,10 @@ def _parser() -> argparse.ArgumentParser:
 
     commands.add_parser("stats")
     commands.add_parser("soft")
+
+    cards = commands.add_parser("cards")
+    cards.add_argument("--regroup", action="store_true")
+    cards.add_argument("--workers", type=int, default=CARDS_WORKERS)
 
     running = commands.add_parser("run")
     running.add_argument("url")
@@ -206,6 +237,21 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "soft":
             print(f"published: {publish_soft_skills(store, registry)} questions")
+            return 0
+        if args.command == "cards":
+            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+            try:
+                run, model_calls = build_card_base(store, registry, args.regroup, args.workers)
+            except ExtractError as problem:
+                print(problem, file=sys.stderr)
+                return 1
+            written = "rewritten" if run.file_rewritten else "unchanged"
+            print(
+                f"cards: {run.cards}, new ids: {len(run.new_ids)}, retired ids: {len(run.retired_ids)}, "
+                f"model calls: {model_calls}, {store.cards_path} {written}"
+            )
+            for identifier, contradiction in run.contradictions.items():
+                print(f"contradiction in {identifier}: {contradiction}")
             return 0
         if args.command == "stats":
             for status, total in sorted(registry.counts_by_status().items()):
