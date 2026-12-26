@@ -20,7 +20,7 @@ class SpeechError(Exception):
 
 def _run(command: list[str], what: str) -> None:
     try:
-        finished = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
+        finished = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
     except FileNotFoundError as error:
         raise SpeechError(f"{what}: there is no {command[0]} on this machine") from error
     if finished.returncode != 0:

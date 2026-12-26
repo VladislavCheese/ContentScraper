@@ -1,13 +1,22 @@
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
 import pytest
-from test_interview_support import ScriptedInterviewer, desk_over, everything_covered, map_card, moving_on
+from test_interview_support import ScriptedInterviewer, card, desk_over, everything_covered, map_card, moving_on
 
-from content_scraper.interview.__main__ import MissingVariable, main, owner_id, required
+from content_scraper.interview.__main__ import (
+    HUB_OFFLINE_VARIABLE,
+    MissingVariable,
+    converse,
+    main,
+    owner_id,
+    recording_named,
+    required,
+)
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.speech import SpeechError
 from content_scraper.interview.telegram import (
@@ -321,11 +330,50 @@ def test_a_missing_variable_is_named(monkeypatch, capsys, tmp_path):
     monkeypatch.delenv(TOKEN_VARIABLE, raising=False)
     monkeypatch.setenv(OWNER_VARIABLE, "4242")
 
+    monkeypatch.setenv(HUB_OFFLINE_VARIABLE, "0")
+    monkeypatch.delenv(HUB_OFFLINE_VARIABLE)
+
     assert main(["--data-dir", str(tmp_path), "bot"]) == 2
     assert capsys.readouterr().err.strip() == f"environment variable {TOKEN_VARIABLE} is not set"
+    assert os.environ[HUB_OFFLINE_VARIABLE] == "1"
 
     with pytest.raises(MissingVariable, match=OWNER_VARIABLE):
         required({TOKEN_VARIABLE: TOKEN}, OWNER_VARIABLE)
     with pytest.raises(MissingVariable, match="numeric Telegram user id"):
         owner_id({OWNER_VARIABLE: "@someone"})
     assert owner_id({OWNER_VARIABLE: "4242"}) == 4242
+
+
+def test_in_local_mode_a_line_that_names_a_file_is_a_recording_and_any_other_line_is_typed(tmp_path):
+    recording = tmp_path / "answer.ogg"
+    recording.write_bytes(VOICE_BYTES)
+
+    assert recording_named(str(recording)) == recording
+    assert recording_named("/skip") is None
+    assert recording_named("It is a hash table. " * 200) is None
+
+
+def test_local_mode_asks_before_it_reads_the_next_line_and_takes_typed_and_recorded_answers(tmp_path):
+    recording = tmp_path / "answer.ogg"
+    recording.write_bytes(VOICE_BYTES)
+    shown: list[str] = []
+    model = ScriptedInterviewer([moving_on(), moving_on(next_question=None)], everything_covered)
+    desk = desk_over(tmp_path, (map_card(asked_times=300), card("q-goroutine", question="What is a goroutine?")), model)
+    ear = FakeEar(heard="A lightweight thread.")
+    voice = FakeVoice()
+
+    def typed():
+        assert any("How is a map implemented in Go?" in line for line in shown)
+        yield "It is a hash table.\n"
+        assert any("Here is the next question?" in line for line in shown)
+        yield f"{recording}\n"
+        yield "/answer 2\n"
+
+    converse(desk, ear, voice, ["/language en", "/length 2", "/voice on"], typed(), shown.append)
+
+    assert ear.recordings == [(VOICE_BYTES, "en", "Here is the next question?")]
+    assert "[распознано] A lightweight thread." in shown
+    assert [language for _, language in voice.spoken] == ["en", "en", "en"]
+    assert any(line.startswith("Interview debrief") for line in shown)
+    assert any(line.startswith("Question 2. What is a goroutine?") for line in shown)
+    assert sum(line.startswith("[ход:") for line in shown) == 4

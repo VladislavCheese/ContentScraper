@@ -17,7 +17,7 @@ from content_scraper.interview import card_results, database_path
 from content_scraper.interview.desk import Listening
 from content_scraper.interview.engine import ModelBrokeContract
 from content_scraper.interview.phrases import PHRASES
-from content_scraper.interview.records import AssessReply, Grade, Intent, Verdict
+from content_scraper.interview.records import AssessReply, Grade, Intent
 
 EN = PHRASES["en"]
 GOROUTINE = card("q-goroutine", question="What is a goroutine?")
@@ -39,9 +39,7 @@ def test_an_interview_runs_from_the_settings_to_the_debrief(tmp_path):
     model = ScriptedInterviewer(
         [following_up("And what about iteration?", prepared=0), moving_on(), moving_on(next_question=None)],
         AssessReply(
-            items=(verdict_on(1, [True, False, False], remark="Say how it grows."), verdict_on(2, [True, True])),
-            verdict=Verdict.LEAN_HIRE,
-            summary="Knows the basics.",
+            items=(verdict_on(1, [True, False, False], remark="Say how it grows."), verdict_on(2, [True, True])), summary="Knows the basics.",
         ),
     )
     desk = desk_over(tmp_path, TWO_CARDS, model)
@@ -120,7 +118,7 @@ def test_every_interview_reads_the_base_anew(tmp_path):
 def test_a_card_that_was_failed_is_marked_to_come_back(tmp_path):
     model = ScriptedInterviewer(
         [moving_on(next_question=None)],
-        AssessReply(items=(verdict_on(1, [False, False, False]),), verdict=Verdict.NO, summary="Missed it."),
+        AssessReply(items=(verdict_on(1, [False, False, False]),), summary="Missed it."),
     )
     desk = desk_over(tmp_path, TWO_CARDS, model)
     english_interview(desk, questions=1)
@@ -211,7 +209,7 @@ def test_settings_are_chosen_by_command_and_checked_against_the_base(tmp_path):
     assert "Redis" not in offered.text and "Conflict" not in offered.text
     assert offered.choices == ("/topics all", "/topics Go", "/topics Kafka")
 
-    assert run(desk, "/topics rust") == ["Таких тем для этого вида и языка нет: rust. Список: /topics"]
+    assert run(desk, "/topics rust") == ["Не нашёл одну тему для этого вида и языка по словам: rust. Список: /topics"]
     assert run(desk, "/subtopic map") == ["Подтема уточняет одну тему: сначала выберите ровно одну через /topics."]
     assert run(desk, "/topics go", "/subtopic MAP", "/length 20m", "/voice on")[-1] == (
         "Настройки: техническое по темам; темы: Go; подтема: map; 20 мин; язык: en; голос: on"
@@ -243,3 +241,15 @@ def test_settings_stay_fixed_while_an_interview_runs_and_a_message_outside_one_i
     assert set(run(desk, "/kind design", "/topics Go", "/length 9", "/language ru", "/begin")) == {
         "Идёт интервью. Сначала закончите его: /end."
     }
+
+
+def test_a_topic_is_found_by_its_whole_name_or_by_a_part_only_one_topic_has(tmp_path):
+    cards = (card("q-go"), card("q-tooling", topic="Golang tooling"), card("q-kafka", topic="Kafka / брокеры / Event-driven"))
+    desk = desk_over(tmp_path, cards, ScriptedInterviewer())
+    run(desk, "/language en")
+
+    assert run(desk, "/topics go")[-1].startswith("Настройки: техническое по темам; темы: Go;")
+    assert run(desk, "/topics брокеры, tooling")[-1].startswith(
+        "Настройки: техническое по темам; темы: Kafka / брокеры / Event-driven, Golang tooling;"
+    )
+    assert run(desk, "/topics o") == ["Не нашёл одну тему для этого вида и языка по словам: o. Список: /topics"]

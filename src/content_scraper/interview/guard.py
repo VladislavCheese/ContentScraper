@@ -30,13 +30,14 @@ def secrets_of(card: Card) -> tuple[str, ...]:
 
 
 def _tells(secret: str, spoken_stems: set[str], said_stems: set[str]) -> bool:
-    hidden = _stems(secret) - said_stems
+    stems = _stems(secret)
+    hidden = stems - said_stems
     told = len(hidden & spoken_stems)
     if len(hidden) > 2:
         return told / len(hidden) >= REVEALING_SHARE
     if len(hidden) == 2:
         return told == 2
-    return bool((_stems(secret, LONE_TERM_CHARS) - said_stems) & spoken_stems)
+    return len(stems) <= 2 and bool((_stems(secret, LONE_TERM_CHARS) - said_stems) & spoken_stems)
 
 
 def reveals(utterance: str, secrets: Sequence[str], already_said: Iterable[str]) -> bool:

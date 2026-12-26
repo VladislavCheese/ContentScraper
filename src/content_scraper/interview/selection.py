@@ -9,7 +9,7 @@ from content_scraper.interview.plan import InterviewKind, Plan
 FAILED_BOOST = 3
 MIXED_OPENS_WITH_EXPERIENCE_FROM = 3
 MIXED_DESIGN_EVERY = 5
-RECRUITER_STAGE_WORDS = frozenset({"hr", "recruiter", "recruiting", "screening", "screen", "рекрутер", "скрининг", "эйчар"})
+RECRUITER_STAGE_WORDS = frozenset({"hr", "recruiter", "рекрутер"})
 
 TECHNICAL_KINDS = frozenset({CardKind.THEORY, CardKind.CODE})
 DESIGN_KINDS = frozenset({CardKind.DESIGN})

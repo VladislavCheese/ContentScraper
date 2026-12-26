@@ -14,7 +14,6 @@ from content_scraper.interview.records import (
     SpokenLength,
     TurnReply,
     TurnRequest,
-    Verdict,
 )
 from content_scraper.interview.selection import PERSONAL_KINDS
 from content_scraper.stages.extract import Effort, ExtractError, claude_code_output
@@ -78,21 +77,15 @@ fell_into_common_mistake: true only when the card names a common mistake and the
 remark: one or two sentences to the candidate on what to fix in this answer: what was missing, and anything they said on the subject that is factually wrong. An empty string when there is nothing to fix.
 
 delivery: for a question marked behavioural or experience, how the answer was told; null for every other question.
-- situation, task, action, result: whether the story has each of these parts;
-- concrete_result: whether it names a concrete outcome, best of all a measurable one;
+- story_expected: true when the question asks for an episode from experience, false when it asks for a reason, a preference or an opinion;
+- situation, task, action, result: whether the story has each of these parts; all true when no story is expected;
+- concrete_result: whether it names a concrete outcome, best of all a measurable one; true when no story is expected;
 - length: short when the answer would take under half a minute to say (about 60 words), long when over two and a half minutes (about 350 words), otherwise fine;
 - remark: one sentence on the delivery, or an empty string.
 
-Then the overall result, in the words of a real interviewer's debrief:
+Then the overall result:
 
-verdict:
-- hire: nearly every key point covered, mostly without follow-ups, no serious mistake;
-- lean hire: most key points covered, gaps are secondary or closed after a follow-up;
-- lean no: about half covered, or a serious mistake on a central question;
-- no: most key points missed or most questions left without an answer.
-Questions left without an answer count against the candidate.
-
-summary: three to five sentences: what was strong, where the gaps are and what decided the verdict.
+summary: three to five sentences in the words of a real interviewer's debrief: what was strong, where the gaps are, questions left without an answer included, and what to prepare first. Do not name a hiring verdict: it is derived from your marks.
 
 Write remarks and the summary in the language of the interview."""
 
@@ -112,7 +105,7 @@ CLARIFY_SCHEMA = {
 ASSESS_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["items", "verdict", "summary"],
+    "required": ["items", "summary"],
     "properties": {
         "items": {
             "type": "array",
@@ -131,8 +124,9 @@ ASSESS_SCHEMA = {
                             {
                                 "type": "object",
                                 "additionalProperties": False,
-                                "required": ["situation", "task", "action", "result", "concrete_result", "length", "remark"],
+                                "required": ["story_expected", "situation", "task", "action", "result", "concrete_result", "length", "remark"],
                                 "properties": {
+                                    "story_expected": {"type": "boolean"},
                                     "situation": {"type": "boolean"},
                                     "task": {"type": "boolean"},
                                     "action": {"type": "boolean"},
@@ -147,7 +141,6 @@ ASSESS_SCHEMA = {
                 },
             },
         },
-        "verdict": {"type": "string", "enum": [verdict.value for verdict in Verdict]},
         "summary": {"type": "string"},
     },
 }

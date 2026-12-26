@@ -100,7 +100,7 @@ class Interview:
             asked=[],
             pending_card_id=None,
             finished_at=None,
-            withheld=0,
+            withheld=[],
         )
         interview = cls(cards, picker, model, clock, state)
         wording = interview._ask(state, first, model.phrase(first.question, plan.language), ())
@@ -216,7 +216,7 @@ class Interview:
             return None
         already_said = [card.question, *card.follow_ups, *(exchange.text for exchange in current.exchanges)]
         if reveals(turn.follow_up, secrets_of(card), already_said):
-            state.withheld += 1
+            state.withheld.append(turn.follow_up)
             unused = [number for number in range(len(card.follow_ups)) if number not in current.prepared_follow_ups_used]
             if prepared is None and not unused:
                 return None
@@ -240,7 +240,7 @@ class Interview:
                 clarified = self._model.clarify(asked_again, said, state.plan.language)
                 already_said = [card.question, *card.follow_ups, *(exchange.text for exchange in current.exchanges)]
                 if reveals(clarified, secrets_of(card), already_said):
-                    state.withheld += 1
+                    state.withheld.append(clarified)
                 else:
                     answer = clarified
         current.exchanges.append(Exchange(role=Role.INTERVIEWER, move=Move.ASIDE, text=answer))
@@ -248,7 +248,7 @@ class Interview:
 
     def _ask(self, state: SessionState, card: Card, wording: str, seen_secrets: tuple[str, ...]) -> str:
         if reveals(wording, (*seen_secrets, *secrets_of(card)), [card.question, *card.follow_ups]):
-            state.withheld += 1
+            state.withheld.append(wording)
             wording = card.question
         state.asked.append(
             Asked(

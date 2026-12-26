@@ -41,7 +41,7 @@ def state(session_id: str, minutes_later: int = 0, finished: bool = True) -> Ses
         ],
         pending_card_id=None,
         finished_at=started_at + timedelta(minutes=5) if finished else None,
-        withheld=0,
+        withheld=[],
     )
 
 

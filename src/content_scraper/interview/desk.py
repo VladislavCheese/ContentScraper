@@ -15,7 +15,7 @@ from content_scraper.interview.records import Assessment, Interviewer, SessionSt
 from content_scraper.interview.selection import NoCards, Picker, topics_on_offer
 from content_scraper.interview.storage import SessionStore
 
-TOPIC_BUTTONS = 12
+TOPIC_BUTTONS = 20
 DEFAULTS = {"kind": "technical", "language": "ru", "topics": "[]", "subtopic": "", "length": "5", "voice": "off"}
 KIND_NAMES = {
     InterviewKind.TECHNICAL: "техническое по темам",
@@ -35,6 +35,11 @@ COMMANDS = """\
 /end — закончить досрочно
 /report — разбор последнего интервью
 /answer и номер — эталонный ответ на вопрос из разбора"""
+
+
+def _named(name: str, on_offer: list[str]) -> list[str]:
+    exact = [offered for offered in on_offer if offered.casefold() == name.casefold()]
+    return exact or [offered for offered in on_offer if name.casefold() in offered.casefold()]
 
 
 @dataclass(frozen=True)
@@ -214,13 +219,13 @@ class Desk:
                 choices=("/topics all", *(f"/topics {topic}" for topic, _ in on_offer[:TOPIC_BUTTONS])),
             )
             return
-        names = {topic.casefold(): topic for topic, _ in on_offer}
         wanted = [name.strip() for name in argument.split(",") if name.strip()]
-        unknown = [name for name in wanted if name.casefold() not in names]
-        if unknown:
-            yield Out(f"Таких тем для этого вида и языка нет: {', '.join(unknown)}. Список: /topics")
+        found = [_named(name, [topic for topic, _ in on_offer]) for name in wanted]
+        unclear = [name for name, matches in zip(wanted, found) if len(matches) != 1]
+        if unclear:
+            yield Out(f"Не нашёл одну тему для этого вида и языка по словам: {', '.join(unclear)}. Список: /topics")
             return
-        self._store.set_setting("topics", json.dumps([names[name.casefold()] for name in wanted], ensure_ascii=False))
+        self._store.set_setting("topics", json.dumps([matches[0] for matches in found], ensure_ascii=False))
         self._store.set_setting("subtopic", "")
         yield self._changed()
 

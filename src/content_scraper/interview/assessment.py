@@ -16,10 +16,14 @@ from content_scraper.interview.records import (
     Move,
     QuestionResult,
     SessionState,
+    Verdict,
 )
 from content_scraper.interview.selection import PERSONAL_KINDS
 
+PASSED_FROM_SHARE = 0.8
 PARTIAL_FROM_SHARE = 0.5
+COMMON_MISTAKE_COSTS = 0.25
+VERDICT_FROM_SCORE = ((0.8, Verdict.HIRE), (0.65, Verdict.LEAN_HIRE), (0.45, Verdict.LEAN_NO), (0.0, Verdict.NO))
 
 
 class NoSuchQuestion(Exception):
@@ -28,9 +32,19 @@ class NoSuchQuestion(Exception):
 
 def grade(covered: Sequence[bool], fell_into_common_mistake: bool) -> Grade:
     share = sum(covered) / len(covered)
-    if share == 1 and not fell_into_common_mistake:
+    if share >= PASSED_FROM_SHARE and not fell_into_common_mistake:
         return Grade.PASSED
     return Grade.PARTIAL if share >= PARTIAL_FROM_SHARE else Grade.FAILED
+
+
+def _worth(result: QuestionResult) -> float:
+    share = sum(point.covered for point in result.key_points) / len(result.key_points)
+    return max(share - COMMON_MISTAKE_COSTS, 0.0) if result.fell_into_common_mistake else share
+
+
+def overall_verdict(results: Sequence[QuestionResult]) -> Verdict:
+    score = sum(_worth(result) for result in results) / len(results)
+    return next(verdict for threshold, verdict in VERDICT_FROM_SCORE if score >= threshold)
 
 
 def _answer_text(asked: Asked) -> str:
@@ -122,7 +136,7 @@ def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer) -
     return Assessment(
         session_id=state.session_id,
         language=language,
-        verdict=reply.verdict,
+        verdict=overall_verdict(results),
         summary=reply.summary.strip(),
         results=results,
         study=tuple(result.card_id for result in results if result.grade is not Grade.PASSED),
@@ -131,10 +145,12 @@ def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer) -
 
 def _delivery_line(delivery: Delivery, language: str) -> str:
     phrases = PHRASES[language]
-    missing = [name for part, name in phrases.structure_parts.items() if not getattr(delivery, part)]
-    parts = [f"{phrases.structure_missing}: {', '.join(missing)}" if missing else phrases.structure_complete]
-    if not delivery.concrete_result:
-        parts.append(phrases.no_concrete_result)
+    parts = []
+    if delivery.story_expected:
+        missing = [name for part, name in phrases.structure_parts.items() if not getattr(delivery, part)]
+        parts.append(f"{phrases.structure_missing}: {', '.join(missing)}" if missing else phrases.structure_complete)
+        if not delivery.concrete_result:
+            parts.append(phrases.no_concrete_result)
     parts.append(phrases.lengths[delivery.length])
     line = f"{phrases.delivery}: {'; '.join(parts)}."
     return f"{line} {delivery.remark.strip()}" if delivery.remark.strip() else line

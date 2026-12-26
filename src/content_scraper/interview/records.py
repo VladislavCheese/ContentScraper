@@ -52,7 +52,7 @@ class SessionState(BaseModel):
     asked: list[Asked]
     pending_card_id: str | None
     finished_at: datetime | None
-    withheld: int
+    withheld: list[str]
 
 
 class Intent(StrEnum):
@@ -116,6 +116,7 @@ class SpokenLength(StrEnum):
 
 
 class Delivery(_Frozen):
+    story_expected: bool
     situation: bool
     task: bool
     action: bool
@@ -142,7 +143,6 @@ class Verdict(StrEnum):
 
 class AssessReply(_Frozen):
     items: tuple[ItemVerdict, ...]
-    verdict: Verdict
     summary: str
 
 

@@ -1,4 +1,5 @@
 import argparse
+import itertools
 import logging
 import os
 import random
@@ -6,7 +7,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,14 +17,17 @@ from content_scraper.cards import CARDS_FILE
 from content_scraper.interview import database_path
 from content_scraper.interview.claude import ASSESS_EFFORT, ASSESS_MODEL, TURN_EFFORT, TURN_MODEL, ClaudeCodeInterviewer
 from content_scraper.interview.desk import Desk
+from content_scraper.interview.engine import ModelFailed
 from content_scraper.interview.plan import LANGUAGES, InterviewKind
-from content_scraper.interview.speech import Ear, Voice
+from content_scraper.interview.speech import Ear, SpeechError, Voice
 from content_scraper.interview.storage import SessionStore
 from content_scraper.interview.telegram import API_BASE, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
 from content_scraper.stages.transcribe import MlxWhisper
 
 CLAUDE_EXECUTABLE = "claude"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MAX_PATH_CHARS = 1000
+HUB_OFFLINE_VARIABLE = "HF_HUB_OFFLINE"
 
 
 class MissingVariable(Exception):
@@ -84,38 +88,50 @@ def settings_commands(args: argparse.Namespace) -> list[str]:
     return commands
 
 
+def recording_named(line: str) -> Path | None:
+    if len(line) > MAX_PATH_CHARS:
+        return None
+    path = Path(line).expanduser()
+    return path if path.is_file() else None
+
+
 def run_local(args: argparse.Namespace, lines: Iterable[str]) -> None:
-    desk = build_desk(args)
-    ear = Ear(MlxWhisper)
-    voice = Voice()
-    for command in settings_commands(args):
+    converse(build_desk(args), Ear(MlxWhisper), Voice(), settings_commands(args), lines, print)
+
+
+def converse(desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], lines: Iterable[str], show: Callable[[str], None]) -> None:
+    for command in settings:
         for out in desk.handle(command):
-            print(out.text)
+            show(out.text)
     with tempfile.TemporaryDirectory() as scratch:
         spoken_reply = Path(scratch) / "reply.ogg"
-        for line in ("/begin", *lines):
+        for line in itertools.chain(["/begin"], lines):
             line = line.strip()
             if not line:
                 continue
             started = time.monotonic()
-            said = line
-            listening = desk.listening()
-            if listening is not None and Path(line).expanduser().is_file():
-                said = ear.hear(Path(line).expanduser(), listening.language, listening.question)
-                print(f"[распознано] {said}")
-            heard = time.monotonic()
+            heard = started
             spoke = 0.0
-            for out in desk.handle(said):
-                print(out.text)
-                if out.spoken_in is not None and desk.voice_on():
-                    speaking = time.monotonic()
-                    voice.speak(out.text, out.spoken_in, spoken_reply)
-                    spoke += time.monotonic() - speaking
+            try:
+                said = line
+                listening = desk.listening()
+                recording = recording_named(line)
+                if listening is not None and recording is not None:
+                    said = ear.hear(recording, listening.language, listening.question)
+                    show(f"[распознано] {said}")
+                heard = time.monotonic()
+                for out in desk.handle(said):
+                    show(out.text)
+                    if out.spoken_in is not None and desk.voice_on():
+                        speaking = time.monotonic()
+                        voice.speak(out.text, out.spoken_in, spoken_reply)
+                        spoke += time.monotonic() - speaking
+            except (ModelFailed, SpeechError) as error:
+                show(f"Не получилось, ход не засчитан: {error}")
             finished = time.monotonic()
-            print(
+            show(
                 f"[ход: распознавание {heard - started:.1f} с, интервьюер и разбор {finished - heard - spoke:.1f} с, "
-                f"голосовой ответ {spoke:.1f} с]\n",
-                flush=True,
+                f"голосовой ответ {spoke:.1f} с]\n"
             )
 
 
@@ -140,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     local.add_argument("--voice", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    os.environ.setdefault(HUB_OFFLINE_VARIABLE, "1")
     try:
         if args.mode == "bot":
             run_bot(args)

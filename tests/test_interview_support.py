@@ -16,7 +16,6 @@ from content_scraper.interview.records import (
     SpokenLength,
     TurnReply,
     TurnRequest,
-    Verdict,
 )
 from content_scraper.interview.storage import SessionStore
 
@@ -102,7 +101,7 @@ def following_up(
 
 
 def told_well() -> Delivery:
-    return Delivery(situation=True, task=True, action=True, result=True, concrete_result=True, length=SpokenLength.FINE, remark="")
+    return Delivery(story_expected=True, situation=True, task=True, action=True, result=True, concrete_result=True, length=SpokenLength.FINE, remark="")
 
 
 def verdict_on(number: int, marks: Sequence[bool], *, mistake: bool = False, remark: str = "", delivery: Delivery | None = None) -> ItemVerdict:
@@ -162,9 +161,7 @@ def everything_covered(request: AssessRequest) -> AssessReply:
                 delivery=told_well() if item.kind in (CardKind.BEHAVIOURAL, CardKind.EXPERIENCE) else None,
             )
             for item in request.items
-        ),
-        verdict=Verdict.HIRE,
-        summary="Solid answers across the board.",
+        ), summary="Solid answers across the board.",
     )
 
 
