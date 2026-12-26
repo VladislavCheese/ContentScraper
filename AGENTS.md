@@ -28,7 +28,7 @@ Changing `models.py`, `contract.py`, `store.py`, `registry.py` or `cli.py` from 
 
 ## Secrets
 
-`BOOSTY_AUTH_COOKIE` (the value of the `auth` cookie of boosty.to) or `BOOSTY_ACCESS_TOKEN`, `NOTION_TOKEN` and `NOTION_ROOT_PAGE_ID` come from the environment (`uv run --env-file .env ...`). A missing one is an error that names the variable. Never print, log or store their values.
+`BOOSTY_AUTH_COOKIE` (the value of the `auth` cookie of boosty.to) or `BOOSTY_ACCESS_TOKEN`, `NOTION_TOKEN`, `NOTION_ROOT_PAGE_ID` (the hard skills page) and `NOTION_SOFT_PAGE_ID` (the soft skills page) come from the environment (`uv run --env-file .env ...`). A missing one is an error that names the variable. Never print, log or store their values.
 
 The extract step runs through the locally installed Claude Code (`claude`), signed in with the owner's subscription; `ANTHROPIC_API_KEY` is needed only for the SDK path, which the CLI does not use.
 
@@ -38,6 +38,7 @@ The extract step runs through the locally installed Claude Code (`claude`), sign
 - `content-scraper list [--since DATE] [--tag TAG] [--status STATUS]` shows what is known and how far each post got.
 - `content-scraper fetch [--since DATE] [--tag TAG] [--limit N]` stores the text of posts the subscription opens.
 - `content-scraper run URL [--again]` takes one post from its link to Notion and resumes from the step that failed.
+- `content-scraper soft` takes the behavioural questions asked in English from every transcribed interview, merges the same question from different interviews into one and rewrites the page «Behavioral questions (English)» under the soft skills page. An answer retells in new wording how the candidate answered; the answers of one interview are taken once and kept in `data/soft_answers`.
 
 ## Code rules
 

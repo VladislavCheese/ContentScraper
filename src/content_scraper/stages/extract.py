@@ -217,60 +217,84 @@ class ClaudeCodeExtractor(NotesExtractor):
         self._timeout_seconds = timeout_seconds
 
     def _ask(self, request: str, label: str) -> Reply:
-        command = [
-            self._executable,
-            "--print",
-            "--output-format",
-            "json",
-            "--model",
-            self._model,
-            "--effort",
-            self._effort,
-            "--system-prompt",
-            SYSTEM_PROMPT,
-            "--json-schema",
-            json.dumps(REPLY_SCHEMA),
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--safe-mode",
-            "--disable-slash-commands",
-            "--no-session-persistence",
-        ]
-        environment = {name: value for name, value in os.environ.items() if not name.startswith(VARIABLE_PREFIXES_HIDDEN_FROM_CLI)}
-        started = time.monotonic()
-        with tempfile.TemporaryDirectory() as empty_directory:
-            try:
-                finished = subprocess.run(
-                    command,
-                    input=request,
-                    capture_output=True,
-                    encoding="utf-8",
-                    cwd=empty_directory,
-                    env=environment,
-                    timeout=self._timeout_seconds,
-                )
-            except FileNotFoundError as error:
-                raise ExtractError(f"{label}: there is no Claude Code CLI at {self._executable}") from error
-            except subprocess.TimeoutExpired as error:
-                raise ExtractError(f"{label}: the Claude Code CLI did not finish in {self._timeout_seconds:g} seconds") from error
-        logger.info("%s: the Claude Code CLI took %.0f seconds", label, time.monotonic() - started)
+        output = claude_code_output(
+            executable=self._executable,
+            model=self._model,
+            effort=self._effort,
+            timeout_seconds=self._timeout_seconds,
+            system_prompt=SYSTEM_PROMPT,
+            schema=REPLY_SCHEMA,
+            request=request,
+            label=label,
+        )
+        return _validated_reply(Reply.model_validate, output, label)
+
+
+def claude_code_output(
+    *,
+    executable: str,
+    model: str,
+    effort: Effort,
+    timeout_seconds: float,
+    system_prompt: str,
+    schema: dict,
+    request: str,
+    label: str,
+) -> object:
+    command = [
+        executable,
+        "--print",
+        "--output-format",
+        "json",
+        "--model",
+        model,
+        "--effort",
+        effort,
+        "--system-prompt",
+        system_prompt,
+        "--json-schema",
+        json.dumps(schema),
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--safe-mode",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ]
+    environment = {name: value for name, value in os.environ.items() if not name.startswith(VARIABLE_PREFIXES_HIDDEN_FROM_CLI)}
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory() as empty_directory:
         try:
-            result = json.loads(finished.stdout)
-        except json.JSONDecodeError as error:
-            raise ExtractError(
-                f"{label}: the Claude Code CLI exited with {finished.returncode} and printed no JSON result: {_excerpt(finished.stderr or finished.stdout)}"
-            ) from error
-        if not isinstance(result, dict):
-            raise ExtractError(f"{label}: the Claude Code CLI printed JSON that is not a result object: {_excerpt(finished.stdout)}")
-        if finished.returncode != 0 or result.get("is_error") is not False or result.get("subtype") != "success":
-            raise ExtractError(
-                f"{label}: the Claude Code CLI run failed with exit code {finished.returncode}, "
-                f"subtype {result.get('subtype')!r}, is_error {result.get('is_error')!r}: {_excerpt(str(result.get('result')))}"
+            finished = subprocess.run(
+                command,
+                input=request,
+                capture_output=True,
+                encoding="utf-8",
+                cwd=empty_directory,
+                env=environment,
+                timeout=timeout_seconds,
             )
-        if "structured_output" not in result:
-            raise ExtractError(f"{label}: the Claude Code CLI returned no structured output: {_excerpt(str(result.get('result')))}")
-        return _validated_reply(Reply.model_validate, result["structured_output"], label)
+        except FileNotFoundError as error:
+            raise ExtractError(f"{label}: there is no Claude Code CLI at {executable}") from error
+        except subprocess.TimeoutExpired as error:
+            raise ExtractError(f"{label}: the Claude Code CLI did not finish in {timeout_seconds:g} seconds") from error
+    logger.info("%s: the Claude Code CLI took %.0f seconds", label, time.monotonic() - started)
+    try:
+        result = json.loads(finished.stdout)
+    except json.JSONDecodeError as error:
+        raise ExtractError(
+            f"{label}: the Claude Code CLI exited with {finished.returncode} and printed no JSON result: {_excerpt(finished.stderr or finished.stdout)}"
+        ) from error
+    if not isinstance(result, dict):
+        raise ExtractError(f"{label}: the Claude Code CLI printed JSON that is not a result object: {_excerpt(finished.stdout)}")
+    if finished.returncode != 0 or result.get("is_error") is not False or result.get("subtype") != "success":
+        raise ExtractError(
+            f"{label}: the Claude Code CLI run failed with exit code {finished.returncode}, "
+            f"subtype {result.get('subtype')!r}, is_error {result.get('is_error')!r}: {_excerpt(str(result.get('result')))}"
+        )
+    if "structured_output" not in result:
+        raise ExtractError(f"{label}: the Claude Code CLI returned no structured output: {_excerpt(str(result.get('result')))}")
+    return result["structured_output"]
 
 
 def _validated_reply[Payload](validate: Callable[[Payload], Reply], payload: Payload, label: str) -> Reply:

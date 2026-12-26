@@ -2,8 +2,9 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from content_scraper.contract import Extractor, Publisher, Source, Transcriber
-from content_scraper.models import CatalogEntry, Status
+from content_scraper.models import CatalogEntry, RegistryRow, SoftQuestion, Status
 from content_scraper.registry import Registry
+from content_scraper.stages.soft import SoftSkills
 from content_scraper.store import Store
 
 
@@ -57,3 +58,22 @@ def process(entry: CatalogEntry, stages: Stages, registry: Registry, store: Stor
         stages.publisher.publish(entry, notes)
         registry.set_status(entry, Status.PUBLISHED, datetime.now())
     return len(notes)
+
+
+def soft_questions(
+    rows: list[RegistryRow], soft: SoftSkills, store: Store
+) -> tuple[tuple[SoftQuestion, ...], dict[str, CatalogEntry]]:
+    answers_by_interview = {}
+    interviews = {}
+    for row in rows:
+        entry = row.entry
+        if not store.has_soft_answers(entry.source, entry.external_id):
+            transcripts = store.load_transcripts(entry.source, entry.external_id)
+            store.save_soft_answers(entry.source, entry.external_id, soft.answers(entry, transcripts))
+        answers = store.load_soft_answers(entry.source, entry.external_id)
+        if answers:
+            answers_by_interview[entry.external_id] = answers
+            interviews[entry.external_id] = entry
+    questions = soft.merged(answers_by_interview)
+    store.save_soft_questions(questions)
+    return questions, interviews

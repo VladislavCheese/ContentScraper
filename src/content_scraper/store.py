@@ -2,7 +2,9 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from content_scraper.models import FetchedPost, Note, Transcript, TranscriptSegment
+from content_scraper.models import FetchedPost, Note, SoftAnswer, SoftQuestion, Transcript, TranscriptSegment
+
+SOFT_QUESTIONS_FILE = "soft_questions.json"
 
 
 class Store:
@@ -49,6 +51,20 @@ class Store:
 
     def load_notes(self, source: str, external_id: str) -> tuple[Note, ...]:
         return tuple(Note(**note) for note in self._read("notes", source, external_id))
+
+    def has_soft_answers(self, source: str, external_id: str) -> bool:
+        return self._path("soft_answers", source, external_id).exists()
+
+    def save_soft_answers(self, source: str, external_id: str, answers: tuple[SoftAnswer, ...]) -> None:
+        self._write("soft_answers", source, external_id, [asdict(answer) for answer in answers])
+
+    def load_soft_answers(self, source: str, external_id: str) -> tuple[SoftAnswer, ...]:
+        return tuple(SoftAnswer(**answer) for answer in self._read("soft_answers", source, external_id))
+
+    def save_soft_questions(self, questions: tuple[SoftQuestion, ...]) -> None:
+        path = self._root / SOFT_QUESTIONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([asdict(question) for question in questions], ensure_ascii=False, indent=1), encoding="utf-8")
 
     def _path(self, kind: str, source: str, external_id: str) -> Path:
         return self._root / kind / source / f"{external_id}.json"

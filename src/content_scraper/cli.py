@@ -12,11 +12,13 @@ import httpx
 
 from content_scraper.contract import Source
 from content_scraper.models import Status
-from content_scraper.pipeline import NoAccess, Stages, process
+from content_scraper.pipeline import NoAccess, Stages, process, soft_questions
 from content_scraper.registry import Registry
 from content_scraper.sources.krasavchik import Krasavchik, UnknownPost
-from content_scraper.stages.extract import DEFAULT_MODEL, ClaudeCodeExtractor
+from content_scraper.stages.extract import DEFAULT_MODEL, ClaudeCodeExtractor, claude_code_output
 from content_scraper.stages.publish_notion import NotionPublisher
+from content_scraper.stages.publish_soft import SoftSkillsPublisher
+from content_scraper.stages.soft import SoftSkills
 from content_scraper.stages.transcribe import MlxWhisper, WhisperTranscriber
 from content_scraper.store import Store
 
@@ -24,6 +26,10 @@ TOKEN_VARIABLE = "BOOSTY_ACCESS_TOKEN"
 COOKIE_VARIABLE = "BOOSTY_AUTH_COOKIE"
 NOTION_TOKEN_VARIABLE = "NOTION_TOKEN"
 NOTION_ROOT_VARIABLE = "NOTION_ROOT_PAGE_ID"
+NOTION_SOFT_VARIABLE = "NOTION_SOFT_PAGE_ID"
+SOFT_EFFORT = "high"
+SOFT_TIMEOUT_SECONDS = 1800.0
+WITH_TRANSCRIPT = (Status.TRANSCRIBED, Status.EXTRACTED, Status.PUBLISHED)
 CLAUDE_EXECUTABLE = "claude"
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 USER_AGENT = "content-scraper"
@@ -113,6 +119,33 @@ def run_post(url: str, store: Store, registry: Registry, whisper_model: str, aga
         return process(entry, stages, registry, store, again)
 
 
+def publish_soft_skills(store: Store, registry: Registry) -> int:
+    environment = dict(os.environ)
+    claude = shutil.which(CLAUDE_EXECUTABLE)
+    if claude is None:
+        raise MissingToken(f"{CLAUDE_EXECUTABLE} is not installed: the soft skills step runs through it")
+    token = required(environment, NOTION_TOKEN_VARIABLE)
+    page_id = required(environment, NOTION_SOFT_VARIABLE)
+
+    def ask(system_prompt: str, schema: dict, request: str, label: str) -> object:
+        return claude_code_output(
+            executable=claude,
+            model=DEFAULT_MODEL,
+            effort=SOFT_EFFORT,
+            timeout_seconds=SOFT_TIMEOUT_SECONDS,
+            system_prompt=system_prompt,
+            schema=schema,
+            request=request,
+            label=label,
+        )
+
+    rows = registry.select(since=None, tag=None, statuses=WITH_TRANSCRIPT)
+    questions, interviews = soft_questions(rows, SoftSkills(ask), store)
+    with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True) as http:
+        SoftSkillsPublisher(http, token, page_id).publish_questions(questions, interviews)
+    return len(questions)
+
+
 def _token(anonymous: bool) -> str | None:
     if anonymous:
         return None
@@ -139,6 +172,7 @@ def _parser() -> argparse.ArgumentParser:
     fetching.add_argument("--retry-no-access", action="store_true")
 
     commands.add_parser("stats")
+    commands.add_parser("soft")
 
     running = commands.add_parser("run")
     running.add_argument("url")
@@ -169,6 +203,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "run":
             notes = run_post(args.url, store, registry, args.whisper_model, args.again)
             print(f"published: {notes} notes")
+            return 0
+        if args.command == "soft":
+            print(f"published: {publish_soft_skills(store, registry)} questions")
             return 0
         if args.command == "stats":
             for status, total in sorted(registry.counts_by_status().items()):

@@ -57,6 +57,22 @@ class Note:
 
 
 @dataclass(frozen=True)
+class SoftAnswer:
+    question: str
+    answer: str
+    advice: str | None
+
+
+@dataclass(frozen=True)
+class SoftQuestion:
+    theme: str
+    question: str
+    answer: str
+    advice: str | None
+    asked_at: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class RegistryRow:
     entry: CatalogEntry
     status: Status
