@@ -1,0 +1,201 @@
+import random
+from collections.abc import Callable, Sequence
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Verification, save_cards
+from content_scraper.interview.desk import Desk
+from content_scraper.interview.plan import InterviewKind, Plan
+from content_scraper.interview.records import (
+    AssessReply,
+    AssessRequest,
+    Decision,
+    Delivery,
+    Intent,
+    ItemVerdict,
+    SpokenLength,
+    TurnReply,
+    TurnRequest,
+    Verdict,
+)
+from content_scraper.interview.storage import SessionStore
+
+STARTED_AT = datetime(2026, 12, 27, 10, 0, tzinfo=UTC)
+
+MAP_ANSWER = "A map is a hash table whose buckets hold eight entries. When the load factor is exceeded it doubles and evacuates buckets incrementally."
+MAP_POINTS = ("hash table with buckets of eight entries", "doubles and evacuates incrementally", "unsafe under concurrent writes")
+MAP_MISTAKE = "Claiming that reads and writes from several goroutines need no synchronisation."
+
+
+def occurrence(post_id: str, stage: str | None = "technical") -> Occurrence:
+    return Occurrence(
+        post_id=post_id,
+        asked_on=date(2026, 5, 14),
+        title="Synthetic interview",
+        url=f"https://example.test/posts/{post_id}",
+        company="Example",
+        stage=stage,
+        outcome=Outcome.PASSED,
+    )
+
+
+def card(card_id: str, *, asked_times: int = 1, stage: str | None = "technical", **fields) -> Card:
+    values = {
+        "id": card_id,
+        "origin": Origin.INTERVIEW,
+        "kind": CardKind.THEORY,
+        "topic": "Go",
+        "subtopic": None,
+        "language": "en",
+        "question": f"How does {card_id} work?",
+        "answer": f"The mechanism of {card_id} relies on a ring buffer guarded by a mutex.",
+        "key_points": (f"ring buffer inside {card_id}", "guarded by a mutex"),
+        "follow_ups": (),
+        "common_mistake": None,
+        "terms": (),
+        "verification": Verification.CONFIRMED,
+        "sources": (),
+        "occurrences": tuple(occurrence(f"{card_id}-post-{number}", stage) for number in range(asked_times)),
+        "note_url": None,
+    }
+    return Card(**(values | fields))
+
+
+def map_card(**fields) -> Card:
+    values = {
+        "question": "How is a map implemented in Go?",
+        "answer": MAP_ANSWER,
+        "key_points": MAP_POINTS,
+        "follow_ups": ("Why is the iteration order random?", "What happens to a map during growth?"),
+        "common_mistake": MAP_MISTAKE,
+    }
+    return card("q-map", **(values | fields))
+
+
+def plan(kind: InterviewKind = InterviewKind.TECHNICAL, **fields) -> Plan:
+    values = {"kind": kind, "language": "en", "topics": (), "subtopic": None, "questions": 3, "minutes": None}
+    return Plan(**(values | fields))
+
+
+def moving_on(next_question: str | None = "Here is the next question?", covered: Sequence[int] = (), intent: Intent = Intent.ANSWER) -> TurnReply:
+    return TurnReply(
+        intent=intent,
+        covered=tuple(covered),
+        decision=Decision.MOVE_ON,
+        follow_up=None,
+        prepared_follow_up=None,
+        next_question=next_question,
+    )
+
+
+def following_up(
+    text: str, prepared: int | None = None, covered: Sequence[int] = (), next_question: str | None = "Here is the next question?"
+) -> TurnReply:
+    return TurnReply(
+        intent=Intent.ANSWER,
+        covered=tuple(covered),
+        decision=Decision.FOLLOW_UP,
+        follow_up=text,
+        prepared_follow_up=prepared,
+        next_question=next_question,
+    )
+
+
+def told_well() -> Delivery:
+    return Delivery(situation=True, task=True, action=True, result=True, concrete_result=True, length=SpokenLength.FINE, remark="")
+
+
+def verdict_on(number: int, marks: Sequence[bool], *, mistake: bool = False, remark: str = "", delivery: Delivery | None = None) -> ItemVerdict:
+    return ItemVerdict(number=number, key_points=tuple(marks), fell_into_common_mistake=mistake, remark=remark, delivery=delivery)
+
+
+class ScriptedInterviewer:
+    def __init__(
+        self,
+        turns: Sequence[TurnReply] = (),
+        assessment: AssessReply | Callable[[AssessRequest], AssessReply] | Exception | None = None,
+        phrase: Callable[[str], str] = lambda question: f"Tell me, {question}",
+        clarification: str = "Assume the current stable release.",
+    ):
+        self._turns = list(turns)
+        self._assessment = assessment
+        self._phrase = phrase
+        self._clarification = clarification
+        self.turn_requests: list[TurnRequest] = []
+        self.phrased: list[str] = []
+        self.clarified: list[tuple[str, str]] = []
+        self.assess_requests: list[AssessRequest] = []
+
+    def will_turn(self, *turns: TurnReply) -> None:
+        self._turns.extend(turns)
+
+    def will_assess(self, assessment: AssessReply | Callable[[AssessRequest], AssessReply] | Exception) -> None:
+        self._assessment = assessment
+
+    def phrase(self, question: str, language: str) -> str:
+        self.phrased.append(question)
+        return self._phrase(question)
+
+    def clarify(self, question: str, asked_by_candidate: str, language: str) -> str:
+        self.clarified.append((question, asked_by_candidate))
+        return self._clarification
+
+    def turn(self, request: TurnRequest) -> TurnReply:
+        self.turn_requests.append(request)
+        return self._turns.pop(0)
+
+    def assess(self, request: AssessRequest) -> AssessReply:
+        self.assess_requests.append(request)
+        if isinstance(self._assessment, Exception):
+            raise self._assessment
+        if callable(self._assessment):
+            return self._assessment(request)
+        return self._assessment
+
+
+def everything_covered(request: AssessRequest) -> AssessReply:
+    return AssessReply(
+        items=tuple(
+            verdict_on(
+                item.number,
+                [True] * len(item.key_points),
+                delivery=told_well() if item.kind in (CardKind.BEHAVIOURAL, CardKind.EXPERIENCE) else None,
+            )
+            for item in request.items
+        ),
+        verdict=Verdict.HIRE,
+        summary="Solid answers across the board.",
+    )
+
+
+class Clock:
+    def __init__(self, now: datetime = STARTED_AT):
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, minutes: float) -> None:
+        self.now += timedelta(minutes=minutes)
+
+
+def session_ids() -> Callable[[], str]:
+    numbers = iter(range(1, 1000))
+    return lambda: f"session-{next(numbers)}"
+
+
+def desk_over(tmp_path: Path, cards: Sequence[Card], model: ScriptedInterviewer, clock: Clock | None = None) -> Desk:
+    cards_file = tmp_path / "cards.json"
+    save_cards(cards_file, tuple(cards), STARTED_AT)
+    return Desk(
+        cards_file=cards_file,
+        store=SessionStore(tmp_path / "interview" / "sessions.sqlite"),
+        model=model,
+        clock=clock if clock is not None else Clock(),
+        rng=random.Random(7),
+        new_session_id=session_ids(),
+    )
+
+
+def texts(outs) -> list[str]:
+    return [out.text for out in outs]

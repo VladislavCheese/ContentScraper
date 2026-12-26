@@ -1,0 +1,155 @@
+import argparse
+import logging
+import os
+import random
+import sys
+import tempfile
+import time
+import uuid
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+
+from content_scraper.cards import CARDS_FILE
+from content_scraper.interview import database_path
+from content_scraper.interview.claude import ASSESS_EFFORT, ASSESS_MODEL, TURN_EFFORT, TURN_MODEL, ClaudeCodeInterviewer
+from content_scraper.interview.desk import Desk
+from content_scraper.interview.plan import LANGUAGES, InterviewKind
+from content_scraper.interview.speech import Ear, Voice
+from content_scraper.interview.storage import SessionStore
+from content_scraper.interview.telegram import API_BASE, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
+from content_scraper.stages.transcribe import MlxWhisper
+
+CLAUDE_EXECUTABLE = "claude"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+class MissingVariable(Exception):
+    pass
+
+
+def required(environment: dict[str, str], variable: str) -> str:
+    value = environment.get(variable)
+    if not value:
+        raise MissingVariable(f"environment variable {variable} is not set")
+    return value
+
+
+def owner_id(environment: dict[str, str]) -> int:
+    value = required(environment, OWNER_VARIABLE)
+    if not value.isascii() or not value.isdigit():
+        raise MissingVariable(f"environment variable {OWNER_VARIABLE} is not a numeric Telegram user id")
+    return int(value)
+
+
+def build_desk(args: argparse.Namespace) -> Desk:
+    model = ClaudeCodeInterviewer(
+        CLAUDE_EXECUTABLE,
+        turn_model=args.turn_model,
+        turn_effort=args.turn_effort,
+        assess_model=args.assess_model,
+        assess_effort=args.assess_effort,
+    )
+    return Desk(
+        cards_file=args.cards if args.cards is not None else args.data_dir / CARDS_FILE,
+        store=SessionStore(database_path(args.data_dir)),
+        model=model,
+        clock=lambda: datetime.now(UTC),
+        rng=random.Random(),
+        new_session_id=lambda: uuid.uuid4().hex,
+    )
+
+
+def run_bot(args: argparse.Namespace) -> None:
+    environment = dict(os.environ)
+    token = required(environment, TOKEN_VARIABLE)
+    owner = owner_id(environment)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    ear = Ear(MlxWhisper)
+    ear.warm_up("ru")
+    with httpx.Client() as http:
+        Bot(TelegramApi(http, API_BASE, token), owner, build_desk(args), ear, Voice()).run()
+
+
+def settings_commands(args: argparse.Namespace) -> list[str]:
+    commands = [f"/kind {args.kind}", f"/language {args.language}"]
+    if args.topic:
+        commands.append(f"/topics {', '.join(args.topic)}")
+    if args.subtopic is not None:
+        commands.append(f"/subtopic {args.subtopic}")
+    commands.append(f"/length {args.minutes}m" if args.minutes is not None else f"/length {args.questions}")
+    commands.append(f"/voice {'on' if args.voice else 'off'}")
+    return commands
+
+
+def run_local(args: argparse.Namespace, lines: Iterable[str]) -> None:
+    desk = build_desk(args)
+    ear = Ear(MlxWhisper)
+    voice = Voice()
+    for command in settings_commands(args):
+        for out in desk.handle(command):
+            print(out.text)
+    with tempfile.TemporaryDirectory() as scratch:
+        spoken_reply = Path(scratch) / "reply.ogg"
+        for line in ("/begin", *lines):
+            line = line.strip()
+            if not line:
+                continue
+            started = time.monotonic()
+            said = line
+            listening = desk.listening()
+            if listening is not None and Path(line).expanduser().is_file():
+                said = ear.hear(Path(line).expanduser(), listening.language, listening.question)
+                print(f"[распознано] {said}")
+            heard = time.monotonic()
+            spoke = 0.0
+            for out in desk.handle(said):
+                print(out.text)
+                if out.spoken_in is not None and desk.voice_on():
+                    speaking = time.monotonic()
+                    voice.speak(out.text, out.spoken_in, spoken_reply)
+                    spoke += time.monotonic() - speaking
+            finished = time.monotonic()
+            print(
+                f"[ход: распознавание {heard - started:.1f} с, интервьюер и разбор {finished - heard - spoke:.1f} с, "
+                f"голосовой ответ {spoke:.1f} с]\n",
+                flush=True,
+            )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m content_scraper.interview")
+    parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    parser.add_argument("--cards", type=Path)
+    parser.add_argument("--turn-model", default=TURN_MODEL)
+    parser.add_argument("--turn-effort", choices=EFFORTS, default=TURN_EFFORT)
+    parser.add_argument("--assess-model", default=ASSESS_MODEL)
+    parser.add_argument("--assess-effort", choices=EFFORTS, default=ASSESS_EFFORT)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    modes.add_parser("bot")
+    local = modes.add_parser("local")
+    local.add_argument("--kind", choices=[kind.value for kind in InterviewKind], required=True)
+    local.add_argument("--language", choices=LANGUAGES, required=True)
+    local.add_argument("--topic", action="append")
+    local.add_argument("--subtopic")
+    length = local.add_mutually_exclusive_group(required=True)
+    length.add_argument("--questions", type=int)
+    length.add_argument("--minutes", type=int)
+    local.add_argument("--voice", action="store_true")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        if args.mode == "bot":
+            run_bot(args)
+        else:
+            run_local(args, sys.stdin)
+    except MissingVariable as error:
+        print(error, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

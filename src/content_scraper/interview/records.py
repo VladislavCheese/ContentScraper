@@ -1,0 +1,201 @@
+from datetime import datetime
+from enum import StrEnum
+from typing import Protocol
+
+from pydantic import BaseModel, ConfigDict
+
+from content_scraper.cards import CardKind
+from content_scraper.interview.plan import InterviewKind, Plan
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Role(StrEnum):
+    INTERVIEWER = "interviewer"
+    OWNER = "owner"
+
+
+class Move(StrEnum):
+    QUESTION = "question"
+    FOLLOW_UP = "follow_up"
+    ANSWER = "answer"
+    ASIDE = "aside"
+
+
+class Exchange(_Frozen):
+    role: Role
+    move: Move
+    text: str
+
+
+class Asked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    card_id: str
+    fingerprint: str
+    exchanges: list[Exchange]
+    follow_ups: int
+    prepared_follow_ups_used: list[int]
+    clarifications: int
+    skipped: bool
+
+
+class SessionState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    plan: Plan
+    started_at: datetime
+    deadline: datetime | None
+    asked: list[Asked]
+    pending_card_id: str | None
+    finished_at: datetime | None
+    withheld: int
+
+
+class Intent(StrEnum):
+    ANSWER = "answer"
+    NO_ANSWER = "no_answer"
+    ASKS_REPEAT = "asks_repeat"
+    ASKS_CLARIFICATION = "asks_clarification"
+    ASKS_REVEAL = "asks_reveal"
+
+
+class Decision(StrEnum):
+    FOLLOW_UP = "follow_up"
+    MOVE_ON = "move_on"
+
+
+class PreparedFollowUp(_Frozen):
+    number: int
+    text: str
+
+
+class TurnRequest(_Frozen):
+    kind: InterviewKind
+    language: str
+    key_points: tuple[str, ...]
+    prepared_follow_ups: tuple[PreparedFollowUp, ...]
+    exchanges: tuple[Exchange, ...]
+    may_follow_up: bool
+    next_question: str | None
+
+
+class TurnReply(_Frozen):
+    intent: Intent
+    covered: tuple[int, ...]
+    decision: Decision
+    follow_up: str | None
+    prepared_follow_up: int | None
+    next_question: str | None
+
+
+class AssessItem(_Frozen):
+    number: int
+    kind: CardKind
+    question: str
+    reference_answer: str
+    key_points: tuple[str, ...]
+    common_mistake: str | None
+    exchanges: tuple[Exchange, ...]
+
+
+class AssessRequest(_Frozen):
+    kind: InterviewKind
+    language: str
+    items: tuple[AssessItem, ...]
+    unanswered: int
+
+
+class SpokenLength(StrEnum):
+    SHORT = "short"
+    FINE = "fine"
+    LONG = "long"
+
+
+class Delivery(_Frozen):
+    situation: bool
+    task: bool
+    action: bool
+    result: bool
+    concrete_result: bool
+    length: SpokenLength
+    remark: str
+
+
+class ItemVerdict(_Frozen):
+    number: int
+    key_points: tuple[bool, ...]
+    fell_into_common_mistake: bool
+    remark: str
+    delivery: Delivery | None
+
+
+class Verdict(StrEnum):
+    HIRE = "hire"
+    LEAN_HIRE = "lean hire"
+    LEAN_NO = "lean no"
+    NO = "no"
+
+
+class AssessReply(_Frozen):
+    items: tuple[ItemVerdict, ...]
+    verdict: Verdict
+    summary: str
+
+
+class Grade(StrEnum):
+    PASSED = "passed"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class KeyPointResult(_Frozen):
+    text: str
+    covered: bool
+
+
+class QuestionResult(_Frozen):
+    position: int
+    card_id: str
+    fingerprint: str
+    question: str
+    answer_text: str
+    key_points: tuple[KeyPointResult, ...]
+    fell_into_common_mistake: bool
+    grade: Grade
+    remark: str
+    delivery: Delivery | None
+
+
+class Assessment(_Frozen):
+    session_id: str
+    language: str
+    verdict: Verdict | None
+    summary: str
+    results: tuple[QuestionResult, ...]
+    study: tuple[str, ...]
+
+
+class CardResult(_Frozen):
+    card_id: str
+    fingerprint: str
+    session_id: str
+    asked_at: datetime
+    grade: Grade
+    key_points: tuple[KeyPointResult, ...]
+    fell_into_common_mistake: bool
+    answer_text: str
+
+
+class Interviewer(Protocol):
+    def phrase(self, question: str, language: str) -> str: ...
+
+    def clarify(self, question: str, asked_by_candidate: str, language: str) -> str: ...
+
+    def turn(self, request: TurnRequest) -> TurnReply: ...
+
+    def assess(self, request: AssessRequest) -> AssessReply: ...

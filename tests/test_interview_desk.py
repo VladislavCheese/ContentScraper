@@ -1,0 +1,245 @@
+from test_interview_support import (
+    MAP_ANSWER,
+    STARTED_AT,
+    ScriptedInterviewer,
+    card,
+    desk_over,
+    everything_covered,
+    following_up,
+    map_card,
+    moving_on,
+    texts,
+    verdict_on,
+)
+
+from content_scraper.cards import CardKind, Verification, save_cards
+from content_scraper.interview import card_results, database_path
+from content_scraper.interview.desk import Listening
+from content_scraper.interview.engine import ModelBrokeContract
+from content_scraper.interview.phrases import PHRASES
+from content_scraper.interview.records import AssessReply, Grade, Intent, Verdict
+
+EN = PHRASES["en"]
+GOROUTINE = card("q-goroutine", question="What is a goroutine?")
+TWO_CARDS = (map_card(asked_times=200), GOROUTINE)
+
+
+def run(desk, *messages) -> list[str]:
+    said = []
+    for message in messages:
+        said.extend(texts(desk.handle(message)))
+    return said
+
+
+def english_interview(desk, questions: int = 2) -> list[str]:
+    return run(desk, "/language en", f"/length {questions}", "/begin")
+
+
+def test_an_interview_runs_from_the_settings_to_the_debrief(tmp_path):
+    model = ScriptedInterviewer(
+        [following_up("And what about iteration?", prepared=0), moving_on(), moving_on(next_question=None)],
+        AssessReply(
+            items=(verdict_on(1, [True, False, False], remark="Say how it grows."), verdict_on(2, [True, True])),
+            verdict=Verdict.LEAN_HIRE,
+            summary="Knows the basics.",
+        ),
+    )
+    desk = desk_over(tmp_path, TWO_CARDS, model)
+
+    opening = english_interview(desk)
+    follow_up = run(desk, "It is a hash table.")
+    second = run(desk, "The order is random.")
+    ending = run(desk, "A lightweight thread.")
+
+    assert opening[-2] == "Интервью: техническое по темам; темы: все; вопросов: 2; язык: en; голос: off. Подходящих карточек: 2."
+    assert opening[-1] == f"{EN.opening} Tell me, How is a map implemented in Go?"
+    assert follow_up == ["And what about iteration?"]
+    assert second == [f"{EN.acknowledgements[0]} Here is the next question?"]
+    assert ending[0] == EN.closing
+    assert ending[2].startswith("Interview debrief\nVerdict: lean hire\nKnows the basics.")
+    assert desk.listening() is None
+    results = card_results(database_path(tmp_path))
+    assert {card_id: [result.grade for result in history] for card_id, history in results.items()} == {
+        "q-map": [Grade.FAILED],
+        "q-goroutine": [Grade.PASSED],
+    }
+
+
+def test_only_the_interviewers_turns_are_spoken(tmp_path):
+    model = ScriptedInterviewer([moving_on(next_question=None)], everything_covered)
+    desk = desk_over(tmp_path, (map_card(),), model)
+    run(desk, "/language en", "/length 1")
+
+    opening = list(desk.handle("/begin"))
+    ending = list(desk.handle("A hash table."))
+
+    assert [out.spoken_in for out in opening] == [None, "en"]
+    assert [out.spoken_in for out in ending] == ["en", None, None]
+
+
+def test_the_reference_answer_and_the_last_report_are_closed_while_an_interview_runs(tmp_path):
+    model = ScriptedInterviewer([moving_on(next_question=None)], everything_covered)
+    desk = desk_over(tmp_path, (map_card(),), model)
+    english_interview(desk, questions=1)
+    run(desk, "A hash table.")
+    assert MAP_ANSWER in run(desk, "/answer 1")[0]
+
+    model.will_turn(moving_on(intent=Intent.ASKS_REVEAL))
+    english_interview(desk, questions=1)
+    during = run(desk, "/answer 1", "/report", "What is the right answer?")
+
+    assert during == ["Идёт интервью. Сначала закончите его: /end.", "Идёт интервью. Сначала закончите его: /end.", EN.no_reveal]
+    assert all(MAP_ANSWER not in said and "load factor" not in said for said in during)
+
+
+def test_the_reference_answer_waits_for_a_debrief_and_a_valid_number(tmp_path):
+    model = ScriptedInterviewer([moving_on(next_question=None)], everything_covered)
+    desk = desk_over(tmp_path, (map_card(),), model)
+
+    assert run(desk, "/answer 1") == ["Эталонные ответы показываются после разбора: /report."]
+
+    english_interview(desk, questions=1)
+    run(desk, "A hash table.")
+
+    assert run(desk, "/answer") == ["Укажите номер вопроса из разбора, например /answer 2."]
+    assert run(desk, "/answer 5") == ["В разборе вопросы с 1 по 1."]
+
+
+def test_every_interview_reads_the_base_anew(tmp_path):
+    model = ScriptedInterviewer([moving_on(next_question=None)], everything_covered)
+    desk = desk_over(tmp_path, (map_card(),), model)
+    english_interview(desk, questions=1)
+    run(desk, "A hash table.")
+
+    save_cards(tmp_path / "cards.json", (card("q-new", question="What is a channel?"),), STARTED_AT)
+    opening = english_interview(desk, questions=1)
+
+    assert opening[-1] == f"{EN.opening} Tell me, What is a channel?"
+
+
+def test_a_card_that_was_failed_is_marked_to_come_back(tmp_path):
+    model = ScriptedInterviewer(
+        [moving_on(next_question=None)],
+        AssessReply(items=(verdict_on(1, [False, False, False]),), verdict=Verdict.NO, summary="Missed it."),
+    )
+    desk = desk_over(tmp_path, TWO_CARDS, model)
+    english_interview(desk, questions=1)
+
+    report = run(desk, "I do not remember.")[-1]
+
+    assert "To study:\n- 1. How is a map implemented in Go? (q-map)" in report
+    assert card_results(database_path(tmp_path))["q-map"][-1].grade is Grade.FAILED
+
+
+def test_skipping_and_ending_early_lead_to_a_debrief(tmp_path):
+    model = ScriptedInterviewer()
+    desk = desk_over(tmp_path, TWO_CARDS, model)
+    english_interview(desk)
+
+    skipped = run(desk, "/skip")
+    ended = run(desk, "/end")
+
+    assert skipped == [f"{EN.skipped} Tell me, What is a goroutine?"]
+    assert ended[0] == EN.closing
+    assert EN.nothing_answered in ended[2]
+    assert run(desk, "/skip", "/end") == ["Интервью не идёт.", "Интервью не идёт."]
+
+
+def test_a_running_interview_survives_a_restart(tmp_path):
+    model = ScriptedInterviewer([moving_on(), moving_on(next_question=None)], everything_covered)
+    english_interview(desk_over(tmp_path, TWO_CARDS, model))
+
+    restarted = desk_over(tmp_path, TWO_CARDS, model)
+
+    assert restarted.listening() == Listening("en", "Tell me, How is a map implemented in Go?")
+    assert run(restarted, "A hash table.") == [f"{EN.acknowledgements[0]} Here is the next question?"]
+    assert "Интервью идёт. Последний вопрос:\nHere is the next question?" in run(restarted, "/start")[0]
+
+
+def test_a_running_interview_is_closed_when_its_card_changed_before_the_restart(tmp_path):
+    model = ScriptedInterviewer()
+    english_interview(desk_over(tmp_path, TWO_CARDS, model))
+
+    restarted = desk_over(tmp_path, (map_card(answer="A Swiss table since Go 1.24."), GOROUTINE), model)
+
+    assert restarted.listening() is None
+    assert run(restarted, "/report") == ["База изменилась после этого интервью, разбор по нему уже не построить."]
+
+
+def test_a_debrief_that_failed_can_be_asked_for_again(tmp_path):
+    model = ScriptedInterviewer([moving_on(next_question=None)], ModelBrokeContract("the model reply does not match the schema"))
+    desk = desk_over(tmp_path, (map_card(),), model)
+    english_interview(desk, questions=1)
+
+    ending = run(desk, "A hash table.")
+    model.will_assess(everything_covered)
+    report = run(desk, "/report")
+
+    assert ending[2].startswith("Разбор не получился: the model reply does not match the schema")
+    assert report[1].startswith("Interview debrief\nVerdict: hire")
+    assert run(desk, "/report")[0].startswith("Interview debrief\nVerdict: hire")
+    assert len(model.assess_requests) == 2
+
+
+def test_a_turn_the_model_failed_leaves_the_interview_where_it_was(tmp_path):
+    model = ScriptedInterviewer([following_up("One more?", prepared=5), moving_on(next_question=None)], everything_covered)
+    desk = desk_over(tmp_path, (map_card(),), model)
+    english_interview(desk, questions=1)
+
+    try:
+        run(desk, "A hash table.")
+    except ModelBrokeContract:
+        pass
+
+    assert desk.listening() == Listening("en", "Tell me, How is a map implemented in Go?")
+    assert run(desk, "A hash table.")[0] == EN.closing
+
+
+def test_settings_are_chosen_by_command_and_checked_against_the_base(tmp_path):
+    cards = (
+        map_card(subtopic="map"),
+        card("q-slice", subtopic="slice"),
+        card("q-kafka", topic="Kafka"),
+        card("q-story", kind=CardKind.BEHAVIOURAL, topic="Conflict"),
+        card("q-disputed", topic="Redis", verification=Verification.DISPUTED),
+    )
+    desk = desk_over(tmp_path, cards, ScriptedInterviewer())
+    run(desk, "/language en")
+
+    offered = list(desk.handle("/topics"))[0]
+    assert "Go — 2\nKafka — 1" in offered.text
+    assert "Redis" not in offered.text and "Conflict" not in offered.text
+    assert offered.choices == ("/topics all", "/topics Go", "/topics Kafka")
+
+    assert run(desk, "/topics rust") == ["Таких тем для этого вида и языка нет: rust. Список: /topics"]
+    assert run(desk, "/subtopic map") == ["Подтема уточняет одну тему: сначала выберите ровно одну через /topics."]
+    assert run(desk, "/topics go", "/subtopic MAP", "/length 20m", "/voice on")[-1] == (
+        "Настройки: техническое по темам; темы: Go; подтема: map; 20 мин; язык: en; голос: on"
+    )
+    assert desk.voice_on()
+    assert run(desk, "/kind behavioural")[-1] == "Настройки: поведенческое; темы: все; 20 мин; язык: en; голос: on"
+    assert [choice for choice in list(desk.handle("/kind"))[0].choices][:2] == ["/kind technical", "/kind design"]
+    assert run(desk, "/length 0")[0].startswith("Длина — число вопросов")
+    assert run(desk, "/language de") == ["Язык интервью: ru или en."]
+
+
+def test_an_interview_no_card_fits_does_not_begin(tmp_path):
+    desk = desk_over(tmp_path, (map_card(),), ScriptedInterviewer())
+
+    refused = run(desk, "/language ru", "/begin")[-1]
+
+    assert refused.startswith("В базе нет карточек под эти настройки")
+    assert desk.listening() is None
+
+
+def test_settings_stay_fixed_while_an_interview_runs_and_a_message_outside_one_is_explained(tmp_path):
+    desk = desk_over(tmp_path, TWO_CARDS, ScriptedInterviewer())
+
+    assert run(desk, "A hash table.") == ["Интервью не идёт. /begin — начать, /start — настройки и команды."]
+    assert run(desk, "/dance")[0].startswith("Такой команды нет: /dance")
+
+    english_interview(desk)
+
+    assert set(run(desk, "/kind design", "/topics Go", "/length 9", "/language ru", "/begin")) == {
+        "Идёт интервью. Сначала закончите его: /end."
+    }

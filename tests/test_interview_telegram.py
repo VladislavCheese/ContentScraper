@@ -1,0 +1,331 @@
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+from test_interview_support import ScriptedInterviewer, desk_over, everything_covered, map_card, moving_on
+
+from content_scraper.interview.__main__ import MissingVariable, main, owner_id, required
+from content_scraper.interview.phrases import PHRASES
+from content_scraper.interview.speech import SpeechError
+from content_scraper.interview.telegram import (
+    MESSAGE_CHARS,
+    OWNER_VARIABLE,
+    RETRY_SECONDS,
+    TOKEN_VARIABLE,
+    Bot,
+    TelegramApi,
+    TelegramError,
+    message_parts,
+)
+
+TOKEN = "123456:made-up-token"
+OWNER = 4242
+STRANGER = 666
+VOICE_BYTES = b"OggS-synthetic-voice-message"
+EN = PHRASES["en"]
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.batches: list[list[dict]] = []
+        self.calls: list[tuple[str, dict]] = []
+        self.voices: list[bytes] = []
+        self.failing: set[str] = set()
+        self._update_id = 100
+        handler = self._handler()
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.base_url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+    def will_deliver(self, *messages: dict) -> None:
+        batch = []
+        for message in messages:
+            self._update_id += 1
+            batch.append({"update_id": self._update_id, "message": message})
+        self.batches.append(batch)
+
+    def sent(self, method: str = "sendMessage") -> list[dict]:
+        return [payload for called, payload in self.calls if called == method]
+
+    def texts(self) -> list[str]:
+        return [payload["text"] for payload in self.sent()]
+
+    def _handler(fake):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                pass
+
+            def _reply(self, status: int, body: bytes, content_type: str = "application/json") -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                if self.path == f"/file/bot{TOKEN}/voice/file_7.oga":
+                    self._reply(200, VOICE_BYTES, "audio/ogg")
+                else:
+                    self._reply(404, b"{}")
+
+            def do_POST(self) -> None:
+                prefix = f"/bot{TOKEN}/"
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                if not self.path.startswith(prefix):
+                    self._reply(401, json.dumps({"ok": False, "description": "Unauthorized"}).encode())
+                    return
+                method = self.path.removeprefix(prefix)
+                if method in fake.failing:
+                    self._reply(500, json.dumps({"ok": False, "description": "Internal Server Error"}).encode())
+                    return
+                if method == "sendVoice":
+                    fake.voices.append(body)
+                    payload = {}
+                else:
+                    payload = json.loads(body)
+                fake.calls.append((method, payload))
+                results = {
+                    "getUpdates": lambda: fake.batches.pop(0) if fake.batches else [],
+                    "getFile": lambda: {"file_id": payload["file_id"], "file_path": "voice/file_7.oga"},
+                }
+                result = results.get(method, lambda: True)()
+                self._reply(200, json.dumps({"ok": True, "result": result}).encode())
+
+        return Handler
+
+
+class FakeEar:
+    def __init__(self, heard: str = "It is a hash table."):
+        self.heard = heard
+        self.recordings: list[tuple[bytes, str, str]] = []
+
+    def hear(self, recording: Path, language: str, hint: str | None) -> str:
+        self.recordings.append((recording.read_bytes(), language, hint))
+        return self.heard
+
+
+class FakeVoice:
+    def __init__(self, broken: bool = False):
+        self.broken = broken
+        self.spoken: list[tuple[str, str]] = []
+
+    def speak(self, text: str, language: str, target: Path) -> None:
+        if self.broken:
+            raise SpeechError("no voice on this machine")
+        self.spoken.append((text, language))
+        target.write_bytes(b"OggS-spoken-reply")
+
+
+def text_from(sender: int, text: str) -> dict:
+    return {"message_id": 1, "from": {"id": sender}, "chat": {"id": sender, "type": "private"}, "text": text}
+
+
+def voice_from(sender: int) -> dict:
+    return {"message_id": 2, "from": {"id": sender}, "chat": {"id": sender, "type": "private"}, "voice": {"file_id": "voice-7", "duration": 9}}
+
+
+@pytest.fixture
+def telegram():
+    fake = FakeTelegram()
+    yield fake
+    fake.close()
+
+
+class Setup:
+    def __init__(self, telegram: FakeTelegram, tmp_path: Path, model: ScriptedInterviewer, ear=None, voice=None):
+        self.http = httpx.Client()
+        self.pauses: list[float] = []
+        self.ear = ear if ear is not None else FakeEar()
+        self.voice = voice if voice is not None else FakeVoice()
+        self.desk = desk_over(tmp_path, (map_card(),), model)
+        self.bot = Bot(TelegramApi(self.http, telegram.base_url, TOKEN), OWNER, self.desk, self.ear, self.voice, self.pauses.append)
+
+
+def one_question_interview() -> ScriptedInterviewer:
+    return ScriptedInterviewer([moving_on(next_question=None)], everything_covered)
+
+
+def test_the_owner_runs_an_interview_by_text_over_long_polling(telegram, tmp_path):
+    setup = Setup(telegram, tmp_path, one_question_interview())
+    telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/length 1"))
+    telegram.will_deliver(text_from(OWNER, "/begin"))
+    telegram.will_deliver(text_from(OWNER, "It is a hash table."))
+
+    for _ in range(4):
+        setup.bot.poll()
+
+    assert [payload["offset"] for payload in telegram.sent("getUpdates")] == [0, 103, 104, 105]
+    said = telegram.texts()
+    assert said[3] == f"{EN.opening} Tell me, How is a map implemented in Go?"
+    assert said[4] == EN.closing
+    assert said[6].startswith("Interview debrief\nVerdict: hire")
+    assert {payload["chat_id"] for payload in telegram.sent()} == {OWNER}
+    assert telegram.voices == []
+
+
+def test_the_bot_is_silent_to_everyone_but_the_owner(telegram, tmp_path):
+    model = one_question_interview()
+    setup = Setup(telegram, tmp_path, model)
+    telegram.will_deliver(text_from(STRANGER, "/start"), text_from(STRANGER, "/begin"), voice_from(STRANGER))
+    telegram.will_deliver({"message_id": 3, "chat": {"id": -100, "type": "channel"}, "text": "/begin"})
+
+    setup.bot.poll()
+    setup.bot.poll()
+
+    assert {method for method, _ in telegram.calls} == {"getUpdates"}
+    assert setup.desk.listening() is None
+    assert setup.ear.recordings == []
+    assert model.phrased == []
+
+
+def test_a_voice_message_is_downloaded_recognised_in_the_interview_language_and_answered(telegram, tmp_path):
+    setup = Setup(telegram, tmp_path, one_question_interview())
+    telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/length 1"), text_from(OWNER, "/begin"))
+    telegram.will_deliver(voice_from(OWNER))
+
+    setup.bot.poll()
+    setup.bot.poll()
+
+    assert setup.ear.recordings == [(VOICE_BYTES, "en", "Tell me, How is a map implemented in Go?")]
+    assert telegram.sent("getFile") == [{"file_id": "voice-7"}]
+    assert EN.closing in telegram.texts()
+    assert setup.desk.listening() is None
+
+
+def test_with_voice_on_the_interviewer_also_answers_with_a_voice_message(telegram, tmp_path):
+    setup = Setup(telegram, tmp_path, one_question_interview())
+    telegram.will_deliver(
+        text_from(OWNER, "/language en"), text_from(OWNER, "/length 1"), text_from(OWNER, "/voice on"), text_from(OWNER, "/begin")
+    )
+    telegram.will_deliver(voice_from(OWNER))
+
+    setup.bot.poll()
+    setup.bot.poll()
+
+    assert setup.voice.spoken == [(f"{EN.opening} Tell me, How is a map implemented in Go?", "en"), (EN.closing, "en")]
+    assert len(telegram.voices) == 2
+    assert all(b"OggS-spoken-reply" in body and str(OWNER).encode() in body for body in telegram.voices)
+    assert {"chat_id": OWNER, "action": "record_voice"} in telegram.sent("sendChatAction")
+
+
+def test_a_voice_reply_that_cannot_be_made_leaves_the_text_reply(telegram, tmp_path):
+    setup = Setup(telegram, tmp_path, one_question_interview(), voice=FakeVoice(broken=True))
+    telegram.will_deliver(
+        text_from(OWNER, "/language en"), text_from(OWNER, "/length 1"), text_from(OWNER, "/voice on"), text_from(OWNER, "/begin")
+    )
+
+    setup.bot.poll()
+
+    assert telegram.texts()[-2:] == [
+        f"{EN.opening} Tell me, How is a map implemented in Go?",
+        "Голосом ответить не получилось, ответ выше текстом.",
+    ]
+    assert setup.desk.listening() is not None
+
+
+def test_a_voice_message_outside_an_interview_or_without_words_is_explained(telegram, tmp_path):
+    setup = Setup(telegram, tmp_path, one_question_interview(), ear=FakeEar(heard="  "))
+    telegram.will_deliver(voice_from(OWNER))
+    telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/begin"), voice_from(OWNER))
+    telegram.will_deliver({"message_id": 4, "from": {"id": OWNER}, "chat": {"id": OWNER}, "sticker": {"file_id": "sticker"}})
+
+    for _ in range(3):
+        setup.bot.poll()
+
+    said = telegram.texts()
+    assert said[0] == "Интервью не идёт. /begin — начать, /start — настройки и команды."
+    assert said[-2] == "Не расслышал ответ, запишите его ещё раз."
+    assert said[-1] == "Принимаю текст и голосовые сообщения."
+    assert setup.desk.listening() is not None
+
+
+def test_a_failed_turn_is_reported_and_the_bot_keeps_serving(telegram, tmp_path):
+    model = ScriptedInterviewer([], everything_covered)
+    setup = Setup(telegram, tmp_path, model)
+    telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/length 1"), text_from(OWNER, "/begin"))
+    telegram.will_deliver(text_from(OWNER, "It is a hash table."))
+    telegram.will_deliver(text_from(OWNER, "It is a hash table."))
+
+    setup.bot.poll()
+    setup.bot.poll()
+    model.will_turn(moving_on(next_question=None))
+    setup.bot.poll()
+
+    said = telegram.texts()
+    assert "Не получилось: IndexError. Ход не засчитан, повторите сообщение." in said
+    assert said[-1].startswith("Interview debrief")
+
+
+def test_an_unreachable_telegram_is_waited_out_without_showing_the_token(telegram, tmp_path, caplog):
+    class Stop(Exception):
+        pass
+
+    def pause(seconds: float) -> None:
+        pauses.append(seconds)
+        if len(pauses) == 2:
+            raise Stop
+
+    pauses: list[float] = []
+    setup = Setup(telegram, tmp_path, one_question_interview())
+    bot = Bot(TelegramApi(setup.http, telegram.base_url, TOKEN), OWNER, setup.desk, setup.ear, setup.voice, pause)
+    telegram.failing.add("getUpdates")
+
+    with pytest.raises(Stop):
+        bot.run()
+
+    assert pauses == [RETRY_SECONDS, RETRY_SECONDS]
+    assert "getUpdates: HTTP 500: Internal Server Error" in caplog.text
+    assert TOKEN not in caplog.text
+
+
+def test_a_refused_call_is_an_error_that_does_not_carry_the_token(telegram):
+    with httpx.Client() as http:
+        api = TelegramApi(http, telegram.base_url, "wrong-token")
+
+        with pytest.raises(TelegramError, match="HTTP 401: Unauthorized") as raised:
+            api.send_text(OWNER, "hello", ())
+
+    assert "wrong-token" not in str(raised.value)
+
+
+def test_a_choice_of_settings_comes_with_buttons(telegram, tmp_path):
+    setup = Setup(telegram, tmp_path, one_question_interview())
+    telegram.will_deliver(text_from(OWNER, "/language"), text_from(OWNER, "/language en"))
+
+    setup.bot.poll()
+
+    asked, changed = telegram.sent()
+    assert asked["reply_markup"]["keyboard"] == [[{"text": "/language ru"}], [{"text": "/language en"}]]
+    assert changed["reply_markup"] == {"remove_keyboard": True}
+
+
+def test_a_long_report_is_sent_in_parts_cut_at_line_ends():
+    lines = [f"line {number} " + "x" * 90 for number in range(100)]
+
+    parts = message_parts("\n".join(lines))
+
+    assert len(parts) == 3
+    assert all(len(part) <= MESSAGE_CHARS for part in parts)
+    assert "\n".join(parts).splitlines() == lines
+    assert message_parts("y" * (MESSAGE_CHARS + 5)) == ["y" * MESSAGE_CHARS, "y" * 5]
+
+
+def test_a_missing_variable_is_named(monkeypatch, capsys, tmp_path):
+    monkeypatch.delenv(TOKEN_VARIABLE, raising=False)
+    monkeypatch.setenv(OWNER_VARIABLE, "4242")
+
+    assert main(["--data-dir", str(tmp_path), "bot"]) == 2
+    assert capsys.readouterr().err.strip() == f"environment variable {TOKEN_VARIABLE} is not set"
+
+    with pytest.raises(MissingVariable, match=OWNER_VARIABLE):
+        required({TOKEN_VARIABLE: TOKEN}, OWNER_VARIABLE)
+    with pytest.raises(MissingVariable, match="numeric Telegram user id"):
+        owner_id({OWNER_VARIABLE: "@someone"})
+    assert owner_id({OWNER_VARIABLE: "4242"}) == 4242

@@ -1,0 +1,198 @@
+from collections.abc import Mapping, Sequence
+
+from content_scraper.cards import Card, fingerprint
+from content_scraper.interview.engine import ModelBrokeContract, answered
+from content_scraper.interview.phrases import PHRASES
+from content_scraper.interview.records import (
+    Asked,
+    AssessItem,
+    AssessRequest,
+    Assessment,
+    Delivery,
+    Grade,
+    Interviewer,
+    ItemVerdict,
+    KeyPointResult,
+    Move,
+    QuestionResult,
+    SessionState,
+)
+from content_scraper.interview.selection import PERSONAL_KINDS
+
+PARTIAL_FROM_SHARE = 0.5
+
+
+class NoSuchQuestion(Exception):
+    pass
+
+
+def grade(covered: Sequence[bool], fell_into_common_mistake: bool) -> Grade:
+    share = sum(covered) / len(covered)
+    if share == 1 and not fell_into_common_mistake:
+        return Grade.PASSED
+    return Grade.PARTIAL if share >= PARTIAL_FROM_SHARE else Grade.FAILED
+
+
+def _answer_text(asked: Asked) -> str:
+    return "\n\n".join(exchange.text for exchange in asked.exchanges if exchange.move is Move.ANSWER)
+
+
+def _unanswered(position: int, asked: Asked, card: Card) -> QuestionResult:
+    return QuestionResult(
+        position=position,
+        card_id=card.id,
+        fingerprint=asked.fingerprint,
+        question=card.question,
+        answer_text="",
+        key_points=tuple(KeyPointResult(text=point, covered=False) for point in card.key_points),
+        fell_into_common_mistake=False,
+        grade=Grade.SKIPPED,
+        remark="",
+        delivery=None,
+    )
+
+
+def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict) -> QuestionResult:
+    if len(verdict.key_points) != len(card.key_points):
+        raise ModelBrokeContract(
+            f"question {position + 1}: {len(verdict.key_points)} key point marks for {len(card.key_points)} key points"
+        )
+    if (verdict.delivery is not None) != (card.kind in PERSONAL_KINDS):
+        raise ModelBrokeContract(f"question {position + 1}: delivery is judged for behavioural and experience questions only")
+    mistake = verdict.fell_into_common_mistake
+    if mistake and card.common_mistake is None:
+        raise ModelBrokeContract(f"question {position + 1}: a common mistake is marked and the card names none")
+    return QuestionResult(
+        position=position,
+        card_id=card.id,
+        fingerprint=asked.fingerprint,
+        question=card.question,
+        answer_text=_answer_text(asked),
+        key_points=tuple(
+            KeyPointResult(text=point, covered=covered) for point, covered in zip(card.key_points, verdict.key_points)
+        ),
+        fell_into_common_mistake=mistake,
+        grade=grade(verdict.key_points, mistake),
+        remark=verdict.remark.strip(),
+        delivery=verdict.delivery,
+    )
+
+
+def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer) -> Assessment:
+    to_judge = [position for position, asked in enumerate(state.asked) if answered(asked)]
+    language = state.plan.language
+    if not to_judge:
+        results = tuple(_unanswered(position, asked, cards[asked.card_id]) for position, asked in enumerate(state.asked))
+        return Assessment(
+            session_id=state.session_id,
+            language=language,
+            verdict=None,
+            summary=PHRASES[language].nothing_answered,
+            results=results,
+            study=tuple(result.card_id for result in results),
+        )
+    reply = model.assess(
+        AssessRequest(
+            kind=state.plan.kind,
+            language=language,
+            items=tuple(
+                AssessItem(
+                    number=position + 1,
+                    kind=cards[state.asked[position].card_id].kind,
+                    question=cards[state.asked[position].card_id].question,
+                    reference_answer=cards[state.asked[position].card_id].answer,
+                    key_points=cards[state.asked[position].card_id].key_points,
+                    common_mistake=cards[state.asked[position].card_id].common_mistake,
+                    exchanges=tuple(state.asked[position].exchanges),
+                )
+                for position in to_judge
+            ),
+            unanswered=len(state.asked) - len(to_judge),
+        )
+    )
+    verdicts = {verdict.number: verdict for verdict in reply.items}
+    if sorted(verdicts) != [position + 1 for position in to_judge] or len(verdicts) != len(reply.items):
+        raise ModelBrokeContract(f"verdicts for questions {sorted(verdict.number for verdict in reply.items)}, asked for {to_judge}")
+    results = tuple(
+        _judged(position, asked, cards[asked.card_id], verdicts[position + 1])
+        if position + 1 in verdicts
+        else _unanswered(position, asked, cards[asked.card_id])
+        for position, asked in enumerate(state.asked)
+    )
+    return Assessment(
+        session_id=state.session_id,
+        language=language,
+        verdict=reply.verdict,
+        summary=reply.summary.strip(),
+        results=results,
+        study=tuple(result.card_id for result in results if result.grade is not Grade.PASSED),
+    )
+
+
+def _delivery_line(delivery: Delivery, language: str) -> str:
+    phrases = PHRASES[language]
+    missing = [name for part, name in phrases.structure_parts.items() if not getattr(delivery, part)]
+    parts = [f"{phrases.structure_missing}: {', '.join(missing)}" if missing else phrases.structure_complete]
+    if not delivery.concrete_result:
+        parts.append(phrases.no_concrete_result)
+    parts.append(phrases.lengths[delivery.length])
+    line = f"{phrases.delivery}: {'; '.join(parts)}."
+    return f"{line} {delivery.remark.strip()}" if delivery.remark.strip() else line
+
+
+def render_report(assessment: Assessment, cards: Mapping[str, Card]) -> str:
+    phrases = PHRASES[assessment.language]
+    lines = [phrases.report_title]
+    if assessment.verdict is not None:
+        lines.append(f"{phrases.verdict}: {assessment.verdict}")
+    lines.append(assessment.summary)
+    for result in assessment.results:
+        lines.append("")
+        lines.append(f"{result.position + 1}. {result.question}")
+        lines.append(phrases.grades[result.grade])
+        if result.grade is not Grade.SKIPPED:
+            lines.extend(f"{phrases.covered if point.covered else phrases.missed} {point.text}" for point in result.key_points)
+        if result.fell_into_common_mistake:
+            card = cards.get(result.card_id)
+            lines.append(
+                phrases.common_mistake
+                if card is None or card.common_mistake is None
+                else f"{phrases.common_mistake}: {card.common_mistake}"
+            )
+        if result.remark:
+            lines.append(result.remark)
+        if result.delivery is not None:
+            lines.append(_delivery_line(result.delivery, assessment.language))
+    lines.append("")
+    to_study = [result for result in assessment.results if result.card_id in assessment.study]
+    if to_study:
+        lines.append(f"{phrases.study}:")
+        lines.extend(f"- {result.position + 1}. {result.question} ({result.card_id})" for result in to_study)
+    else:
+        lines.append(phrases.nothing_to_study)
+    lines.append(phrases.reference_hint)
+    return "\n".join(lines)
+
+
+def render_reference(assessment: Assessment, cards: Mapping[str, Card], number: int) -> str:
+    phrases = PHRASES[assessment.language]
+    if number not in range(1, len(assessment.results) + 1):
+        raise NoSuchQuestion(f"question {number} of {len(assessment.results)}")
+    result = assessment.results[number - 1]
+    lines = [f"{phrases.question_title} {number}. {result.question}", ""]
+    lines.extend([f"{phrases.your_answer}:", result.answer_text] if result.answer_text else [phrases.no_answer_given])
+    lines.append("")
+    card = cards.get(result.card_id)
+    if card is None:
+        lines.append(phrases.card_gone)
+        return "\n".join(lines)
+    if fingerprint(card) != result.fingerprint:
+        lines.append(phrases.card_changed)
+    lines.extend([f"{phrases.reference_title}:", card.answer])
+    if card.terms:
+        lines.append("")
+        lines.extend(f"{term.name}: {term.explanation}" for term in card.terms)
+    if card.sources:
+        lines.append("")
+        lines.extend(card.sources)
+    return "\n".join(lines)
