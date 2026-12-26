@@ -17,6 +17,12 @@ Turns a link to an interview post the owner is subscribed to into notes in the o
 
 Changing `models.py`, `contract.py`, `store.py`, `registry.py` or `cli.py` from a stage branch is not allowed. If the contract does not fit, stop and tell the maintainer what is missing.
 
+## Cards
+
+`cards.py` is the contract between the knowledge base and what reads it. `data/cards.json` holds every question once as a `Card` with an id that never changes between runs, whether it comes from interviews or from a note the owner wrote in Notion; `load_cards` is the only way a reader gets the base, and `fingerprint` tells a reader that the wording of a card changed. The file belongs to the knowledge-base side; the readers (`content_scraper/interview`, `content_scraper/study`) never write it and keep their own state under `data/` keyed by the card id. `cards.py` belongs to the maintainer: if a field is missing, stop and say which.
+
+A reader package starts with `python -m content_scraper.<package>` and does not edit `cli.py`.
+
 ## Content rules
 
 - Only posts the source reports as accessible (`has_access`) are stored. No step looks for another way to a post the subscription does not open.
