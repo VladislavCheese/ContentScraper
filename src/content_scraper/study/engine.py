@@ -36,7 +36,7 @@ SKIP_COMMAND = "/skip"
 REWRITE_STORY_COMMAND = "/story"
 KEEP_STORY_WORDS = ("дальше", "далее", "next", "/next")
 SESSION_VERSION = 1
-NAME_IN_BACKTICKS = re.compile(r"`([A-Za-z][\w.]*(?: [A-Za-z][\w.]*)?)`")
+NAME_IN_BACKTICKS = re.compile(r"`([A-Za-z][\w.]{2,}(?: [A-Za-z][\w.]*)?)`")
 
 
 class NoTopicsChosen(Exception):
@@ -566,15 +566,24 @@ def lesson_groups(cards: Sequence[Card], lessons: LessonStore) -> tuple[tuple[Ca
 
 
 def _chunks(cards: Sequence[Card]) -> list[tuple[Card, ...]]:
-    return [tuple(cards[start : start + LESSON_CARDS]) for start in range(0, len(cards), LESSON_CARDS)]
+    chunks: list[tuple[Card, ...]] = []
+    left = list(cards)
+    while left:
+        lessons = -(-len(left) // LESSON_CARDS)
+        size = -(-len(left) // lessons)
+        chunks.append(tuple(left[:size]))
+        left = left[size:]
+    return chunks
 
 
 def _speech_hints(cards: Sequence[Card], lesson_text: str = "") -> tuple[str, ...]:
     names = [term.name for card in cards for term in card.terms]
     names.extend(card.subtopic for card in cards if card.subtopic is not None)
     names.extend(NAME_IN_BACKTICKS.findall(lesson_text))
-    unique = list(dict.fromkeys(name.strip() for name in names if name.strip()))
-    return tuple(unique[:SPEECH_HINTS])
+    first_spelling: dict[str, str] = {}
+    for name in names:
+        first_spelling.setdefault(name.strip().casefold(), name.strip())
+    return tuple(spelling for spelling in first_spelling.values() if spelling)[:SPEECH_HINTS]
 
 
 def _due(state: CardState) -> datetime:

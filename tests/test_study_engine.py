@@ -168,18 +168,19 @@ def test_a_card_added_to_a_taught_subtopic_gets_its_own_lesson(tmp_path):
     assert study.tutor.lessons_written == [("map-1", "map-2"), ("map-3",)]
 
 
-def test_a_large_subtopic_is_taught_in_lessons_of_a_few_cards(tmp_path):
-    cards = [card(f"map-{number}", asked=9 - number) for number in range(LESSON_CARDS + 2)]
+def test_a_large_subtopic_is_taught_in_lessons_of_a_few_cards_of_even_size(tmp_path):
+    cards = [card(f"map-{number:02}", asked=30 - number) for number in range(2 * LESSON_CARDS + 1)]
     study = _study(tmp_path, cards)
     study.state.set_new_per_day(100)
 
-    turn = _teach(study, ["++"] * LESSON_CARDS)
+    turn = _teach(study, ["++"] * 4)
 
     assert turn.waiting is Waiting.RETELLING
     assert study.tutor.lessons_written == [
-        tuple(f"map-{number}" for number in range(LESSON_CARDS)),
-        tuple(f"map-{number}" for number in range(LESSON_CARDS, LESSON_CARDS + 2)),
+        tuple(f"map-{number:02}" for number in range(4)),
+        tuple(f"map-{number:02}" for number in range(4, 8)),
     ]
+    assert [len(lesson.covers) for lesson in study.engine.prepare_lessons(5)] == [3]
 
 
 def test_the_daily_limit_stops_new_lessons_until_the_next_day_and_can_be_changed(tmp_path):
@@ -534,7 +535,8 @@ def test_a_turn_says_which_language_the_reply_is_expected_in_and_what_to_hint_to
 class NamingTutor(ScriptedTutor):
     def write_lesson(self, topic, subtopic, cards):
         draft = super().write_lesson(topic, subtopic, cards)
-        return LessonDraft(text="Про `hmap` и `runtime.mapassign`, а ещё `x := 1` и `load factor`.", sources=draft.sources, disagreements=())
+        text = "Про `hmap` и `runtime.mapassign`, а ещё `x := 1`, `s`, `Map`, `HMAP` и `load factor`."
+        return LessonDraft(text=text, sources=draft.sources, disagreements=())
 
 
 def test_names_the_lesson_puts_in_backticks_are_hinted_too(tmp_path):
