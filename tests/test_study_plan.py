@@ -76,6 +76,30 @@ def test_two_cards_that_build_on_each_other_still_get_an_order(state):
     assert _new_ids(state, [first, second]) == ["q-2", "q-1"]
 
 
+def test_subtopics_that_lean_on_each_other_go_by_the_side_more_cards_lean_on(state):
+    cards = [
+        card("lock-1", subtopic="locks", question="What is a mutex?", terms=("channel",), asked=9),
+        card("lock-2", subtopic="locks", question="When is a mutex better than atomic?", terms=("channel",), asked=9),
+        card("chan-1", subtopic="channels", question="What is a channel?", asked=1),
+        card("chan-2", subtopic="channels", question="Is a channel a queue?", terms=("mutex",), asked=1),
+    ]
+
+    assert _new_ids(state, cards)[:2] == ["chan-1", "chan-2"]
+
+
+def test_a_circle_of_subtopics_is_entered_where_the_least_is_missing_and_then_followed(state):
+    cards = [
+        card("go-1", subtopic="goroutines", question="What is a goroutine?", terms=("context",), asked=1),
+        card("ch-1", subtopic="channels", question="What is a channel?", terms=("goroutine",), asked=1),
+        card("ch-2", subtopic="channels", question="Is a channel buffered?", terms=("goroutine",), asked=1),
+        card("ctx-1", subtopic="contexts", question="What is a context?", terms=("channel",), asked=1),
+        card("ctx-2", subtopic="contexts", question="Who cancels it?", terms=("channel",), asked=1),
+        card("lock-1", subtopic="locks", question="What is a mutex?", terms=("channel", "context", "goroutine"), asked=30),
+    ]
+
+    assert _new_ids(state, cards) == ["go-1", "ch-1", "ch-2", "ctx-1", "ctx-2", "lock-1"]
+
+
 def test_theory_comes_before_code_design_and_experience(state):
     cards = [
         card("q-experience", kind=CardKind.EXPERIENCE, asked=9),

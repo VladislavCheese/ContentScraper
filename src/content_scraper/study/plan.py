@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -90,11 +91,11 @@ def _groups_in_learning_order(cards: Sequence[Card]) -> tuple[Group, ...]:
         members.setdefault((card.topic, card.subtopic), []).append(card)
     group_of = {card.id: key for key, group in members.items() for card in group}
     builds_on = _builds_on(cards)
-    group_builds_on: dict[tuple[str, str | None], set[tuple[str, str | None]]] = {key: set() for key in members}
+    group_builds_on: dict[tuple[str, str | None], Counter[tuple[str, str | None]]] = {key: Counter() for key in members}
     for card_id, basics in builds_on.items():
         for basic in basics:
             if group_of[basic] != group_of[card_id]:
-                group_builds_on[group_of[card_id]].add(group_of[basic])
+                group_builds_on[group_of[card_id]][group_of[basic]] += 1
     group_rank = {
         key: (
             min(KIND_ORDER[card.kind] for card in group),
@@ -109,7 +110,7 @@ def _groups_in_learning_order(cards: Sequence[Card]) -> tuple[Group, ...]:
     for key in ordered_groups:
         inside = {card.id for card in members[key]}
         card_rank = {card.id: (KIND_ORDER[card.kind], -len(card.occurrences), card.id) for card in members[key]}
-        inner_builds_on = {card.id: builds_on[card.id] & inside for card in members[key]}
+        inner_builds_on = {card.id: Counter(builds_on[card.id] & inside) for card in members[key]}
         by_id = {card.id: card for card in members[key]}
         ordered_ids = _basics_first(list(by_id), inner_builds_on, card_rank)
         groups.append(Group(topic=key[0], subtopic=key[1], cards=tuple(by_id[card_id] for card_id in ordered_ids)))
@@ -135,12 +136,16 @@ def _is_about(subtopic: str, question: str, name: str) -> bool:
     return name in question and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", question) is not None
 
 
-def _basics_first[Key](keys: list[Key], builds_on: Mapping[Key, set[Key]], rank: Mapping[Key, tuple]) -> list[Key]:
+def _basics_first[Key](keys: list[Key], builds_on: Mapping[Key, Mapping[Key, int]], rank: Mapping[Key, tuple]) -> list[Key]:
+    leans_on = {
+        key: {basic: links - builds_on[basic].get(key, 0) for basic, links in builds_on[key].items() if links > builds_on[basic].get(key, 0)}
+        for key in keys
+    }
     remaining = set(keys)
     ordered: list[Key] = []
     while remaining:
-        ready = [key for key in remaining if not (builds_on[key] & remaining)]
-        chosen = min(ready or remaining, key=lambda key: rank[key])
+        missing = {key: sum(links for basic, links in leans_on[key].items() if basic in remaining) for key in remaining}
+        chosen = min(remaining, key=lambda key: (missing[key], rank[key]))
         ordered.append(chosen)
         remaining.remove(chosen)
     return ordered
