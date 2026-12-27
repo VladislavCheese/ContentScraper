@@ -1,10 +1,9 @@
-import json
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from content_scraper.cards import Outcome, Stage
+from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Stage, TopicOutline, Verification, save_cards
 from content_scraper.models import Transcript, TranscriptSegment
 from content_scraper.tasks.contract import (
     Agreement,
@@ -277,12 +276,37 @@ def recording(video: Path | None, seconds: int = 60) -> Recording:
     return Recording(fact, "A synthetic post.", Transcript(MEDIA_ID, "en", segments), video)
 
 
+def study_card(card_id: str, question: str, post_id: str) -> Card:
+    return Card(
+        id=card_id,
+        origin=Origin.INTERVIEW,
+        kind=CardKind.THEORY,
+        topic="Go",
+        subtopic="slice",
+        language="en",
+        question=question,
+        answer="A short answer.",
+        answer_post_id=post_id,
+        answer_by_author=True,
+        key_points=("first point", "second point"),
+        bonus_points=(),
+        follow_ups=(),
+        common_mistake=None,
+        terms=(),
+        verification=Verification.UNCHECKED,
+        verification_note=None,
+        verified_on=None,
+        sources=(),
+        occurrences=(
+            Occurrence(post_id=post_id, asked_on=date(2026, 5, 1), title="t", url="u", company="Acme", stage=Stage.TECHNICAL, outcome=Outcome.PASSED),
+        ),
+        note_url=None,
+        same_as=None,
+    )
+
+
 def cards_file(directory: Path, post_id: str = POST_ID) -> Path:
-    occurrence = {"post_id": post_id, "asked_on": "2026-05-01", "title": "t", "url": "u", "company": "Acme", "stage": "technical", "outcome": "passed"}
-    cards = [
-        {"id": "q-0001", "question": "How does append grow a slice?", "kind": "theory", "occurrences": [occurrence], "added_later": True},
-        {"id": "q-0002", "question": "What is a mutex?", "kind": "theory", "occurrences": [occurrence]},
-    ]
     path = directory / "cards.json"
-    path.write_text(json.dumps({"version": 99, "cards": cards}), encoding="utf-8")
+    cards = (study_card("q-0001", "How does append grow a slice?", post_id), study_card("q-0002", "What is a mutex?", post_id))
+    save_cards(path, cards, (), (TopicOutline(topic="Go", subtopics=("slice",)),), GENERATED_AT)
     return path

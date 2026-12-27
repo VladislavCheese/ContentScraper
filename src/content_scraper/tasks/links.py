@@ -1,10 +1,9 @@
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from content_scraper.cards import Outcome, Stage
+from content_scraper.cards import Outcome, Stage, load_cards
 from content_scraper.tasks.model import Model, Question
 
 LINK_STAGE = "link"
@@ -38,15 +37,10 @@ class CardIndex:
     def __init__(self, cards_file: Path):
         self._by_post: dict[str, list[CardOfPost]] = {}
         self._facts: dict[str, PostFacts] = {}
-        for card in json.loads(cards_file.read_text(encoding="utf-8"))["cards"]:
-            for occurrence in card["occurrences"]:
-                post_id = occurrence["post_id"]
-                self._by_post.setdefault(post_id, []).append(CardOfPost(card["id"], card["question"]))
-                self._facts[post_id] = PostFacts(
-                    occurrence["company"],
-                    Stage(occurrence["stage"]) if occurrence["stage"] else None,
-                    Outcome(occurrence["outcome"]),
-                )
+        for card in load_cards(cards_file).cards:
+            for occurrence in card.occurrences:
+                self._by_post.setdefault(occurrence.post_id, []).append(CardOfPost(card.id, card.question))
+                self._facts[occurrence.post_id] = PostFacts(occurrence.company, occurrence.stage, occurrence.outcome)
 
     def cards_of(self, post_id: str) -> list[CardOfPost]:
         return self._by_post.get(post_id, [])

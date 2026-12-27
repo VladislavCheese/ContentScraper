@@ -188,7 +188,7 @@ def test_speech_is_cut_to_the_span():
     assert said == "[10] spoken line 10\n[15] spoken line 15\n[20] spoken line 20"
 
 
-def test_cards_are_read_whatever_fields_a_newer_contract_added(tmp_path):
+def test_cards_are_indexed_by_the_post_they_were_asked_in(tmp_path):
     index = CardIndex(cards_file(tmp_path))
 
     assert [card.id for card in index.cards_of("post-1")] == ["q-0001", "q-0002"]
