@@ -123,6 +123,7 @@ class SyncReport:
     reactivated: tuple[str, ...]
     held: tuple[str, ...]
     handed_over: tuple[tuple[str, str], ...] = ()
+    merged: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -166,13 +167,18 @@ class LearnerState:
     def close(self) -> None:
         self._db.close()
 
-    def sync(self, cards: Sequence[Card], retired: Mapping[str, str] = NOTHING_RETIRED) -> SyncReport:
+    def sync(
+        self,
+        cards: Sequence[Card],
+        retired: Mapping[str, str] = NOTHING_RETIRED,
+        twins: Mapping[str, str] = NOTHING_RETIRED,
+    ) -> SyncReport:
         present = {card.id: card for card in cards}
         before = self.all()
         added = [card.id for card in cards if card.id not in before]
         for card_id in added:
             self._insert_new(card_id, fingerprint(present[card_id]))
-        handed_over = self._hand_over(retired, present)
+        passed_on = self._hand_over({**retired, **twins}, twins, present)
         known = self.all()
         changed, reactivated = [], []
         for card in cards:
@@ -198,28 +204,31 @@ class LearnerState:
             deactivated=tuple(deactivated),
             reactivated=tuple(reactivated),
             held=tuple(card.id for card in cards if card.verification is Verification.DISPUTED),
-            handed_over=tuple(handed_over),
+            handed_over=tuple(pair for pair in passed_on if pair[0] not in twins),
+            merged=tuple(pair for pair in passed_on if pair[0] in twins),
         )
 
-    def _hand_over(self, retired: Mapping[str, str], present: Mapping[str, Card]) -> list[tuple[str, str]]:
+    def _hand_over(self, successors: Mapping[str, str], twins: Mapping[str, str], present: Mapping[str, Card]) -> list[tuple[str, str]]:
         handed_over = []
-        for old_id in sorted(retired):
+        for old_id in sorted(successors):
             if old_id in present or not self.knows(old_id):
                 continue
             old = self.get(old_id)
             if old.retired_to is not None:
                 continue
-            successor_id = _last_successor(old_id, retired)
+            successor_id = _last_successor(old_id, successors)
             if successor_id not in present:
-                raise ValueError(f"card {old_id} is retired in favour of {successor_id}, which is not among the cards")
+                raise ValueError(f"card {old_id} is replaced by {successor_id}, which is not among the cards")
             successor = self.get(successor_id)
             if old.stage is not Stage.NEW and (successor.stage is Stage.NEW or _reviewed_at(old) > _reviewed_at(successor)):
                 self._db.execute(
-                    "UPDATE card_state SET (fingerprint, stage, back_to_lesson, fsrs_state, fsrs_step, stability, difficulty,"
-                    " due, last_review, last_grade) = (SELECT fingerprint, stage, back_to_lesson, fsrs_state, fsrs_step,"
+                    "UPDATE card_state SET (stage, back_to_lesson, fsrs_state, fsrs_step, stability, difficulty,"
+                    " due, last_review, last_grade) = (SELECT stage, back_to_lesson, fsrs_state, fsrs_step,"
                     " stability, difficulty, due, last_review, last_grade FROM card_state WHERE card_id = ?) WHERE card_id = ?",
                     (old_id, successor_id),
                 )
+                wording = fingerprint(present[successor_id]) if old_id in twins else old.fingerprint
+                self._db.execute("UPDATE card_state SET fingerprint = ? WHERE card_id = ?", (wording, successor_id))
             introduced = min((day for day in (old.introduced_on, successor.introduced_on) if day is not None), default=None)
             self._db.execute(
                 "UPDATE card_state SET lapses = ?, story = ?, introduced_on = ? WHERE card_id = ?",
@@ -273,30 +282,37 @@ class LearnerState:
         self._db.commit()
 
     def grade(self, card: Card, rating: Rating, at: datetime) -> CardState:
-        self._grade(card, rating, at)
+        self._grade(card.id, rating, at, fingerprint(card))
         self._db.commit()
         return self.get(card.id)
 
     def grade_and_log(self, card: Card, rating: Rating, at: datetime, entry: ReviewEntry) -> CardState:
-        self._grade(card, rating, at)
+        self._grade(card.id, rating, at, fingerprint(card))
         self._log(entry)
         self._db.commit()
         return self.get(card.id)
+
+    def grade_through_a_note_and_log(self, twin_id: str, rating: Rating, at: datetime, entry: ReviewEntry) -> CardState:
+        self._grade(twin_id, rating, at, None)
+        self._log(entry)
+        self._db.commit()
+        return self.get(twin_id)
 
     def log(self, entry: ReviewEntry) -> None:
         self._log(entry)
         self._db.commit()
 
-    def _grade(self, card: Card, rating: Rating, at: datetime) -> None:
-        state = self.get(card.id)
+    def _grade(self, card_id: str, rating: Rating, at: datetime, answered_wording: str | None) -> None:
+        state = self.get(card_id)
         scheduled = schedule(state.memory, rating, at)
         memory = scheduled.memory
+        if answered_wording is not None:
+            self._db.execute("UPDATE card_state SET fingerprint = ?, changed = 0 WHERE card_id = ?", (answered_wording, card_id))
         self._db.execute(
-            "UPDATE card_state SET fingerprint = ?, changed = 0, stage = ?, back_to_lesson = ?, fsrs_state = ?,"
+            "UPDATE card_state SET stage = ?, back_to_lesson = ?, fsrs_state = ?,"
             " fsrs_step = ?, stability = ?, difficulty = ?, due = ?, last_review = ?, last_grade = ?, lapses = ?"
             " WHERE card_id = ?",
             (
-                fingerprint(card),
                 Stage.REVIEW if memory.state is State.Review else Stage.LEARNING,
                 int(rating is Rating.Again),
                 memory.state.value,
@@ -307,7 +323,7 @@ class LearnerState:
                 None if memory.last_review is None else _stamp(memory.last_review),
                 rating.value,
                 state.lapses + int(scheduled.lapsed),
-                card.id,
+                card_id,
             ),
         )
 
@@ -426,10 +442,18 @@ def story_on_file(directory: Path, card_id: str) -> str | None:
         return None
     db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     try:
-        row = db.execute("SELECT story FROM card_state WHERE card_id = ?", (card_id,)).fetchone()
+        passed = [card_id]
+        while True:
+            row = db.execute("SELECT story, retired_to FROM card_state WHERE card_id = ?", (passed[-1],)).fetchone()
+            if row is None:
+                return None
+            if row[1] is None:
+                return row[0]
+            if row[1] in passed:
+                raise ValueError(f"replaced cards point at each other: {' -> '.join([*passed, row[1]])}")
+            passed.append(row[1])
     finally:
         db.close()
-    return None if row is None else row[0]
 
 
 def _last_successor(card_id: str, retired: Mapping[str, str]) -> str:

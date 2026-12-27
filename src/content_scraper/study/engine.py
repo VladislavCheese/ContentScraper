@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, tzinfo
 from enum import StrEnum
+from itertools import islice
 from pathlib import Path
 from urllib.parse import urldefrag
 
@@ -68,6 +69,12 @@ class Turn:
         return (*self.said, *self.asks)
 
 
+@dataclass(frozen=True)
+class PreparedStep:
+    lesson: Lesson
+    written: bool
+
+
 @dataclass
 class _Block:
     lesson: Lesson | None
@@ -120,9 +127,16 @@ class StudyEngine:
         notify: Callable[[str], None],
         retired: Mapping[str, str] = NOTHING_RETIRED,
     ):
-        self._cards = tuple(cards)
+        own_notes = [card for card in cards if card.same_as is not None]
+        self._cards = tuple(card for card in cards if card.same_as is None)
         self._outline = tuple(outline)
         self._by_id = {card.id: card for card in self._cards}
+        self._notes: dict[str, tuple[Card, ...]] = {}
+        for note in own_notes:
+            if note.same_as not in self._by_id:
+                raise ValueError(f"card {note.id}: same_as {note.same_as} is not a card studied on its own")
+            if note.verification is not Verification.DISPUTED:
+                self._notes[note.same_as] = (*self._notes.get(note.same_as, ()), note)
         self._state = state
         self._lessons = lessons
         self._tutor = tutor
@@ -135,7 +149,7 @@ class StudyEngine:
         self._set_aside: set[str] = set()
         self._lessons_seen: Counter[str] = Counter()
         self._grades: Counter[Rating] = Counter()
-        self.synced: SyncReport = state.sync(self._cards, retired)
+        self.synced: SyncReport = state.sync(self._cards, retired, {note.id: note.same_as for note in own_notes})
 
     @property
     def waiting(self) -> Waiting | None:
@@ -230,19 +244,20 @@ class StudyEngine:
             return self._heard_story(said, spoken)
         return self._heard_retold_story(said, spoken)
 
-    def prepare_lessons(self, limit: int) -> Iterator[Lesson]:
+    def prepare_ahead(self, steps: int) -> Iterator[PreparedStep]:
+        for cards, form in islice(self._teaching_steps(), steps):
+            ready = self._lessons.covering(cards[0], form)
+            yield PreparedStep(lesson=ready or self._write(cards, form), written=ready is None)
+
+    def _teaching_steps(self) -> Iterator[tuple[tuple[Card, ...], LessonForm]]:
         plan = self.plan()
-        written = 0
         for group in (*plan.relearn, *plan.new):
-            for form in LessonForm:
-                alike = [card for card in group.cards if card.kind is not CardKind.BEHAVIOURAL and self._form(card) is form]
-                for cards in lesson_groups(alike, self._lessons, form):
-                    if self._lessons.covering(cards[0], form) is not None:
-                        continue
-                    if written == limit:
-                        return
-                    yield self._write(cards, form)
-                    written += 1
+            left = [card for card in group.cards if card.kind is not CardKind.BEHAVIOURAL]
+            while left:
+                form = self._form(left[0])
+                cards = lesson_groups([card for card in left if self._form(card) is form], self._lessons, form)[0]
+                yield cards, form
+                left = [card for card in left if card not in cards]
 
     def _advance(self, said: list[str]) -> Turn:
         if self._block is not None and self._block.to_ask:
@@ -276,12 +291,12 @@ class StudyEngine:
         if form is LessonForm.REFRESHER:
             self._state.mark_explained(cards, self._today())
             self._block = _Block(lesson=taught, cards=cards, to_ask=list(cards[1:]))
-            asks = (texts.refresher(taught, len(cards)), texts.question(first))
+            asks = (texts.refresher(taught, cards), texts.question(first))
             return self._asks(said, asks, Waiting.ANSWER, first, first.language, _speech_hints((first,), taught.text))
         self._block = _Block(lesson=taught, cards=cards, to_ask=[])
         return self._asks(
             said,
-            (texts.lesson(taught, len(cards)), texts.ASK_TO_RETELL),
+            (texts.lesson(taught, cards, self._notes), texts.ASK_TO_RETELL),
             Waiting.RETELLING,
             None,
             LESSON_LANGUAGE,
@@ -294,11 +309,16 @@ class StudyEngine:
         return LessonForm.LESSON
 
     def _write(self, cards: Sequence[Card], form: LessonForm) -> Lesson:
+        key = lesson_key(cards, form)
+        with self._lessons.writing(key):
+            return self._lessons.by_key(key) or self._written(key, cards, form)
+
+    def _written(self, key: str, cards: Sequence[Card], form: LessonForm) -> Lesson:
         started = self._timer()
         write = self._tutor.write_refresher if form is LessonForm.REFRESHER else self._tutor.write_lesson
         draft = write(cards[0].topic, cards[0].subtopic, cards)
         lesson = Lesson(
-            key=lesson_key(cards, form),
+            key=key,
             form=form,
             topic=cards[0].topic,
             subtopic=cards[0].subtopic,
@@ -342,13 +362,15 @@ class StudyEngine:
     def _begin_story(self, card: Card, said: list[str]) -> Turn:
         self._lessons_seen[card.id] += 1
         self._block = _Block(lesson=None, cards=(card,), to_ask=[])
+        notes = self._notes.get(card.id, ())
         story = self._state.get(card.id).story
-        if story is None and card.origin is Origin.OWNER_NOTE:
-            story = card.answer
-            self._state.save_story(card.id, story)
-            self._state.mark_explained((card,), self._today())
+        if story is None:
+            story = texts.text_of_notes(card, notes)
+            if story is not None:
+                self._state.save_story(card.id, story)
+                self._state.mark_explained((card,), self._today())
         waiting = Waiting.STORY if story is None else Waiting.STORY_REVISION
-        return self._asks(said, (texts.story_brief(card, story),), waiting, card, card.language, _speech_hints((card,)))
+        return self._asks(said, (texts.story_brief(card, story, notes),), waiting, card, card.language, _speech_hints((card,)))
 
     def _heard_story(self, story: str, spoken: bool) -> Turn:
         card = self._card()

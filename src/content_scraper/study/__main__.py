@@ -10,7 +10,8 @@ from typing import TextIO
 from content_scraper.cards import CARDS_FILE
 from content_scraper.study import report, texts
 from content_scraper.study.claude_tutor import ClaudeCodeTutor
-from content_scraper.study.engine import NoTopicsChosen, StudyEngine, open_study
+from content_scraper.study.ahead import PREPARE_COMMAND, BackgroundPreparation, prepare_in_background
+from content_scraper.study.engine import NoTopicsChosen, PreparedStep, StudyEngine, open_study
 from content_scraper.study.lessons import LessonForm
 from content_scraper.study.progress import progress
 from content_scraper.study.topics import ALL_TOPICS, BadTopicChoice, topic_choices
@@ -32,6 +33,7 @@ def main(
     stdout: TextIO = sys.stdout,
     tutor: Tutor | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    in_background: Callable[[Path, int], BackgroundPreparation] = prepare_in_background,
 ) -> int:
     args = _parser().parse_args(argv)
 
@@ -65,10 +67,16 @@ def main(
             say(report.queue(engine.plan(), engine.new_left_today(), state.new_per_day(), lessons, now(), zone))
         elif args.command == "progress":
             say(report.progress_table(progress(cards, state.all(), state.reviews(), now())))
-        elif args.command == "lessons":
-            for lesson in engine.prepare_lessons(args.limit):
-                made = "Справка готова" if lesson.form is LessonForm.REFRESHER else "Урок готов"
-                say(f"{made} за {lesson.seconds:.0f} с: {lesson.topic} · {lesson.subtopic}, карточек {len(lesson.covers)}.")
+        elif args.command == PREPARE_COMMAND and args.background:
+            engine.plan()
+            started = in_background(args.data_dir, args.steps)
+            say(f"Готовлю в фоне шагов очереди: {args.steps}. Журнал: {started.log}")
+        elif args.command == PREPARE_COMMAND:
+            written = 0
+            for step in engine.prepare_ahead(args.steps):
+                written += step.written
+                say(_prepared(step))
+            say(f"Написано сейчас: {written}. Сессия начнёт эти шаги без ожидания.")
         else:
             _session(engine, stdin, say, args.new)
     except NoTopicsChosen:
@@ -94,6 +102,13 @@ def _session(engine: StudyEngine, stdin: TextIO, say: Callable[[str], None], ane
             return
         say("\n(ответ заканчивается пустой строкой; /skip пропустить, /stop закончить)")
         turn = engine.reply(_reply(stdin))
+
+
+def _prepared(step: PreparedStep) -> str:
+    lesson = step.lesson
+    what = "Справка" if lesson.form is LessonForm.REFRESHER else "Урок"
+    how = f"готов{'а' if lesson.form is LessonForm.REFRESHER else ''} за {lesson.seconds:.0f} с" if step.written else "уже есть"
+    return f"{what} {how}: {lesson.topic} · {lesson.subtopic}, карточек {len(lesson.covers)}."
 
 
 def _reply(stdin: TextIO) -> str:
@@ -130,8 +145,9 @@ def _parser() -> argparse.ArgumentParser:
     limiting.add_argument("new_per_day", type=int)
     commands.add_parser("queue")
     commands.add_parser("progress")
-    preparing = commands.add_parser("lessons")
-    preparing.add_argument("--limit", type=int, default=3)
+    preparing = commands.add_parser(PREPARE_COMMAND)
+    preparing.add_argument("--steps", type=int, default=3)
+    preparing.add_argument("--background", action="store_true")
     starting = commands.add_parser("start")
     starting.add_argument("--new", action="store_true")
     return parser

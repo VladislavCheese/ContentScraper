@@ -181,7 +181,7 @@ def test_a_large_subtopic_is_taught_in_lessons_of_a_few_cards_of_even_size(tmp_p
         tuple(f"map-{number:02}" for number in range(4)),
         tuple(f"map-{number:02}" for number in range(4, 8)),
     ]
-    assert [len(lesson.covers) for lesson in study.engine.prepare_lessons(5)] == [3]
+    assert [(len(step.lesson.covers), step.written) for step in study.engine.prepare_ahead(5)] == [(4, False), (3, True)]
 
 
 def test_the_daily_limit_stops_new_lessons_until_the_next_day_and_can_be_changed(tmp_path):
@@ -893,7 +893,7 @@ def test_notes_of_one_page_are_refreshed_together_and_other_pages_apart(tmp_path
     ]
     study = _study(tmp_path, cards)
 
-    list(study.engine.prepare_lessons(5))
+    list(study.engine.prepare_ahead(5))
 
     assert study.tutor.refreshers_written == [("note-a1", "note-a2"), ("note-b1",)]
 
@@ -901,13 +901,13 @@ def test_notes_of_one_page_are_refreshed_together_and_other_pages_apart(tmp_path
 def test_lessons_and_refreshers_are_prepared_ahead_each_for_its_own_cards(tmp_path):
     study = _study(tmp_path, [MAP_CARDS[0], *MAP_NOTES])
 
-    prepared = list(study.engine.prepare_lessons(5))
+    prepared = list(study.engine.prepare_ahead(5))
 
-    assert [(lesson.form, [covered.card_id for covered in lesson.covers]) for lesson in prepared] == [
-        (LessonForm.LESSON, ["map-1"]),
-        (LessonForm.REFRESHER, ["note-1", "note-2"]),
+    assert [(step.lesson.form, [covered.card_id for covered in step.lesson.covers], step.written) for step in prepared] == [
+        (LessonForm.LESSON, ["map-1"], True),
+        (LessonForm.REFRESHER, ["note-1", "note-2"], True),
     ]
-    assert list(study.engine.prepare_lessons(5)) == []
+    assert [step.written for step in study.engine.prepare_ahead(5)] == [False, False]
     study.engine.start()
     assert study.notices == []
 
@@ -966,12 +966,13 @@ def test_a_behavioural_note_is_the_owner_story_already(tmp_path):
 
 
 def test_a_behavioural_note_edited_later_is_shown_next_to_the_stored_story(tmp_path):
-    own = card("soft-note", topic="Behavioural", kind=CardKind.BEHAVIOURAL, answer="The first wording.", note="soft-page")
+    asked = "Tell me about a failure."
+    own = card("soft-note", topic="Behavioural", kind=CardKind.BEHAVIOURAL, question=asked, answer="The first wording.", note="soft-page")
     study = _study(tmp_path, [own])
     study.engine.start()
     study.engine.reply("дальше")
     study.engine.reply("retold ++")
-    edited = card("soft-note", topic="Behavioural", kind=CardKind.BEHAVIOURAL, answer="The second wording.", note="soft-page")
+    edited = card("soft-note", topic="Behavioural", kind=CardKind.BEHAVIOURAL, question=asked, answer="The second wording.", note="soft-page")
     study.clock.advance(minutes=10)
 
     brief = study.engine_for([edited]).start()
@@ -981,7 +982,13 @@ def test_a_behavioural_note_edited_later_is_shown_next_to_the_stored_story(tmp_p
 
 
 def test_a_story_review_names_what_would_make_the_story_stronger_and_leaves_no_gap_for_an_empty_comment():
-    asked = card("soft-9", kind=CardKind.BEHAVIOURAL, key_points=("own actions", "result"), bonus_points=("a number", "what was learnt"))
+    asked = card(
+        "soft-9",
+        kind=CardKind.BEHAVIOURAL,
+        question="Describe a situation where a release went wrong.",
+        key_points=("own actions", "result"),
+        bonus_points=("a number", "what was learnt"),
+    )
 
     review = texts.story_review(asked, Judgement(covered=(True, False), mistakes=(), comment="", bonus=(True, False)))
 

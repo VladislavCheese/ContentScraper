@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from test_study_support import card
 
-from content_scraper.cards import CardKind
+from content_scraper.cards import CardKind, Verification
 from content_scraper.study.claude_tutor import (
     ANSWER_PROMPT,
     FAST_MODEL,
@@ -16,12 +16,16 @@ from content_scraper.study.claude_tutor import (
     LESSON_SCHEMA,
     REFRESHER_PROMPT,
     RETELLING_PROMPT,
+    RETOLD_STANCE_PROMPT,
     RETOLD_STORY_PROMPT,
     SPOKEN_ANSWER_PROMPT,
     SPOKEN_NOTE,
     SPOKEN_RETELLING_PROMPT,
+    SPOKEN_RETOLD_STANCE_PROMPT,
     SPOKEN_RETOLD_STORY_PROMPT,
+    SPOKEN_STANCE_PROMPT,
     SPOKEN_STORY_PROMPT,
+    STANCE_PROMPT,
     STORY_PROMPT,
     TYPED_NOTE,
     ClaudeCodeTutor,
@@ -60,6 +64,7 @@ MAP_CARD = card(
     common_mistake="Calling it safe for concurrent writes.",
 )
 STORY_CARD = card("soft-1", kind=CardKind.BEHAVIOURAL, question="Tell me about a conflict.", key_points=("own actions", "result"))
+STANCE_CARD = card("soft-2", kind=CardKind.BEHAVIOURAL, question="What do you expect from your next job?", key_points=("what matters", "why"))
 BOTH_BONUS = [{"number": 1, "covered": True}, {"number": 2, "covered": True}]
 SPEC = "https://go.dev/ref/spec"
 BLOG = "https://go.dev/blog/maps"
@@ -234,6 +239,23 @@ def test_the_lesson_request_carries_the_cards_with_terms_trap_and_links():
     assert request.endswith("Write it.")
 
 
+def test_the_request_says_what_was_corrected_in_a_card_and_only_for_a_corrected_one():
+    fixed = card("map-3", verification=Verification.CORRECTED, verification_note="The card said eight slots; the source says it depends on the version.")
+
+    request = lesson_request("Go", "map", [MAP_CARD, fixed], "Write it.")
+
+    line = "Corrected after a check against primary sources: The card said eight slots; the source says it depends on the version."
+    assert line in request.split('<card number="2"')[1]
+    assert "Corrected after a check" not in request.split('<card number="2"')[0]
+
+
+def test_the_prompts_teach_the_corrected_version_and_name_what_was_said_wrong():
+    assert "Teach the corrected version, never state the old claim as true" in LESSON_PROMPT
+    assert "say in one line what is commonly said wrong here" in LESSON_PROMPT
+    assert "say plainly, in one sentence at the place it belongs, that the note says otherwise and what is right" in REFRESHER_PROMPT
+    assert "do not repeat them in disagreements" in REFRESHER_PROMPT
+
+
 def test_the_lesson_prompt_asks_for_what_the_owner_asked():
     assert "official documentation, the language specification, an RFC" in LESSON_PROMPT
     assert "are not sources" in LESSON_PROMPT
@@ -367,6 +389,26 @@ def test_a_story_and_its_retelling_are_checked_with_their_own_prompts(fake_cli):
     assert "never add facts" in STORY_PROMPT
 
 
+def test_an_answer_about_motives_is_checked_for_directness_reasons_and_concreteness_and_not_as_a_story(fake_cli):
+    reply = _result({"points": [{"number": 1, "covered": True}, {"number": 2, "covered": True}], "bonus": [], "mistakes": [], "comment": ""})
+    fake_cli.will_print(reply, reply, reply, reply)
+    tutor = ClaudeCodeTutor(fake_cli.executable)
+
+    tutor.review_story(STANCE_CARD, "I want more ownership.")
+    tutor.judge_retold_story(STANCE_CARD, "I want more ownership.", "More ownership.")
+    tutor.for_speech().review_story(STANCE_CARD, "i want more ownership")
+    tutor.for_speech().judge_retold_story(STANCE_CARD, "I want more ownership.", "more ownership")
+
+    prompts = [_option(call["arguments"], "--system-prompt") for call in fake_cli.calls()]
+    assert prompts == [STANCE_PROMPT, RETOLD_STANCE_PROMPT, SPOKEN_STANCE_PROMPT, SPOKEN_RETOLD_STANCE_PROMPT]
+    for prompt in (STANCE_PROMPT, RETOLD_STANCE_PROMPT):
+        assert "never ask for a situation, a task, actions and a result" in prompt
+    assert "do not answer the question directly" in STANCE_PROMPT
+    assert "a claim stands without a reason" in STANCE_PROMPT
+    assert "no example, fact or number from the reader's own experience" in STANCE_PROMPT
+    assert "the direct answer at the start, a reason, the example or fact" in RETOLD_STANCE_PROMPT
+
+
 def test_a_spoken_answer_is_judged_with_the_prompt_that_reads_through_recognition_noise(fake_cli):
     judged = _result({"points": BOTH_BONUS, "bonus": BOTH_BONUS, "mistakes": [], "comment": ""})
     story_judged = _result({"points": BOTH_BONUS, "bonus": [], "mistakes": [], "comment": ""})
@@ -390,6 +432,8 @@ def test_the_spoken_prompts_differ_from_the_typed_ones_only_in_how_the_text_arri
         (ANSWER_PROMPT, SPOKEN_ANSWER_PROMPT),
         (STORY_PROMPT, SPOKEN_STORY_PROMPT),
         (RETOLD_STORY_PROMPT, SPOKEN_RETOLD_STORY_PROMPT),
+        (STANCE_PROMPT, SPOKEN_STANCE_PROMPT),
+        (RETOLD_STANCE_PROMPT, SPOKEN_RETOLD_STANCE_PROMPT),
         (RETELLING_PROMPT, SPOKEN_RETELLING_PROMPT),
     ]
 

@@ -1,9 +1,13 @@
+import fcntl
 import hashlib
 import json
-from collections.abc import Sequence
+import os
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import TextIO
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -66,6 +70,21 @@ class LessonStore:
         path = self._directory / f"{lesson.key}.json"
         path.write_text(lesson.model_dump_json(indent=2), encoding="utf-8")
 
+    @contextmanager
+    def writing(self, key: str) -> Iterator[None]:
+        path = self._directory / f"{key}.lock"
+        while True:
+            held = path.open("a")
+            fcntl.flock(held, fcntl.LOCK_EX)
+            if _names_the_locked_file(path, held):
+                break
+            held.close()
+        try:
+            yield
+        finally:
+            path.unlink()
+            held.close()
+
     def all(self) -> tuple[Lesson, ...]:
         lessons = [self._lesson(path) for path in sorted(self._directory.glob("*.json"))]
         return tuple(sorted(lessons, key=lambda lesson: (lesson.written_at, lesson.key)))
@@ -85,3 +104,10 @@ class LessonStore:
     def covering(self, card: Card, form: LessonForm) -> Lesson | None:
         written = [lesson for lesson in self.all() if lesson.form is form and lesson.covers_card(card)]
         return written[-1] if written else None
+
+
+def _names_the_locked_file(path: Path, held: TextIO) -> bool:
+    try:
+        return path.stat().st_ino == os.fstat(held.fileno()).st_ino
+    except FileNotFoundError:
+        return False

@@ -24,6 +24,8 @@ def sync_summary(report: SyncReport, total: int) -> str:
         parts.append(f"исчезли из базы и отложены: {len(report.deactivated)}")
     if report.handed_over:
         parts.append(f"заменены преемником, расписание перенесено: {len(report.handed_over)}")
+    if report.merged:
+        parts.append(f"твоих заметок слито с тем же вопросом из собеседований, расписание общее: {len(report.merged)}")
     if report.held:
         parts.append(f"спорных, придержаны до разбора: {len(report.held)}")
     return ", ".join(parts) + "."

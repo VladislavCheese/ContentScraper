@@ -57,31 +57,30 @@ def record_external_result(
                 if recorded.grade is None:
                     raise RuntimeError(f"the result recorded under {key} has no grade")
                 return _result(recorded.grade, state.get(recorded.card_id), repeated=True)
+        rating = rating_for(covered, len(mistakes), bonus_covered, straight_after_teaching=False)
+        studied_as_twin = card.same_as is not None and state.knows(card.same_as)
+        entry = ReviewEntry(
+            card_id=card.same_as if studied_as_twin else card.id,
+            at=at,
+            step=Step.EXTERNAL,
+            source=source,
+            fingerprint=fingerprint(card),
+            answer=answer,
+            key_points=results,
+            mistakes=tuple(mistakes),
+            grade=rating,
+            feedback=None,
+            model_seconds=None,
+            spoken=spoken,
+            external_key=key,
+            recorded_for=card.id if studied_as_twin else None,
+            bonus_points=bonus,
+        )
+        if studied_as_twin:
+            return _result(rating, state.grade_through_a_note_and_log(entry.card_id, rating, at, entry), repeated=False)
         if not state.knows(card.id):
             state.enter_as_new(card)
-        rating = rating_for(covered, len(mistakes), bonus_covered, straight_after_teaching=False)
-        after = state.grade_and_log(
-            card,
-            rating,
-            at,
-            ReviewEntry(
-                card_id=card.id,
-                at=at,
-                step=Step.EXTERNAL,
-                source=source,
-                fingerprint=fingerprint(card),
-                answer=answer,
-                key_points=results,
-                mistakes=tuple(mistakes),
-                grade=rating,
-                feedback=None,
-                model_seconds=None,
-                spoken=spoken,
-                external_key=key,
-                bonus_points=bonus,
-            ),
-        )
-        return _result(rating, after, repeated=False)
+        return _result(rating, state.grade_and_log(card, rating, at, entry), repeated=False)
     finally:
         state.close()
 

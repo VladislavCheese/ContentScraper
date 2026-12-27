@@ -1,11 +1,14 @@
 import io
+import sys
 from datetime import UTC, datetime
 
 import pytest
 from test_study_support import MORNING, ScriptedTutor, card, outline_of
 
 from content_scraper.cards import CARDS_FILE, Retired, TopicOutline, save_cards
+from content_scraper.study import prepare_in_background
 from content_scraper.study.__main__ import main
+from content_scraper.study.ahead import PREPARE_LOG
 from content_scraper.study.engine import open_study
 from content_scraper.study.state import LearnerState, Stage, TopicChoice
 
@@ -105,12 +108,59 @@ def test_lessons_are_prepared_ahead_and_only_once(data_dir):
     tutor = ScriptedTutor()
     _run(data_dir, "choose", "Go")
 
-    first = _run(data_dir, "lessons", "--limit", "1", tutor=tutor)[1]
-    second = _run(data_dir, "lessons", "--limit", "5", tutor=tutor)[1]
+    first = _run(data_dir, "lessons", "--steps", "1", tutor=tutor)[1]
+    second = _run(data_dir, "lessons", "--steps", "5", tutor=tutor)[1]
     third = _run(data_dir, "lessons", tutor=tutor)[1]
 
-    assert first.count("Урок готов") == 1 and second.count("Урок готов") == 1 and third.count("Урок готов") == 0
+    assert first.count("Урок готов") == 1 and "Написано сейчас: 1." in first
+    assert second.count("Урок готов") == 1 and second.count("Урок уже есть") == 1
+    assert third.count("Урок готов") == 0 and third.count("Урок уже есть") == 2 and "Написано сейчас: 0." in third
     assert sorted(tutor.lessons_written) == [("go-1",), ("go-2",)]
+
+
+def test_preparing_in_the_background_starts_the_same_command_detached_and_returns_at_once(data_dir):
+    launched = []
+    tutor = ScriptedTutor()
+    _run(data_dir, "choose", "Go")
+
+    def launch(command, log):
+        launched.append((list(command), log.name))
+        return 4242
+
+    output = io.StringIO()
+    code = main(
+        ["--data-dir", str(data_dir), "lessons", "--steps", "2", "--background"],
+        stdin=io.StringIO(""),
+        stdout=output,
+        tutor=tutor,
+        now=lambda: MORNING,
+        in_background=lambda directory, steps: prepare_in_background(directory, steps, launch=launch),
+    )
+
+    log = data_dir / "study" / PREPARE_LOG
+    assert code == 0 and f"Готовлю в фоне шагов очереди: 2. Журнал: {log}" in output.getvalue()
+    assert launched == [([sys.executable, "-m", "content_scraper.study", "--data-dir", str(data_dir), "lessons", "--steps", "2"], str(log))]
+    assert tutor.lessons_written == []
+
+
+def test_preparing_in_the_background_without_chosen_topics_starts_nothing(data_dir):
+    launched = []
+
+    code = main(
+        ["--data-dir", str(data_dir), "lessons", "--background"],
+        stdin=io.StringIO(""),
+        stdout=io.StringIO(),
+        tutor=ScriptedTutor(),
+        now=lambda: MORNING,
+        in_background=lambda directory, steps: launched.append(steps),
+    )
+
+    assert code == 1 and launched == []
+
+
+def test_nothing_is_prepared_for_less_than_one_step(data_dir):
+    with pytest.raises(ValueError, match="at least one step"):
+        prepare_in_background(data_dir, 0, launch=lambda command, log: 1)
 
 
 def test_a_session_runs_over_the_terminal_with_answers_of_several_lines(data_dir):

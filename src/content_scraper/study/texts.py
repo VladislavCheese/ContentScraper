@@ -1,9 +1,12 @@
 from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, tzinfo
 
 from fsrs import Rating
 
-from content_scraper.cards import Card, CardKind, Origin
+from content_scraper.cards import Card, CardKind, Origin, Verification
+from content_scraper.study.behavioural import asks_for_a_past_situation
 from content_scraper.study.lessons import Lesson
 from content_scraper.study.tutor import Judgement
 
@@ -30,19 +33,55 @@ RATING_NAMES = {
 }
 
 
-def lesson(written: Lesson, questions: int) -> str:
+def lesson(written: Lesson, cards: Sequence[Card], notes: Mapping[str, Sequence[Card]]) -> str:
     title = written.topic if written.subtopic is None else f"{written.topic} · {written.subtopic}"
-    return _taught(f"Урок: {title} (после него вопросов: {questions})", written, "Где урок расходится с карточками")
+    added = []
+    corrected = [card for card in cards if card.verification is Verification.CORRECTED]
+    if corrected:
+        lines = [f"- {card.verification_note}{_note_to_fix(card)}" for card in corrected]
+        added.append("Что в этих вопросах часто говорят неверно, карточки исправлены по первоисточникам:\n" + "\n".join(lines))
+    own = [_own_note(card, note) for card in cards for note in notes.get(card.id, ())]
+    if own:
+        added.append("Твои заметки по вопросам этого урока:\n\n" + "\n\n".join(own))
+    return _taught(f"Урок: {title} (после него вопросов: {len(cards)})", written, added, "Где урок расходится с карточками")
 
 
-def refresher(written: Lesson, questions: int) -> str:
-    heading = f"Справка по твоим заметкам: {written.topic} · {written.subtopic} (после неё вопросов: {questions})"
-    return _taught(heading, written, "Где заметки расходятся с первоисточником")
+def refresher(written: Lesson, cards: Sequence[Card]) -> str:
+    heading = f"Справка по твоим заметкам: {written.topic} · {written.subtopic} (после неё вопросов: {len(cards)})"
+    added = []
+    corrected = [card for card in cards if card.verification is Verification.CORRECTED]
+    if corrected:
+        lines = [f"- {card.verification_note}{_checked_against(card)}{_note_to_fix(card)}" for card in corrected]
+        added.append(
+            "Что в твоих заметках расходится с первоисточником. В карточках это уже исправлено, "
+            "ответы проверяются по исправленному, а в Notion заметка осталась прежней:\n" + "\n".join(lines)
+        )
+    return _taught(heading, written, added, "Где заметки расходятся с первоисточником")
 
 
-def _taught(heading: str, written: Lesson, disagreements_title: str) -> str:
+def _checked_against(card: Card) -> str:
+    return f"\n  Источники: {'; '.join(card.sources)}" if card.sources else ""
+
+
+def _note_to_fix(card: Card) -> str:
+    return "" if card.note_url is None else f"\n  Поправить в Notion: {card.note_url}"
+
+
+def _own_note(card: Card, note: Card) -> str:
+    lines = [f"К вопросу «{_one_line(card.question)}»:", note.answer]
+    if note.verification is Verification.CORRECTED:
+        lines.append(f"В Notion эта заметка расходится с первоисточником: {note.verification_note}")
+    lines.append(f"Заметка: {note.note_url}")
+    return "\n".join(lines)
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _taught(heading: str, written: Lesson, added: Sequence[str], disagreements_title: str) -> str:
     sources = "\n".join(f"- {source.title}: {source.url}" for source in written.sources)
-    parts = [heading, written.text]
+    parts = [heading, written.text, *added]
     if written.disagreements:
         parts.append(f"{disagreements_title}:\n" + "\n".join(f"- {line}" for line in written.disagreements))
     parts.append(f"Источники:\n{sources}")
@@ -57,40 +96,89 @@ def question(card: Card) -> str:
     return f"Вопрос · {card.topic}\n\n{card.question}"
 
 
+@dataclass(frozen=True)
+class _OwnWords:
+    yours: str
+    retell: str
+    shape: str
+    write: str
+    saved: str
+    stronger: str
+    wrong_shape: str
+    now_from_memory: str
+    differs: str
+
+
+_STORY = _OwnWords(
+    yours="Твоя история",
+    retell="Расскажи свою историю по памяти, не подглядывая. Чтобы сначала переписать её, отправь /story.",
+    shape="Структура: ситуация, задача, твои действия, результат с цифрой или фактом. От первого лица, полторы-две минуты речи.",
+    write="Напиши свою историю на языке вопроса. Она сохранится, и дальше я буду сверять с ней твой пересказ.",
+    saved="История сохранена.",
+    stronger="Что сделало бы историю сильнее",
+    wrong_shape="Что не так со структурой",
+    now_from_memory="Теперь расскажи её по памяти, не подглядывая.",
+    differs="Структура и расхождения с твоей историей",
+)
+_STANCE = _OwnWords(
+    yours="Твой ответ",
+    retell="Ответь по памяти, не подглядывая в свой записанный ответ. Чтобы сначала переписать его, отправь /story.",
+    shape=(
+        "Форма: прямой ответ в первой же фразе, затем две-три причины, каждая с примером или фактом из твоего опыта. "
+        "Историю по схеме «ситуация, действия, результат» здесь не ждут. От первого лица, около минуты речи."
+    ),
+    write="Напиши свой ответ на языке вопроса. Он сохранится, и дальше я буду сверять с ним то, что ты скажешь по памяти.",
+    saved="Ответ сохранён.",
+    stronger="Что сделало бы ответ сильнее",
+    wrong_shape="Что не так с формой ответа",
+    now_from_memory="Теперь ответь по памяти, не подглядывая.",
+    differs="Форма ответа и расхождения с записанным",
+)
+
+
+def _own_words(card: Card) -> _OwnWords:
+    return _STORY if asks_for_a_past_situation(card.question) else _STANCE
+
+
 def behavioural_question(card: Card) -> str:
-    return (
-        f"Вопрос · {card.topic}\n\n{card.question}\n\n"
-        "Расскажи свою историю по памяти, не подглядывая. Чтобы сначала переписать её, отправь /story."
-    )
+    return f"Вопрос · {card.topic}\n\n{card.question}\n\n{_own_words(card).retell}"
 
 
-def story_brief(card: Card, story: str | None) -> str:
+def story_brief(card: Card, story: str | None, notes: Sequence[Card]) -> str:
+    words = _own_words(card)
     parts = [
         f"Поведенческий вопрос · {card.topic}\n\n{card.question}",
         "Сильный ответ содержит:\n" + "\n".join(f"- {point}" for point in card.key_points),
-        "Структура: ситуация, задача, твои действия, результат с цифрой или фактом. От первого лица, полторы-две минуты речи.",
+        words.shape,
     ]
     if card.common_mistake is not None:
         parts.append(f"Частая ошибка: {card.common_mistake}")
     if card.origin is Origin.INTERVIEW:
         parts.append(f"Пример чужого ответа, не для заучивания:\n{card.answer}")
     if story is None:
-        parts.append("Напиши свою историю на языке вопроса. Она сохранится, и дальше я буду сверять с ней твой пересказ.")
+        parts.append(words.write)
     else:
-        parts.append(f"Твоя история:\n{story}")
-        if card.origin is Origin.OWNER_NOTE and story.strip() != card.answer.strip():
-            parts.append(f"В заметке сейчас:\n{card.answer}")
+        parts.append(f"{words.yours}:\n{story}")
+        in_notes = text_of_notes(card, notes)
+        if in_notes is not None and story.strip() != in_notes.strip():
+            parts.append(f"В заметке сейчас:\n{in_notes}")
         parts.append("Пришли обновлённую версию или напиши «дальше», чтобы оставить эту.")
     return "\n\n".join(parts)
 
 
+def text_of_notes(card: Card, notes: Sequence[Card]) -> str | None:
+    written = [card, *notes] if card.origin is Origin.OWNER_NOTE else list(notes)
+    return "\n\n".join(note.answer.strip() for note in written) if written else None
+
+
 def story_review(card: Card, judgement: Judgement) -> str:
-    parts = ["История сохранена.", _points(card, judgement)]
+    words = _own_words(card)
+    parts = [words.saved, _points(card, judgement)]
     stronger = _stronger(card, judgement)
     if stronger:
-        parts.append("Что сделало бы историю сильнее:\n" + "\n".join(f"· {point}" for point in stronger))
+        parts.append(f"{words.stronger}:\n" + "\n".join(f"· {point}" for point in stronger))
     if judgement.mistakes:
-        parts.append("Что не так со структурой:\n" + "\n".join(f"- {mistake}" for mistake in judgement.mistakes))
+        parts.append(f"{words.wrong_shape}:\n" + "\n".join(f"- {mistake}" for mistake in judgement.mistakes))
     if judgement.comment:
         parts.append(judgement.comment)
     parts.append("Пришли исправленную версию или напиши «дальше», чтобы оставить эту.")
@@ -98,7 +186,7 @@ def story_review(card: Card, judgement: Judgement) -> str:
 
 
 def retell_story_now(card: Card) -> str:
-    return f"Теперь расскажи её по памяти, не подглядывая.\n\n{card.question}"
+    return f"{_own_words(card).now_from_memory}\n\n{card.question}"
 
 
 def graded(
@@ -125,11 +213,13 @@ def graded(
         parts.append("\n".join(lines))
     behavioural = card.kind is CardKind.BEHAVIOURAL
     if judgement.mistakes:
-        title = "Структура и расхождения с твоей историей" if behavioural else "Неточности"
+        title = _own_words(card).differs if behavioural else "Неточности"
         parts.append(f"{title}:\n" + "\n".join(f"- {mistake}" for mistake in judgement.mistakes))
     if judgement.comment:
         parts.append(judgement.comment)
-    parts.append(f"{'Твоя история' if behavioural else 'Эталонный ответ'}:\n{reference}")
+    parts.append(f"{_own_words(card).yours if behavioural else 'Эталонный ответ'}:\n{reference}")
+    if card.verification is Verification.CORRECTED:
+        parts.append(f"При проверке по первоисточникам исправлено: {card.verification_note}{_note_to_fix(card)}")
     if card.common_mistake is not None:
         parts.append(f"Частая ошибка: {card.common_mistake}")
     parts.append(f"Следующее повторение: {when(due, now, zone)}.")

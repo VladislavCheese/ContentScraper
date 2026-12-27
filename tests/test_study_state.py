@@ -358,3 +358,60 @@ def test_a_retired_card_whose_successor_is_missing_or_that_points_in_a_circle_is
         state.sync([card("q-other")], retired={"q-old": "q-gone"})
     with pytest.raises(ValueError, match="point at each other"):
         state.sync([card("q-other")], retired={"q-old": "q-mid", "q-mid": "q-old"})
+
+
+TWIN = card("q-asked", question="How does a map grow?", key_points=("doubles", "evacuates", "incrementally"))
+NOTE = card("q-note", question="Как растёт map?", note="go-page", same_as="q-asked")
+NOTE_IS_TWIN = {"q-note": "q-asked"}
+
+
+def test_a_note_studied_before_it_was_tied_to_an_interview_card_gives_that_card_its_schedule(state):
+    state.sync([TWIN, NOTE])
+    _studied(state, NOTE, Rating.Good, Rating.Good)
+    before = state.get("q-note")
+
+    report = state.sync([TWIN], twins=NOTE_IS_TWIN)
+
+    after = state.get("q-asked")
+    assert report.merged == (("q-note", "q-asked"),) and report.handed_over == ()
+    assert (after.stage, after.memory, after.last_grade) == (Stage.REVIEW, before.memory, Rating.Good)
+    assert after.fingerprint == fingerprint(TWIN) and not after.changed and report.changed == ()
+    assert not state.get("q-note").active and state.get("q-note").retired_to == "q-asked"
+    assert [(entry.card_id, entry.recorded_for) for entry in state.reviews()] == [("q-asked", "q-note"), ("q-asked", "q-note")]
+    assert state.sync([TWIN], twins=NOTE_IS_TWIN).merged == ()
+
+
+def test_when_the_note_and_its_twin_were_both_studied_the_later_schedule_stays_and_the_twin_keeps_its_wording(state):
+    state.sync([TWIN, NOTE])
+    _studied(state, TWIN, Rating.Good, Rating.Good)
+    _studied(state, NOTE, Rating.Again, start=MORNING + timedelta(days=1))
+    later = state.get("q-note")
+
+    state.sync([TWIN], twins=NOTE_IS_TWIN)
+
+    after = state.get("q-asked")
+    assert after.memory == later.memory and after.last_grade is Rating.Again and after.back_to_lesson
+    assert after.fingerprint == fingerprint(TWIN) and not after.changed
+    assert len([entry for entry in state.reviews() if entry.card_id == "q-asked"]) == 3
+
+
+def test_a_twin_studied_after_its_note_keeps_its_own_schedule(state):
+    state.sync([TWIN, NOTE])
+    _studied(state, NOTE, Rating.Again)
+    _studied(state, TWIN, Rating.Good, Rating.Good, start=MORNING + timedelta(days=1))
+    own = state.get("q-asked")
+
+    state.sync([TWIN], twins=NOTE_IS_TWIN)
+
+    assert state.get("q-asked").memory == own.memory and state.get("q-asked").lapses == own.lapses + state.get("q-note").lapses
+
+
+def test_a_retired_card_whose_successor_became_a_twin_note_ends_at_the_interview_card(state):
+    old = card("q-old")
+    state.sync([old])
+    _studied(state, old, Rating.Good)
+
+    report = state.sync([TWIN], retired={"q-old": "q-note"}, twins=NOTE_IS_TWIN)
+
+    assert report.handed_over == (("q-old", "q-asked"),) and report.merged == ()
+    assert state.get("q-asked").stage is Stage.LEARNING

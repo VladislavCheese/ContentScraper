@@ -191,3 +191,51 @@ def test_reading_a_story_does_not_change_the_state_file(tmp_path):
     assert owner_story(tmp_path / "study", "q-1") == "My own story."
     assert owner_story(tmp_path / "study", "unknown") is None
     assert sorted((path.name, path.read_bytes()) for path in (tmp_path / "study").iterdir()) == before
+
+
+TWIN = card("q-asked", question="How does a map grow?", key_points=("doubles", "evacuates"))
+NOTE = card("q-note", question="Как растёт map?", key_points=("first", "second", "third"), note="go-page", same_as="q-asked")
+
+
+def test_a_result_for_a_note_tied_to_an_interview_card_moves_the_schedule_of_that_card(tmp_path):
+    study = Study(tmp_path / "study", [TWIN, NOTE])
+    study.choose("Go")
+    study.engine.start()
+    study.engine.reply("retold")
+    study.engine.reply("++")
+    study.clock.advance(minutes=10)
+    wording = study.state.get("q-asked").fingerprint
+
+    result = _record(tmp_path / "study", (True, True, True), at=study.clock(), member=NOTE, key="interview:1:1")
+
+    assert result.stage is Stage.REVIEW and study.engine.plan().reviews == ()
+    assert not study.state.knows("q-note")
+    assert study.state.get("q-asked").fingerprint == wording and not study.state.get("q-asked").changed
+    entry = study.state.reviews()[-1]
+    assert (entry.card_id, entry.recorded_for, entry.step) == ("q-asked", "q-note", Step.EXTERNAL)
+    assert [point.point for point in entry.key_points] == ["first", "second", "third"]
+    assert _record(tmp_path / "study", (True, True, True), at=study.clock(), member=NOTE, key="interview:1:1").repeated
+
+
+def test_a_result_for_such_a_note_before_the_study_saw_the_pair_waits_on_the_note_and_is_merged_at_the_next_sync(tmp_path):
+    result = _record(tmp_path / "study", (True, True, True), member=NOTE)
+
+    assert result.stage is Stage.LEARNING
+    study = Study(tmp_path / "study", [TWIN, NOTE])
+    assert study.engine.synced.merged == (("q-note", "q-asked"),)
+    assert study.state.get("q-asked").stage is Stage.LEARNING and study.state.get("q-asked").memory.due == result.due
+    assert [(entry.card_id, entry.recorded_for) for entry in study.state.reviews()] == [("q-asked", "q-note")]
+
+
+def test_the_story_of_a_note_tied_to_an_interview_card_is_read_from_that_card(tmp_path):
+    asked = card("soft-asked", topic="Behavioural", kind=CardKind.BEHAVIOURAL, question="Tell me about a conflict.")
+    own = card("soft-note", topic="Behavioural", kind=CardKind.BEHAVIOURAL, question="Расскажи про конфликт", note="soft-page", same_as="soft-asked")
+    before = Study(tmp_path / "study", [asked, card("soft-note", topic="Behavioural", kind=CardKind.BEHAVIOURAL, note="soft-page")])
+    before.state.save_story("soft-note", "The story from the note.")
+    before.state.close()
+
+    study = Study(tmp_path / "study", [asked, own])
+    study.state.save_story("soft-asked", "The story as it is told now.")
+
+    assert owner_story(tmp_path / "study", "soft-note") == "The story as it is told now."
+    assert owner_story(tmp_path / "study", "soft-asked") == "The story as it is told now."
