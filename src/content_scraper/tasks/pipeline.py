@@ -52,7 +52,7 @@ from content_scraper.tasks.links import CardIndex, UnknownCard, linked_cards
 from content_scraper.tasks.locate import Kind, Located, Span
 from content_scraper.tasks.model import Model, ModelError
 from content_scraper.tasks.recordings import Recording, spoken
-from content_scraper.tasks.render import coding_body, design_body, diagram_text
+from content_scraper.tasks.render import coding_body, design_body, diagram_text, unrecovered_text
 
 logger = logging.getLogger(__name__)
 
@@ -166,9 +166,9 @@ class Builder:
 
     def _solved(self, label: str, draft: Draft) -> Solved:
         if isinstance(draft, CodingDraft):
-            return solve(self._model, label, coding_body(draft), True)
+            return solve(self._model, label, coding_body(draft) + unrecovered_text(draft.unrecovered), True)
         shown = [design_body(draft, draft.supplied_diagrams), *[diagram_text(_diagram(diagram, "")) for diagram in draft.supplied_diagrams]]
-        return solve(self._model, label, "\n\n".join(shown), False)
+        return solve(self._model, label, "\n\n".join(shown) + unrecovered_text(draft.unrecovered), False)
 
     def _task(self, work: Work, draft: Draft, resolutions: Sequence[Resolution], audited_with_findings: bool, solved: Solved, looks: int, card_ids: tuple[str, ...]) -> Task:
         recording = work.recording
@@ -191,7 +191,7 @@ class Builder:
         state = Agreement.AGREES if not audited_with_findings else Agreement.DISPUTED if rejected and not applied else Agreement.CORRECTED
         checked = Audit(state=state, corrections=applied, disputed=rejected)
         sufficiency = Sufficiency(verdict=solved.verdict, assumptions=solved.assumptions, missing=solved.missing, looks=looks)
-        missing = (*draft.missing, *(solved.missing if solved.verdict is Verdict.INSUFFICIENT else ()))
+        missing = solved.missing if solved.verdict is Verdict.INSUFFICIENT else ()
         evidence = tuple(_evidence(item, prefix) for item in draft.evidence)
         completeness = State.INCOMPLETE if missing else State.COMPLETE
         if isinstance(draft, CodingDraft):
@@ -220,6 +220,7 @@ class Builder:
                 evidence=evidence,
                 validation=CodingValidation(screen_against_speech=draft.differences, build=build_check(draft.starter), audit=checked, sufficiency=sufficiency),
                 inferred=draft.inferred,
+                unrecovered=draft.unrecovered,
                 state=completeness,
                 missing=missing,
             )
@@ -250,6 +251,7 @@ class Builder:
             evidence=evidence,
             validation=DesignValidation(screen_against_speech=draft.differences, audit=checked, sufficiency=sufficiency),
             inferred=draft.inferred,
+            unrecovered=draft.unrecovered,
             state=completeness,
             missing=missing,
         )

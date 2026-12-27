@@ -99,6 +99,7 @@ def coding_task(task_id: str = "lc-0001", starter: str = GO_PROGRAM, missing: tu
             sufficiency=sufficiency(),
         ),
         inferred=(),
+        unrecovered=(),
         state=State.INCOMPLETE if missing else State.COMPLETE,
         missing=missing,
     )
@@ -153,6 +154,7 @@ def design_task(task_id: str = "sd-0001") -> DesignTask:
         evidence=(Evidence(frame="frames/post-1/media-1/t00070.jpg", at_seconds=70, shows="The starting board"),),
         validation=DesignValidation(screen_against_speech=(), audit=agreed(), sufficiency=sufficiency()),
         inferred=(),
+        unrecovered=(),
         state=State.COMPLETE,
         missing=(),
     )
@@ -175,7 +177,7 @@ def coding_reply(**changes: object) -> dict:
         "differences": [],
         "evidence": [{"frame": "t00000.jpg", "shows": "The starting file"}],
         "inferred": [],
-        "missing": [],
+        "unrecovered": [],
     }
     reply.update(changes)
     return reply
@@ -207,7 +209,7 @@ def design_reply(**changes: object) -> dict:
         "differences": [],
         "evidence": [{"frame": "t00000.jpg", "shows": "The board"}],
         "inferred": [],
-        "missing": [],
+        "unrecovered": [],
     }
     reply.update(changes)
     return reply

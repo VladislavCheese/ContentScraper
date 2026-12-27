@@ -129,3 +129,8 @@ def test_a_design_task_is_judged_as_a_design_task():
 
     assert "system-design" in model.asked[0].system and "coding task" in model.asked[1].system
     assert Solved.model_validate(SOLVED).questions() == []
+
+
+def test_a_verdict_of_insufficient_names_what_is_missing():
+    with pytest.raises(ValueError, match="names what is missing"):
+        Solved.model_validate(SOLVED | {"verdict": "insufficient"})

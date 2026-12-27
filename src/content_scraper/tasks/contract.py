@@ -240,6 +240,7 @@ class CodingTask(_Frozen):
     evidence: tuple[Evidence, ...]
     validation: CodingValidation
     inferred: tuple[str, ...]
+    unrecovered: tuple[str, ...]
     state: State
     missing: tuple[str, ...]
 
@@ -302,6 +303,7 @@ class DesignTask(_Frozen):
     evidence: tuple[Evidence, ...]
     validation: DesignValidation
     inferred: tuple[str, ...]
+    unrecovered: tuple[str, ...]
     state: State
     missing: tuple[str, ...]
 

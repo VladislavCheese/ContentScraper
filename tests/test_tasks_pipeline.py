@@ -131,10 +131,10 @@ def test_a_task_still_unsolvable_after_the_second_look_is_incomplete_and_says_wh
     unsolved = SOLVED | {"verdict": "insufficient", "missing": ["the input format"]}
     model = ScriptedModel(
         {
-            "compose": [coding_reply(missing=["the right half of the file is cut off"])],
+            "compose": [coding_reply(unrecovered=["the right half of the file is cut off"])],
             "audit": [NO_FINDINGS],
             "solve": [unsolved, unsolved],
-            "revise": [{"task": coding_reply(missing=["the right half of the file is cut off"]), "resolutions": []}],
+            "revise": [{"task": coding_reply(unrecovered=["the right half of the file is cut off"]), "resolutions": []}],
             "link": [{"card_ids": []}],
         }
     )
@@ -142,16 +142,19 @@ def test_a_task_still_unsolvable_after_the_second_look_is_incomplete_and_says_wh
     task = builder(tmp_path, model).build(work(tmp_path))
 
     assert task.state is State.INCOMPLETE
-    assert task.missing == ("the right half of the file is cut off", "the input format")
+    assert task.missing == ("the input format",) and task.unrecovered == ("the right half of the file is cut off",)
+    assert "Из записи не удалось восстановить:\n- the right half of the file is cut off" in model.asked[2].request
     assert task.validation.sufficiency.verdict is Verdict.INSUFFICIENT
 
 
-def test_what_was_inferred_does_not_make_a_task_incomplete(tmp_path):
-    model = ScriptedModel({"compose": [coding_reply(inferred=["the question is known from the answer"])], "audit": [NO_FINDINGS], "solve": [SOLVED], "link": [{"card_ids": []}]})
+def test_a_task_the_solver_could_do_is_complete_whatever_was_inferred_or_lost(tmp_path):
+    composed = coding_reply(inferred=["the question is known from the answer"], unrecovered=["one word of the statement"])
+    model = ScriptedModel({"compose": [composed], "audit": [NO_FINDINGS], "solve": [SOLVED], "link": [{"card_ids": []}]})
 
     task = builder(tmp_path, model).build(work(tmp_path))
 
-    assert task.state is State.COMPLETE and task.inferred == ("the question is known from the answer",)
+    assert task.state is State.COMPLETE and task.missing == ()
+    assert task.inferred == ("the question is known from the answer",) and task.unrecovered == ("one word of the statement",)
 
 
 def test_a_design_task_keeps_its_diagram_and_shows_it_to_the_solver_as_text(tmp_path):

@@ -26,7 +26,7 @@ REVISE_STAGE = "revise"
 COMMON = """You turn one task from the recording of a real job interview into a practice task for an engineer who was not there and wants to solve it on their own.
 You get what was said (speech recognition, every line starts with its second from the start of the recording; technical words may be misheard) and frames of the shared screen as image files in the current directory. The file name of a frame carries its second: t01234.jpg was taken at second 1234. Open every listed frame with the Read tool before you answer, in order.
 
-The rule above all others: nothing is added. Every sentence of the statement, every constraint, clarification, example, number and line of code comes from the speech or from a frame. When the recording leaves something open, it stays open in the task; when something was given but cannot be recovered (the code is cut off, the text is too small, the screen was not shared), name it in `missing` instead of filling the gap. Do not repair, tidy or complete code that was on the screen.
+The rule above all others: nothing is added. Every sentence of the statement, every constraint, clarification, example, number and line of code comes from the speech or from a frame. When the recording leaves something open, it stays open in the task; when something was given but cannot be recovered (the code is cut off, the text is too small, the screen was not shared), name it in `unrecovered` instead of filling the gap. Do not repair, tidy or complete code that was on the screen.
 
 How to write:
 - The statement, the constraints, the clarifications and every other text are in the language the interview was held in. The statement is written anew, as a task addressed to the reader, not as a retelling of the conversation: no "the interviewer asked", no names of people, no company secrets beyond what the task needs.
@@ -37,7 +37,7 @@ How to write:
 - `differences`: every place where the screen and the speech disagree about the task (a number, a name, a condition).
 - `evidence`: the frames that back the task, with what each shows.
 - `inferred`: every part of the task that nobody said or showed outright and that you worked out from the context (the wording of a question known only from its answer, a condition implied by the solution). Keep such parts to the minimum the task cannot stand without.
-- `missing`: what was given in the recording but you could not recover and the reader needs to do the task (code that is cut off, a requirement that was read aloud from a document never shown). Empty when nothing is lost.
+- `unrecovered`: what was given in the recording but you could not recover (code that is cut off, a word of the statement that was not recognised, a requirement read aloud from a document never shown). Empty when nothing is lost.
 Timings are seconds from the start of the recording."""
 
 CODING = """This is a coding task: code was given or asked for.
@@ -100,7 +100,7 @@ class CodingDraft(_Reply):
     differences: tuple[Difference, ...]
     evidence: tuple[EvidenceDraft, ...]
     inferred: tuple[str, ...]
-    missing: tuple[str, ...]
+    unrecovered: tuple[str, ...]
 
     def cited_frames(self) -> list[str]:
         cited = [code.frame for code in (*self.starter, *self.solution.final_code) if code.frame is not None]
@@ -173,7 +173,7 @@ class DesignDraft(_Reply):
     differences: tuple[Difference, ...]
     evidence: tuple[EvidenceDraft, ...]
     inferred: tuple[str, ...]
-    missing: tuple[str, ...]
+    unrecovered: tuple[str, ...]
 
     def cited_frames(self) -> list[str]:
         diagrams = [diagram.frame for diagram in (*self.supplied_diagrams, *self.solution.diagrams)]

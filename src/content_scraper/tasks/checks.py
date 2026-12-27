@@ -4,9 +4,9 @@ import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from content_scraper.tasks.compose import Draft, Seen
 from content_scraper.tasks.contract import Build, BuildCheck, Verdict
@@ -37,7 +37,7 @@ Then judge the task text itself:
 - `assumptions`: each thing you had to assume, as a question the task should have answered.
 - `missing`: each thing that is absent and blocks the work.
 - `answer`: your solution or answer, brief.
-Open-ended choices that an interviewer would expect the candidate to ask about or decide are not defects when the task says they are open. Judge only whether the text is enough to work on."""
+Open-ended choices that an interviewer would expect the candidate to ask about or decide are not defects when the task says they are open. When the text ends with a list of what could not be recovered from the recording, decide for each item whether the task can be done without it; an item you cannot do without goes to `missing`. Judge only whether the text is enough to work on."""
 
 SOLVE_DESIGN = """You are a software engineer handed a practice system-design task. You have only the text below - no recording, no author to ask. Start designing: decide what you would clarify, estimate the load, sketch the components.
 Then judge the task text itself:
@@ -45,7 +45,7 @@ Then judge the task text itself:
 - `assumptions`: each thing you had to assume, as a question the task should have answered.
 - `missing`: each thing that is absent and blocks the work.
 - `answer`: the outline of your design in a few sentences.
-A design task is open by nature: numbers a candidate is expected to ask for or estimate are not defects when the task says so or gives the interviewer's answers as clarifications. Judge only whether the text is enough to work on."""
+A design task is open by nature: numbers a candidate is expected to ask for or estimate are not defects when the task says so or gives the interviewer's answers as clarifications. When the text ends with a list of what could not be recovered from the recording, decide for each item whether the task can be done without it; an item you cannot do without goes to `missing`. Judge only whether the text is enough to work on."""
 
 
 class _Reply(BaseModel):
@@ -77,6 +77,12 @@ class Solved(_Reply):
     assumptions: tuple[str, ...]
     missing: tuple[str, ...]
     answer: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _insufficient_names_what_is_missing(self) -> Self:
+        if self.verdict is Verdict.INSUFFICIENT and not self.missing:
+            raise ValueError("a verdict of insufficient names what is missing")
+        return self
 
     def questions(self) -> list[str]:
         asked = [f"A solver had to assume: {item}" for item in self.assumptions]

@@ -98,6 +98,12 @@ def diagram_text(diagram: Diagram) -> str:
     return "\n".join(lines)
 
 
+def unrecovered_text(items: Sequence[str]) -> str:
+    if not items:
+        return ""
+    return "\n\nИз записи не удалось восстановить:\n" + "\n".join(f"- {item}" for item in items) + "\n"
+
+
 def source_lines(source: Source) -> str:
     where = " · ".join(part for part in (source.company, str(source.stage) if source.stage else None, f"итог: {source.outcome}") if part)
     return "\n".join(
@@ -218,7 +224,8 @@ def _fenced(content: str, language: str) -> str:
 
 
 def _state(task: CodingTask | DesignTask) -> str:
-    inferred = "".join(f"\n- восстановлено по контексту: {item}" for item in task.inferred)
+    inferred = "".join(f"\n- не удалось восстановить из записи: {item}" for item in task.unrecovered)
+    inferred += "".join(f"\n- восстановлено по контексту: {item}" for item in task.inferred)
     if not task.missing:
         return f"Состояние: условие полное.{inferred}"
     return "Состояние: условие неполное. Не хватает:\n" + "\n".join(f"- {item}" for item in task.missing) + inferred
