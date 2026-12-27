@@ -27,21 +27,17 @@ class Scheduled:
     lapsed: bool
 
 
-def rating_for(covered: Sequence[bool], mistakes: int, recalled_in_full_last_time: bool) -> Rating:
-    if not covered:
+def rating_for(must_haves: Sequence[bool], mistakes: int, bonus: Sequence[bool] | None, straight_after_teaching: bool) -> Rating:
+    if not must_haves:
         raise ValueError("a graded answer needs a result for at least one key point")
-    share = sum(covered) / len(covered)
+    share = sum(must_haves) / len(must_haves)
     if share < PASSING_SHARE:
         return Rating.Again
     if share < 1 or mistakes:
         return Rating.Hard
-    if recalled_in_full_last_time:
+    if bonus and all(bonus) and not straight_after_teaching:
         return Rating.Easy
     return Rating.Good
-
-
-def recalled_in_full(memory: Memory | None, last_grade: Rating | None) -> bool:
-    return memory is not None and memory.state is State.Review and last_grade in (Rating.Good, Rating.Easy)
 
 
 def schedule(memory: Memory | None, rating: Rating, at: datetime) -> Scheduled:

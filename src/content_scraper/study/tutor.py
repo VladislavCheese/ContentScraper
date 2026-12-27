@@ -22,12 +22,15 @@ class Judgement:
     covered: tuple[bool, ...]
     mistakes: tuple[str, ...]
     comment: str
+    bonus: tuple[bool, ...] = ()
 
 
 class Tutor(Protocol):
     def for_speech(self) -> "Tutor": ...
 
-    def write_lesson(self, topic: str, subtopic: str | None, cards: Sequence[Card]) -> LessonDraft: ...
+    def write_lesson(self, topic: str, subtopic: str, cards: Sequence[Card]) -> LessonDraft: ...
+
+    def write_refresher(self, topic: str, subtopic: str, cards: Sequence[Card]) -> LessonDraft: ...
 
     def hear_retelling(self, lesson: str, cards: Sequence[Card], retelling: str) -> str: ...
 

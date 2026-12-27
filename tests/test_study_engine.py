@@ -2,11 +2,12 @@ from datetime import UTC, timedelta
 
 import pytest
 from fsrs import Rating
-from test_study_support import MORNING, ScriptedTutor, Study, card
+from test_study_support import MORNING, ScriptedTutor, Study, card, outline_of
 
-from content_scraper.cards import CardKind, fingerprint
+from content_scraper.cards import CardKind, TopicOutline, fingerprint
 from content_scraper.study import record_external_result, texts
 from content_scraper.study.engine import LESSON_CARDS, SKIP_COMMAND, STOP_COMMAND, NoTopicsChosen, StudyEngine, Waiting
+from content_scraper.study.lessons import LessonForm
 from content_scraper.study.state import LearnerState, Stage, Step
 from content_scraper.study.tutor import LessonDraft, TutorError
 
@@ -148,9 +149,9 @@ def test_a_changed_card_gets_a_fresh_lesson_and_the_unchanged_one_keeps_the_old(
     engine.reply("++")
     assert not study.state.get("map-1").changed
     assert study.state.get("map-1").fingerprint == fingerprint(reworded)
-    assert study.lessons.covering(MAP_CARDS[1]).text == "Lesson 1 about map for map-1, map-2."
-    assert study.lessons.covering(reworded).text == "Lesson 2 about map for map-1."
-    assert study.lessons.covering(MAP_CARDS[0]).text == "Lesson 1 about map for map-1, map-2."
+    assert study.lessons.covering(MAP_CARDS[1], LessonForm.LESSON).text == "Lesson 1 about map for map-1, map-2."
+    assert study.lessons.covering(reworded, LessonForm.LESSON).text == "Lesson 2 about map for map-1."
+    assert study.lessons.covering(MAP_CARDS[0], LessonForm.LESSON).text == "Lesson 1 about map for map-1, map-2."
 
 
 def test_a_card_added_to_a_taught_subtopic_gets_its_own_lesson(tmp_path):
@@ -249,20 +250,71 @@ def test_due_reviews_come_before_new_cards_and_without_a_lesson(tmp_path):
     assert study.state.get("map-1").stage is Stage.REVIEW
 
 
-def test_a_second_full_recall_in_review_is_rated_easy(tmp_path):
-    study = _study(tmp_path, MAP_CARDS[:1])
-    _teach(study, ["++"])
+BONUS_CARD = card(
+    "map-1",
+    question="How is a map built?",
+    answer="Buckets of eight slots.",
+    key_points=("buckets", "grows by doubling"),
+    bonus_points=("overflow buckets", "incremental evacuation"),
+)
+
+
+def test_every_must_have_is_good_and_every_bonus_point_on_top_of_them_is_easy(tmp_path):
+    study = _study(tmp_path, [BONUS_CARD])
+    taught = _teach(study, ["++ | ++"])
+    assert "Good" in taught.messages[0] and study.state.get("map-1").last_grade is Rating.Good
     study.clock.advance(minutes=10)
+
     study.engine.start()
-    study.engine.reply("++")
+    without_bonus = study.engine.reply("++ | --")
+
+    assert "Good" in without_bonus.messages[0]
+    assert "Дополнений сверх обязательного: 0 из 2, оценку они не снижают." in without_bonus.messages[0]
+    assert "Что сделало бы ответ сильнее:\n· overflow buckets\n· incremental evacuation" in without_bonus.messages[0]
     assert study.state.get("map-1").stage is Stage.REVIEW
     study.clock.advance(days=3)
 
     study.engine.start()
-    graded = study.engine.reply("++")
+    with_one = study.engine.reply("++ | +-")
 
-    assert "Easy" in graded.messages[0]
+    assert "Good" in with_one.messages[0]
+    assert "Дополнений сверх обязательного: 1 из 2" in with_one.messages[0]
+    assert "· incremental evacuation" in with_one.messages[0] and "· overflow buckets" not in with_one.messages[0]
+    study.clock.advance(days=30)
+
+    study.engine.start()
+    with_all = study.engine.reply("++ | ++")
+
+    assert "Easy" in with_all.messages[0] and "Что сделало бы ответ сильнее" not in with_all.messages[0]
     assert study.state.get("map-1").last_grade is Rating.Easy
+    assert [[result.covered for result in entry.bonus_points] for entry in study.state.reviews() if entry.step is Step.QUESTION] == [
+        [True, True],
+        [False, False],
+        [True, False],
+        [True, True],
+    ]
+
+
+def test_bonus_points_do_not_save_an_answer_that_misses_a_must_have(tmp_path):
+    study = _study(tmp_path, [BONUS_CARD])
+    _teach(study, ["++ | --"])
+    study.clock.advance(minutes=10)
+
+    study.engine.start()
+    graded = study.engine.reply("+- | ++")
+
+    assert "Hard" in graded.messages[0] and "1 из 2" in graded.messages[0]
+
+
+def test_a_judgement_that_skips_the_bonus_points_is_an_error(tmp_path):
+    study = _study(tmp_path, [BONUS_CARD])
+    study.engine.start()
+    study.engine.reply("my retelling")
+
+    with pytest.raises(TutorError, match="bonus points"):
+        study.engine.reply("++ | +")
+
+    assert study.state.get("map-1").stage is Stage.EXPLAINED
 
 
 def test_a_lapse_sends_the_card_back_to_its_stored_lesson(tmp_path):
@@ -462,7 +514,7 @@ def test_a_failed_behavioural_card_shows_the_brief_and_the_story_again(tmp_path)
 
 
 def test_technical_and_behavioural_cards_share_one_session(tmp_path):
-    study = _study(tmp_path, [STORY_CARD, MAP_CARDS[0]])
+    study = _study(tmp_path, [STORY_CARD, MAP_CARDS[0]], "Go", "Behavioural")
 
     first = study.engine.start()
 
@@ -736,6 +788,7 @@ def test_a_retired_card_named_to_the_engine_hands_its_schedule_over_before_the_s
         state,
         study.lessons,
         study.tutor,
+        outline=outline_of([merged]),
         now=study.clock,
         timer=lambda: 0.0,
         zone=UTC,
@@ -750,3 +803,178 @@ def test_a_retired_card_named_to_the_engine_hands_its_schedule_over_before_the_s
     engine.reply("my retelling")
     assert "Good 1" in engine.reply("++").messages[-1]
     assert len([entry for entry in state.reviews() if entry.card_id == "map-merged"]) == 6
+
+
+NOTE_OUTLINE = (TopicOutline(topic="Go", subtopics=("map", "slice")),)
+MAP_NOTES = [
+    card("note-1", question="Что такое bucket?", answer="Мой конспект про bucket.", note="go-page", terms=("bucket",)),
+    card("note-2", question="Как растёт map?", answer="Мой конспект про рост.", note="go-page", bonus_points=("evacuation",)),
+]
+
+
+def test_an_owner_note_gets_a_short_refresher_and_then_the_question_without_a_retelling(tmp_path):
+    study = _study(tmp_path, MAP_NOTES)
+
+    turn = study.engine.start()
+
+    (stored,) = study.lessons.all()
+    assert stored.form is LessonForm.REFRESHER and [covered.card_id for covered in stored.covers] == ["note-1", "note-2"]
+    assert study.tutor.refreshers_written == [("note-1", "note-2")] and study.tutor.lessons_written == []
+    assert study.notices == [texts.WRITING_REFRESHER]
+    assert turn.waiting is Waiting.ANSWER and turn.card_id == "note-1" and turn.lesson_key == stored.key
+    assert turn.asks[0].startswith("Справка по твоим заметкам: Go · map (после неё вопросов: 2)")
+    assert "Refresher 1 on the notes about map for note-1, note-2." in turn.asks[0]
+    assert turn.asks[1].endswith("Что такое bucket?")
+    assert study.state.get("note-1").stage is Stage.EXPLAINED and study.state.get("note-2").stage is Stage.EXPLAINED
+
+    second = study.engine.reply("++")
+
+    assert "Good" in second.said[0] and second.card_id == "note-2"
+    assert second.asks == (second.messages[-1],) and "Справка" not in second.asks[0]
+    assert "Good 2" in study.engine.reply("++ | +").messages[-1]
+    assert study.tutor.retellings == []
+
+
+def test_a_full_answer_straight_after_the_refresher_is_good_and_easy_only_at_a_later_review(tmp_path):
+    study = _study(tmp_path, MAP_NOTES[1:])
+    study.engine.start()
+
+    assert "Good" in study.engine.reply("++ | +").messages[0]
+    study.clock.advance(minutes=10)
+    study.engine.start()
+
+    assert "Easy" in study.engine.reply("++ | +").messages[0]
+
+
+def test_a_refresher_names_where_the_note_disagrees_with_the_source_and_keeps_it_in_the_file(tmp_path):
+    study = _study(tmp_path, [card("outdated-1", note="go-page")])
+
+    turn = study.engine.start()
+
+    assert "Где заметки расходятся с первоисточником:\n- Card 1 says eight, the documentation says sixteen." in turn.asks[0]
+    assert study.lessons.all()[0].disagreements == ("Card 1 says eight, the documentation says sixteen.",)
+
+
+def test_interview_cards_of_a_subtopic_are_learnt_before_the_notes_on_it(tmp_path):
+    cards = [*MAP_NOTES, MAP_CARDS[0], card("slice-1", subtopic="slice")]
+    study = Study(tmp_path / "study", cards, outline=NOTE_OUTLINE)
+    study.choose("Go")
+    study.state.set_new_per_day(100)
+
+    first = _teach(study, ["++"])
+
+    assert study.tutor.lessons_written == [("map-1",)]
+    assert first.card_id == "note-1" and "Справка по твоим заметкам" in first.asks[0]
+    study.engine.reply("++")
+    lesson = study.engine.reply("++ | +")
+    assert lesson.waiting is Waiting.RETELLING and study.tutor.lessons_written[-1] == ("slice-1",)
+
+
+def test_a_note_that_was_not_recalled_goes_to_a_full_lesson(tmp_path):
+    study = _study(tmp_path, MAP_NOTES[:1])
+    study.engine.start()
+
+    lesson = study.engine.reply("-- nothing")
+
+    assert "Again" in lesson.said[0]
+    assert lesson.waiting is Waiting.RETELLING and "Урок: Go · map" in lesson.asks[0]
+    assert study.tutor.lessons_written == [("note-1",)]
+    assert {stored.form for stored in study.lessons.all()} == {LessonForm.REFRESHER, LessonForm.LESSON}
+    question = study.engine.reply("my retelling")
+    assert question.card_id == "note-1"
+    assert "Good 1" in study.engine.reply("++").messages[-1]
+
+
+def test_notes_of_one_page_are_refreshed_together_and_other_pages_apart(tmp_path):
+    cards = [
+        card("note-a1", note="first-page", asked=0),
+        card("note-b1", note="second-page"),
+        card("note-a2", note="first-page"),
+    ]
+    study = _study(tmp_path, cards)
+
+    list(study.engine.prepare_lessons(5))
+
+    assert study.tutor.refreshers_written == [("note-a1", "note-a2"), ("note-b1",)]
+
+
+def test_lessons_and_refreshers_are_prepared_ahead_each_for_its_own_cards(tmp_path):
+    study = _study(tmp_path, [MAP_CARDS[0], *MAP_NOTES])
+
+    prepared = list(study.engine.prepare_lessons(5))
+
+    assert [(lesson.form, [covered.card_id for covered in lesson.covers]) for lesson in prepared] == [
+        (LessonForm.LESSON, ["map-1"]),
+        (LessonForm.REFRESHER, ["note-1", "note-2"]),
+    ]
+    assert list(study.engine.prepare_lessons(5)) == []
+    study.engine.start()
+    assert study.notices == []
+
+
+def test_a_note_the_owner_edited_gets_a_fresh_refresher_and_keeps_its_schedule(tmp_path):
+    study = _study(tmp_path, MAP_NOTES[:1])
+    study.engine.start()
+    study.engine.reply("++")
+    scheduled = study.state.get("note-1").memory
+    edited = card("note-1", question="Что такое bucket?", answer="Переписанный конспект.", note="go-page", terms=("bucket",))
+    study.clock.advance(minutes=10)
+
+    turn = study.engine_for([edited]).start()
+
+    assert study.engine.synced.changed == ("note-1",)
+    assert turn.waiting is Waiting.ANSWER and "Refresher 2" in turn.asks[0]
+    assert study.state.get("note-1").memory == scheduled
+    study.engine.reply("++")
+    assert not study.state.get("note-1").changed
+
+
+def test_a_session_is_resumed_inside_a_refresher_block(tmp_path):
+    study = _study(tmp_path, MAP_NOTES)
+    shown = study.engine.start()
+
+    again = study.restarted(MAP_NOTES)
+    resumed = again.engine.resume()
+
+    assert resumed.asks == shown.asks and resumed.card_id == "note-1"
+    assert again.engine.reply("++").card_id == "note-2"
+    assert again.tutor.refreshers_written == [("note-1", "note-2")]
+
+
+def test_a_behavioural_note_is_the_owner_story_already(tmp_path):
+    own = card(
+        "soft-note",
+        topic="Behavioural",
+        subtopic="conflict",
+        kind=CardKind.BEHAVIOURAL,
+        question="Tell me about a conflict.",
+        answer="I disagreed about a release and we measured both options.",
+        key_points=("own actions", "result"),
+        note="soft-page",
+    )
+    study = _study(tmp_path, [own])
+
+    brief = study.engine.start()
+
+    assert brief.waiting is Waiting.STORY_REVISION
+    assert "Твоя история:\nI disagreed about a release and we measured both options." in brief.asks[0]
+    assert "Пример чужого ответа" not in brief.asks[0] and "В заметке сейчас" not in brief.asks[0]
+    assert study.state.get("soft-note").story == "I disagreed about a release and we measured both options."
+    assert study.engine.reply("дальше").waiting is Waiting.RETOLD_STORY
+    assert "Good" in study.engine.reply("I disagreed and we measured ++").messages[0]
+    assert study.tutor.stories == []
+
+
+def test_a_behavioural_note_edited_later_is_shown_next_to_the_stored_story(tmp_path):
+    own = card("soft-note", topic="Behavioural", kind=CardKind.BEHAVIOURAL, answer="The first wording.", note="soft-page")
+    study = _study(tmp_path, [own])
+    study.engine.start()
+    study.engine.reply("дальше")
+    study.engine.reply("retold ++")
+    edited = card("soft-note", topic="Behavioural", kind=CardKind.BEHAVIOURAL, answer="The second wording.", note="soft-page")
+    study.clock.advance(minutes=10)
+
+    brief = study.engine_for([edited]).start()
+
+    assert brief.waiting is Waiting.STORY_REVISION
+    assert "Твоя история:\nThe first wording." in brief.asks[0] and "В заметке сейчас:\nThe second wording." in brief.asks[0]

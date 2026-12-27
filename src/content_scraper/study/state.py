@@ -61,6 +61,7 @@ _ADDED_COLUMNS = (
     ("review_log", "spoken", "INTEGER NOT NULL DEFAULT 0"),
     ("review_log", "external_key", "TEXT"),
     ("review_log", "recorded_for", "TEXT"),
+    ("review_log", "bonus_points", "TEXT NOT NULL DEFAULT '[]'"),
 )
 _ADDED_INDEXES = "CREATE UNIQUE INDEX IF NOT EXISTS review_log_by_external_key ON review_log (external_key)"
 
@@ -146,6 +147,7 @@ class ReviewEntry:
     spoken: bool = False
     external_key: str | None = None
     recorded_for: str | None = None
+    bonus_points: tuple[PointResult, ...] = ()
 
 
 class LearnerState:
@@ -312,7 +314,8 @@ class LearnerState:
     def _log(self, entry: ReviewEntry) -> None:
         self._db.execute(
             "INSERT INTO review_log (card_id, at, step, source, fingerprint, answer, key_points, mistakes, grade,"
-            " feedback, model_seconds, spoken, external_key, recorded_for) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " feedback, model_seconds, spoken, external_key, recorded_for, bonus_points)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 entry.card_id,
                 _stamp(entry.at),
@@ -320,7 +323,7 @@ class LearnerState:
                 entry.source,
                 entry.fingerprint,
                 entry.answer,
-                json.dumps([{"point": result.point, "covered": result.covered} for result in entry.key_points], ensure_ascii=False),
+                _points_json(entry.key_points),
                 json.dumps(list(entry.mistakes), ensure_ascii=False),
                 None if entry.grade is None else entry.grade.value,
                 entry.feedback,
@@ -328,6 +331,7 @@ class LearnerState:
                 int(entry.spoken),
                 entry.external_key,
                 entry.recorded_for,
+                _points_json(entry.bonus_points),
             ),
         )
 
@@ -400,6 +404,20 @@ def point_results(card: Card, covered: Sequence[bool]) -> tuple[PointResult, ...
     if len(covered) != len(card.key_points):
         raise ValueError(f"card {card.id} has {len(card.key_points)} key points, got {len(covered)} results")
     return tuple(PointResult(point=point, covered=bool(result)) for point, result in zip(card.key_points, covered, strict=True))
+
+
+def bonus_results(card: Card, covered: Sequence[bool]) -> tuple[PointResult, ...]:
+    if len(covered) != len(card.bonus_points):
+        raise ValueError(f"card {card.id} has {len(card.bonus_points)} bonus points, got {len(covered)} results")
+    return tuple(PointResult(point=point, covered=bool(result)) for point, result in zip(card.bonus_points, covered, strict=True))
+
+
+def _points_json(results: Sequence[PointResult]) -> str:
+    return json.dumps([{"point": result.point, "covered": result.covered} for result in results], ensure_ascii=False)
+
+
+def _points(stored: str) -> tuple[PointResult, ...]:
+    return tuple(PointResult(point=item["point"], covered=item["covered"]) for item in json.loads(stored))
 
 
 def story_on_file(directory: Path, card_id: str) -> str | None:
@@ -475,7 +493,7 @@ def _review_entry(row: sqlite3.Row) -> ReviewEntry:
         source=row["source"],
         fingerprint=row["fingerprint"],
         answer=row["answer"],
-        key_points=tuple(PointResult(point=item["point"], covered=item["covered"]) for item in json.loads(row["key_points"])),
+        key_points=_points(row["key_points"]),
         mistakes=tuple(json.loads(row["mistakes"])),
         grade=None if row["grade"] is None else Rating(row["grade"]),
         feedback=row["feedback"],
@@ -483,4 +501,5 @@ def _review_entry(row: sqlite3.Row) -> ReviewEntry:
         spoken=bool(row["spoken"]),
         external_key=row["external_key"],
         recorded_for=row["recorded_for"],
+        bonus_points=_points(row["bonus_points"]),
     )

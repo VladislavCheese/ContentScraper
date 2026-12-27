@@ -9,7 +9,6 @@ CARDS = [
     card("pg-2", topic="Databases / PostgreSQL", subtopic="indexes"),
     card("go-1", topic="Go", subtopic="map"),
     card("go-2", topic="Go", subtopic="slice"),
-    card("go-3", topic="Go", subtopic=None),
     card("gc-1", topic="Go / runtime", subtopic="garbage collector"),
 ]
 

@@ -1,8 +1,8 @@
 from collections.abc import Mapping, Sequence
 from datetime import datetime, tzinfo
 
-from content_scraper.cards import Card, CardKind
-from content_scraper.study.lessons import LessonStore
+from content_scraper.cards import Card, CardKind, Origin
+from content_scraper.study.lessons import LessonForm, LessonStore
 from content_scraper.study.plan import Group, Plan
 from content_scraper.study.progress import TopicProgress
 from content_scraper.study.state import CardState, Stage, SyncReport, TopicChoice
@@ -22,6 +22,8 @@ def sync_summary(report: SyncReport, total: int) -> str:
         parts.append(f"вернулись в базу: {len(report.reactivated)}")
     if report.deactivated:
         parts.append(f"исчезли из базы и отложены: {len(report.deactivated)}")
+    if report.handed_over:
+        parts.append(f"заменены преемником, расписание перенесено: {len(report.handed_over)}")
     if report.held:
         parts.append(f"спорных, придержаны до разбора: {len(report.held)}")
     return ", ".join(parts) + "."
@@ -88,9 +90,13 @@ def _counts(cards: Sequence[Card], states: Mapping[str, CardState]) -> str:
 
 
 def _group_line(group: Group, lessons: LessonStore) -> str:
-    title = group.topic if group.subtopic is None else f"{group.topic} · {group.subtopic}"
+    notes = group.origin is Origin.OWNER_NOTE
+    title = f"{group.topic} · {group.subtopic}{', твои заметки' if notes else ''}"
     taught = [card for card in group.cards if card.kind is not CardKind.BEHAVIOURAL]
     if not taught:
         return f"{title}, карточек {len(group.cards)}"
-    ready = sum(1 for card in taught if lessons.covering(card) is not None)
+    if notes:
+        ready = sum(1 for card in taught if lessons.covering(card, LessonForm.REFRESHER) is not None)
+        return f"{title}, карточек {len(group.cards)}, справка готова для {ready}"
+    ready = sum(1 for card in taught if lessons.covering(card, LessonForm.LESSON) is not None)
     return f"{title}, карточек {len(group.cards)}, урок готов для {ready}"

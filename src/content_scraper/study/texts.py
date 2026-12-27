@@ -3,7 +3,7 @@ from datetime import datetime, tzinfo
 
 from fsrs import Rating
 
-from content_scraper.cards import Card, CardKind
+from content_scraper.cards import Card, CardKind, Origin
 from content_scraper.study.lessons import Lesson
 from content_scraper.study.tutor import Judgement
 
@@ -13,6 +13,7 @@ ASK_TO_RETELL = (
     "Оценки за пересказ нет, я только назову, чего не хватило."
 )
 WRITING_LESSON = "Пишу урок по первоисточникам, это занимает пару минут."
+WRITING_REFRESHER = "Сверяю твои заметки с первоисточниками, это занимает около минуты."
 HEARING_RETELLING = "Читаю пересказ."
 CHECKING_ANSWER = "Проверяю ответ."
 STORY_ONLY_ON_BEHAVIOURAL = "Команда /story работает только на поведенческом вопросе."
@@ -25,16 +26,25 @@ RATING_NAMES = {
     Rating.Again: "Again, не вспомнил",
     Rating.Hard: "Hard, с пробелами",
     Rating.Good: "Good, вспомнил",
-    Rating.Easy: "Easy, уверенно второй раз подряд",
+    Rating.Easy: "Easy, всё обязательное и все дополнения",
 }
 
 
 def lesson(written: Lesson, questions: int) -> str:
     title = written.topic if written.subtopic is None else f"{written.topic} · {written.subtopic}"
+    return _taught(f"Урок: {title} (после него вопросов: {questions})", written, "Где урок расходится с карточками")
+
+
+def refresher(written: Lesson, questions: int) -> str:
+    heading = f"Справка по твоим заметкам: {written.topic} · {written.subtopic} (после неё вопросов: {questions})"
+    return _taught(heading, written, "Где заметки расходятся с первоисточником")
+
+
+def _taught(heading: str, written: Lesson, disagreements_title: str) -> str:
     sources = "\n".join(f"- {source.title}: {source.url}" for source in written.sources)
-    parts = [f"Урок: {title} (после него вопросов: {questions})", written.text]
+    parts = [heading, written.text]
     if written.disagreements:
-        parts.append("Где урок расходится с карточками:\n" + "\n".join(f"- {line}" for line in written.disagreements))
+        parts.append(f"{disagreements_title}:\n" + "\n".join(f"- {line}" for line in written.disagreements))
     parts.append(f"Источники:\n{sources}")
     return "\n\n".join(parts)
 
@@ -62,11 +72,14 @@ def story_brief(card: Card, story: str | None) -> str:
     ]
     if card.common_mistake is not None:
         parts.append(f"Частая ошибка: {card.common_mistake}")
-    parts.append(f"Пример чужого ответа, не для заучивания:\n{card.answer}")
+    if card.origin is Origin.INTERVIEW:
+        parts.append(f"Пример чужого ответа, не для заучивания:\n{card.answer}")
     if story is None:
         parts.append("Напиши свою историю на языке вопроса. Она сохранится, и дальше я буду сверять с ней твой пересказ.")
     else:
         parts.append(f"Твоя история:\n{story}")
+        if card.origin is Origin.OWNER_NOTE and story.strip() != card.answer.strip():
+            parts.append(f"В заметке сейчас:\n{card.answer}")
         parts.append("Пришли обновлённую версию или напиши «дальше», чтобы оставить эту.")
     return "\n\n".join(parts)
 
@@ -98,6 +111,14 @@ def graded(
         f"Оценка: {RATING_NAMES[rating]}. Раскрыто ключевых пунктов: {covered} из {len(judgement.covered)}.",
         _points(card, judgement),
     ]
+    stronger = [point for point, said in zip(card.bonus_points, judgement.bonus, strict=True) if not said]
+    if card.bonus_points:
+        named = len(card.bonus_points) - len(stronger)
+        lines = [f"Дополнений сверх обязательного: {named} из {len(card.bonus_points)}, оценку они не снижают."]
+        if stronger:
+            lines.append("Что сделало бы ответ сильнее:")
+            lines.extend(f"· {point}" for point in stronger)
+        parts.append("\n".join(lines))
     behavioural = card.kind is CardKind.BEHAVIOURAL
     if judgement.mistakes:
         title = "Структура и расхождения с твоей историей" if behavioural else "Неточности"

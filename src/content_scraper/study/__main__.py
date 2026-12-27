@@ -11,6 +11,7 @@ from content_scraper.cards import CARDS_FILE
 from content_scraper.study import report, texts
 from content_scraper.study.claude_tutor import ClaudeCodeTutor
 from content_scraper.study.engine import NoTopicsChosen, StudyEngine, open_study
+from content_scraper.study.lessons import LessonForm
 from content_scraper.study.progress import progress
 from content_scraper.study.topics import ALL_TOPICS, BadTopicChoice, topic_choices
 from content_scraper.study.tutor import Tutor, TutorError
@@ -66,7 +67,8 @@ def main(
             say(report.progress_table(progress(cards, state.all(), state.reviews(), now())))
         elif args.command == "lessons":
             for lesson in engine.prepare_lessons(args.limit):
-                say(f"Урок готов за {lesson.seconds:.0f} с: {lesson.topic} · {lesson.subtopic}, карточек {len(lesson.covers)}.")
+                made = "Справка готова" if lesson.form is LessonForm.REFRESHER else "Урок готов"
+                say(f"{made} за {lesson.seconds:.0f} с: {lesson.topic} · {lesson.subtopic}, карточек {len(lesson.covers)}.")
         else:
             _session(engine, stdin, say, args.new)
     except NoTopicsChosen:

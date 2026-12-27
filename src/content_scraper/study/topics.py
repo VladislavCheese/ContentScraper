@@ -16,7 +16,7 @@ def topic_names(cards: Sequence[Card]) -> tuple[str, ...]:
 
 
 def subtopic_names(cards: Sequence[Card], topic: str) -> tuple[str, ...]:
-    return tuple(sorted({card.subtopic for card in cards if card.topic == topic and card.subtopic is not None}))
+    return tuple(sorted({card.subtopic for card in cards if card.topic == topic}))
 
 
 def topic_choices(cards: Sequence[Card], wanted: Sequence[str]) -> tuple[TopicChoice, ...]:

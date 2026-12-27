@@ -14,6 +14,7 @@ from content_scraper.study.claude_tutor import (
     LESSON_MODEL,
     LESSON_PROMPT,
     LESSON_SCHEMA,
+    REFRESHER_PROMPT,
     RETELLING_PROMPT,
     RETOLD_STORY_PROMPT,
     SPOKEN_ANSWER_PROMPT,
@@ -54,10 +55,12 @@ MAP_CARD = card(
     question="How is a map built in Go?",
     answer="A hash table of buckets.",
     key_points=("hash table of buckets", "grows by doubling"),
+    bonus_points=("overflow buckets", "evacuation is incremental"),
     terms=("bucket",),
     common_mistake="Calling it safe for concurrent writes.",
 )
 STORY_CARD = card("soft-1", kind=CardKind.BEHAVIOURAL, question="Tell me about a conflict.", key_points=("own actions", "result"))
+BOTH_BONUS = [{"number": 1, "covered": True}, {"number": 2, "covered": True}]
 SPEC = "https://go.dev/ref/spec"
 BLOG = "https://go.dev/blog/maps"
 
@@ -136,9 +139,38 @@ def test_a_lesson_is_written_with_web_tools_and_keeps_only_pages_it_opened(fake_
     assert json.loads(_option(arguments, "--json-schema")) == LESSON_SCHEMA
     assert _option(arguments, "--output-format") == "stream-json"
     assert {"--safe-mode", "--strict-mcp-config", "--no-session-persistence"} <= set(arguments)
-    assert call["stdin"] == lesson_request("Go", "map", [MAP_CARD])
+    assert call["stdin"] == lesson_request("Go", "map", [MAP_CARD], "Open the primary sources and write the lesson for these cards.")
     assert call["directory_entries"] == []
     assert not [name for name in call["variables"] if name.startswith(("ANTHROPIC_", "CLAUDE"))]
+
+
+def test_a_refresher_of_the_owner_notes_is_written_with_its_own_prompt_and_the_same_rule_for_sources(fake_cli):
+    note = card("note-1", question="Что такое map?", key_points=("хеш-таблица", "не потокобезопасен"), bonus_points=("порядок обхода случаен",), note="go")
+    opened = _lesson_stream([{"title": "Go maps in action", "url": BLOG}], _fetch("call-1", BLOG), disagreements=("Карточка 1 устарела.",))
+    not_opened = _lesson_stream([{"title": "Go maps in action", "url": BLOG}])
+    fake_cli.will_print(opened, not_opened)
+    tutor = ClaudeCodeTutor(fake_cli.executable)
+
+    draft = tutor.write_refresher("Go", "map", [note])
+
+    assert draft.text == "Урок про map." and draft.disagreements == ("Карточка 1 устарела.",)
+    (call,) = fake_cli.calls()
+    assert _option(call["arguments"], "--system-prompt") == REFRESHER_PROMPT
+    assert _option(call["arguments"], "--tools") == "WebSearch,WebFetch"
+    assert _option(call["arguments"], "--model") == LESSON_MODEL
+    assert call["stdin"] == lesson_request("Go", "map", [note], "Open the primary sources and write the refresher for these notes.")
+    assert "Worth adding:\n- порядок обхода случаен" in call["stdin"]
+    with pytest.raises(TutorError, match="did not open"):
+        tutor.write_refresher("Go", "map", [note])
+
+
+def test_the_refresher_prompt_restates_the_note_adds_what_sources_say_and_names_disagreements():
+    assert "wrote these notes themselves" in REFRESHER_PROMPT
+    assert "It is not a lesson" in REFRESHER_PROMPT
+    assert "What the sources add" in REFRESHER_PROMPT
+    assert "120 to 250 words" in REFRESHER_PROMPT
+    assert "disagreements gets one sentence in Russian per case" in REFRESHER_PROMPT
+    assert "are not sources" in REFRESHER_PROMPT
 
 
 def test_a_lesson_that_cites_a_page_it_did_not_open_is_refused(fake_cli):
@@ -187,7 +219,7 @@ def test_a_missing_cli_is_an_error(tmp_path):
 
 
 def test_the_lesson_request_carries_the_cards_with_terms_trap_and_links():
-    request = lesson_request("Go", "map", [MAP_CARD, card("map-2", question="Is a map ordered?")])
+    request = lesson_request("Go", "map", [MAP_CARD, card("map-2", question="Is a map ordered?")], "Write it.")
 
     assert "Topic: Go\nSubtopic: map" in request
     assert '<card number="1" kind="theory" language="en">' in request
@@ -196,7 +228,10 @@ def test_the_lesson_request_carries_the_cards_with_terms_trap_and_links():
     assert "- bucket: What bucket means." in request
     assert "Common mistake: Calling it safe for concurrent writes." in request
     assert "- https://docs.example.test/page" in request
+    assert "Worth adding:\n- overflow buckets\n- evacuation is incremental" in request
     assert '<card number="2"' in request and "Question: Is a map ordered?" in request
+    assert "Worth adding" not in request.split('<card number="2"')[1]
+    assert request.endswith("Write it.")
 
 
 def test_the_lesson_prompt_asks_for_what_the_owner_asked():
@@ -208,16 +243,24 @@ def test_the_lesson_prompt_asks_for_what_the_owner_asked():
     assert "The usual trap" in LESSON_PROMPT
     assert "worked example" in LESSON_PROMPT
     assert "five minutes" in LESSON_PROMPT
+    assert "worth adding and the terms are material" in LESSON_PROMPT
 
 
 def test_an_answer_is_judged_per_key_point_by_the_fast_model_without_tools(fake_cli):
     fake_cli.will_print(
-        _result({"points": [{"number": 2, "covered": False}, {"number": 1, "covered": True}], "mistakes": [" Map не потокобезопасен. ", " "], "comment": " Добавь про рост. "})
+        _result(
+            {
+                "points": [{"number": 2, "covered": False}, {"number": 1, "covered": True}],
+                "bonus": [{"number": 1, "covered": False}, {"number": 2, "covered": True}],
+                "mistakes": [" Map не потокобезопасен. ", " "],
+                "comment": " Добавь про рост. ",
+            }
+        )
     )
 
     judgement = ClaudeCodeTutor(fake_cli.executable).judge_answer(MAP_CARD, "it is a hash table")
 
-    assert judgement == Judgement(covered=(True, False), mistakes=("Map не потокобезопасен.",), comment="Добавь про рост.")
+    assert judgement == Judgement(covered=(True, False), mistakes=("Map не потокобезопасен.",), comment="Добавь про рост.", bonus=(False, True))
     (call,) = fake_cli.calls()
     arguments = call["arguments"]
     assert _option(arguments, "--model") == FAST_MODEL
@@ -227,7 +270,9 @@ def test_an_answer_is_judged_per_key_point_by_the_fast_model_without_tools(fake_
     assert json.loads(_option(arguments, "--json-schema")) == JUDGEMENT_SCHEMA
     assert "<question>\nHow is a map built in Go?\n</question>" in call["stdin"]
     assert "1. hash table of buckets\n2. grows by doubling" in call["stdin"]
+    assert "<bonus_points>\n1. overflow buckets\n2. evacuation is incremental\n</bonus_points>" in call["stdin"]
     assert "<answer>\nit is a hash table\n</answer>" in call["stdin"]
+    assert "never a mistake and never a reason to criticise" in ANSWER_PROMPT
 
 
 @pytest.mark.parametrize(
@@ -240,10 +285,35 @@ def test_an_answer_is_judged_per_key_point_by_the_fast_model_without_tools(fake_
     ],
 )
 def test_a_judgement_that_does_not_match_the_key_points_is_refused(fake_cli, points):
-    fake_cli.will_print(_result({"points": points, "mistakes": [], "comment": ""}))
+    fake_cli.will_print(_result({"points": points, "bonus": BOTH_BONUS, "mistakes": [], "comment": ""}))
 
     with pytest.raises(TutorError, match="judgement"):
         ClaudeCodeTutor(fake_cli.executable).judge_answer(MAP_CARD, "an answer")
+
+
+@pytest.mark.parametrize(
+    "bonus",
+    [
+        [],
+        [{"number": 1, "covered": True}],
+        [{"number": 1, "covered": True}, {"number": 2, "covered": True}, {"number": 3, "covered": True}],
+        [{"number": 1, "covered": True}, {"number": 1, "covered": True}],
+    ],
+)
+def test_a_judgement_that_does_not_match_the_bonus_points_is_refused(fake_cli, bonus):
+    fake_cli.will_print(_result({"points": BOTH_BONUS, "bonus": bonus, "mistakes": [], "comment": ""}))
+
+    with pytest.raises(TutorError, match="bonus points"):
+        ClaudeCodeTutor(fake_cli.executable).judge_answer(MAP_CARD, "an answer")
+
+
+def test_a_card_without_bonus_points_is_judged_without_them(fake_cli):
+    fake_cli.will_print(_result({"points": BOTH_BONUS, "bonus": [], "mistakes": [], "comment": ""}))
+
+    judgement = ClaudeCodeTutor(fake_cli.executable).judge_answer(card("map-9"), "an answer")
+
+    assert judgement.bonus == ()
+    assert "<bonus_points>" not in fake_cli.calls()[0]["stdin"]
 
 
 def test_a_retelling_gets_feedback_against_the_lesson_and_the_key_points(fake_cli):
@@ -280,7 +350,7 @@ def test_the_retelling_check_does_not_see_the_questions_the_answers_or_the_outpu
 
 
 def test_a_story_and_its_retelling_are_checked_with_their_own_prompts(fake_cli):
-    reply = _result({"points": [{"number": 1, "covered": True}, {"number": 2, "covered": False}], "mistakes": ["Нет результата."], "comment": ""})
+    reply = _result({"points": [{"number": 1, "covered": True}, {"number": 2, "covered": False}], "bonus": [], "mistakes": ["Нет результата."], "comment": ""})
     fake_cli.will_print(reply, reply)
     tutor = ClaudeCodeTutor(fake_cli.executable)
 
@@ -298,8 +368,9 @@ def test_a_story_and_its_retelling_are_checked_with_their_own_prompts(fake_cli):
 
 
 def test_a_spoken_answer_is_judged_with_the_prompt_that_reads_through_recognition_noise(fake_cli):
-    judged = _result({"points": [{"number": 1, "covered": True}, {"number": 2, "covered": True}], "mistakes": [], "comment": ""})
-    fake_cli.will_print(judged, judged, judged, _result({"feedback": "Всё на месте."}), judged)
+    judged = _result({"points": BOTH_BONUS, "bonus": BOTH_BONUS, "mistakes": [], "comment": ""})
+    story_judged = _result({"points": BOTH_BONUS, "bonus": [], "mistakes": [], "comment": ""})
+    fake_cli.will_print(judged, story_judged, story_judged, _result({"feedback": "Всё на месте."}), judged)
     typed = ClaudeCodeTutor(fake_cli.executable, fast_model="made-up-model", fast_timeout_seconds=30.0)
     spoken = typed.for_speech()
 

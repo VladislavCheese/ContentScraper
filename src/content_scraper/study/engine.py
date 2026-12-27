@@ -5,16 +5,17 @@ from dataclasses import dataclass
 from datetime import date, datetime, tzinfo
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urldefrag
 
 from fsrs import Rating
 from pydantic import BaseModel, ConfigDict
 
-from content_scraper.cards import CARDS_FILE, Card, CardKind, Verification, fingerprint, load_cards
+from content_scraper.cards import CARDS_FILE, Card, CardKind, Origin, TopicOutline, Verification, fingerprint, load_cards
 from content_scraper.study import texts
 from content_scraper.study.external import STUDY_DIRECTORY
-from content_scraper.study.lessons import CoveredCard, Lesson, LessonStore, lesson_key
+from content_scraper.study.lessons import CoveredCard, Lesson, LessonForm, LessonStore, lesson_key
 from content_scraper.study.plan import Group, Plan, build_plan
-from content_scraper.study.schedule import rating_for, recalled_in_full
+from content_scraper.study.schedule import rating_for
 from content_scraper.study.state import (
     NOTHING_RETIRED,
     CardState,
@@ -22,6 +23,7 @@ from content_scraper.study.state import (
     ReviewEntry,
     Step,
     SyncReport,
+    bonus_results,
     point_results,
 )
 from content_scraper.study.tutor import Judgement, Tutor, TutorError
@@ -111,6 +113,7 @@ class StudyEngine:
         lessons: LessonStore,
         tutor: Tutor,
         *,
+        outline: Sequence[TopicOutline],
         now: Callable[[], datetime],
         timer: Callable[[], float],
         zone: tzinfo,
@@ -118,6 +121,7 @@ class StudyEngine:
         retired: Mapping[str, str] = NOTHING_RETIRED,
     ):
         self._cards = tuple(cards)
+        self._outline = tuple(outline)
         self._by_id = {card.id: card for card in self._cards}
         self._state = state
         self._lessons = lessons
@@ -156,7 +160,7 @@ class StudyEngine:
         choices = self._state.chosen_topics()
         if not choices:
             raise NoTopicsChosen("no topics are chosen for study")
-        return build_plan(self._cards, self._state.all(), choices, self._now(), self._set_aside)
+        return build_plan(self._cards, self._state.all(), choices, self._now(), self._set_aside, outline=self._outline)
 
     def new_left_today(self) -> int:
         return max(0, self._state.new_per_day() - self._state.introduced_on(self._today()))
@@ -230,13 +234,15 @@ class StudyEngine:
         plan = self.plan()
         written = 0
         for group in (*plan.relearn, *plan.new):
-            for cards in lesson_groups(group.cards, self._lessons):
-                if self._lessons.covering(cards[0]) is not None:
-                    continue
-                if written == limit:
-                    return
-                yield self._write_lesson(cards)
-                written += 1
+            for form in LessonForm:
+                alike = [card for card in group.cards if card.kind is not CardKind.BEHAVIOURAL and self._form(card) is form]
+                for cards in lesson_groups(alike, self._lessons, form):
+                    if self._lessons.covering(cards[0], form) is not None:
+                        continue
+                    if written == limit:
+                        return
+                    yield self._write(cards, form)
+                    written += 1
 
     def _advance(self, said: list[str]) -> Turn:
         if self._block is not None and self._block.to_ask:
@@ -258,28 +264,42 @@ class StudyEngine:
         first = group.cards[0]
         if first.kind is CardKind.BEHAVIOURAL:
             return self._begin_story(first, said)
-        cards = lesson_groups(group.cards, self._lessons)[0]
-        lesson = self._lessons.covering(cards[0])
-        if lesson is None:
-            self._notify(texts.WRITING_LESSON)
-            lesson = self._write_lesson(cards)
+        form = self._form(first)
+        alike = [card for card in group.cards if card.kind is not CardKind.BEHAVIOURAL and self._form(card) is form]
+        cards = lesson_groups(alike, self._lessons, form)[0]
+        taught = self._lessons.covering(first, form)
+        if taught is None:
+            self._notify(texts.WRITING_REFRESHER if form is LessonForm.REFRESHER else texts.WRITING_LESSON)
+            taught = self._write(cards, form)
         for card in cards:
             self._lessons_seen[card.id] += 1
-        self._block = _Block(lesson=lesson, cards=cards, to_ask=[])
+        if form is LessonForm.REFRESHER:
+            self._state.mark_explained(cards, self._today())
+            self._block = _Block(lesson=taught, cards=cards, to_ask=list(cards[1:]))
+            asks = (texts.refresher(taught, len(cards)), texts.question(first))
+            return self._asks(said, asks, Waiting.ANSWER, first, first.language, _speech_hints((first,), taught.text))
+        self._block = _Block(lesson=taught, cards=cards, to_ask=[])
         return self._asks(
             said,
-            (texts.lesson(lesson, len(cards)), texts.ASK_TO_RETELL),
+            (texts.lesson(taught, len(cards)), texts.ASK_TO_RETELL),
             Waiting.RETELLING,
             None,
             LESSON_LANGUAGE,
-            _speech_hints(cards, lesson.text),
+            _speech_hints(cards, taught.text),
         )
 
-    def _write_lesson(self, cards: Sequence[Card]) -> Lesson:
+    def _form(self, card: Card) -> LessonForm:
+        if card.origin is Origin.OWNER_NOTE and not self._state.get(card.id).back_to_lesson:
+            return LessonForm.REFRESHER
+        return LessonForm.LESSON
+
+    def _write(self, cards: Sequence[Card], form: LessonForm) -> Lesson:
         started = self._timer()
-        draft = self._tutor.write_lesson(cards[0].topic, cards[0].subtopic, cards)
+        write = self._tutor.write_refresher if form is LessonForm.REFRESHER else self._tutor.write_lesson
+        draft = write(cards[0].topic, cards[0].subtopic, cards)
         lesson = Lesson(
-            key=lesson_key(cards),
+            key=lesson_key(cards, form),
+            form=form,
             topic=cards[0].topic,
             subtopic=cards[0].subtopic,
             covers=tuple(CoveredCard(card_id=card.id, fingerprint=fingerprint(card)) for card in cards),
@@ -301,7 +321,7 @@ class StudyEngine:
         feedback = self._listener(spoken).hear_retelling(block.lesson.text, block.cards, retelling)
         seconds = self._timer() - started
         for card in block.cards:
-            self._state.log(self._entry(card, Step.EXPLAIN, retelling, None, (), None, feedback, seconds, spoken))
+            self._state.log(self._entry(card, Step.EXPLAIN, retelling, None, None, feedback, seconds, spoken))
         self._state.mark_explained(block.cards, self._today())
         block.to_ask = list(block.cards)
         return self._advance([texts.retelling_feedback(feedback, len(block.cards))])
@@ -323,6 +343,10 @@ class StudyEngine:
         self._lessons_seen[card.id] += 1
         self._block = _Block(lesson=None, cards=(card,), to_ask=[])
         story = self._state.get(card.id).story
+        if story is None and card.origin is Origin.OWNER_NOTE:
+            story = card.answer
+            self._state.save_story(card.id, story)
+            self._state.mark_explained((card,), self._today())
         waiting = Waiting.STORY if story is None else Waiting.STORY_REVISION
         return self._asks(said, (texts.story_brief(card, story),), waiting, card, card.language, _speech_hints((card,)))
 
@@ -334,9 +358,7 @@ class StudyEngine:
         seconds = self._timer() - started
         self._state.save_story(card.id, story)
         self._state.mark_explained((card,), self._today())
-        self._state.log(
-            self._entry(card, Step.STORY, story, judgement.covered, judgement.mistakes, None, judgement.comment, seconds, spoken)
-        )
+        self._state.log(self._entry(card, Step.STORY, story, judgement, None, judgement.comment, seconds, spoken))
         return self._asks([], (texts.story_review(card, judgement),), Waiting.STORY_REVISION, card, card.language, _speech_hints((card,)))
 
     def _ask_to_retell_story(self) -> Turn:
@@ -356,9 +378,9 @@ class StudyEngine:
 
     def _graded(self, card: Card, answer: str, judgement: Judgement, seconds: float, reference: str, spoken: bool) -> Turn:
         judgement = self._checked(card, judgement)
-        before = self._state.get(card.id)
-        rating = rating_for(judgement.covered, len(judgement.mistakes), recalled_in_full(before.memory, before.last_grade))
-        entry = self._entry(card, Step.QUESTION, answer, judgement.covered, judgement.mistakes, rating, judgement.comment, seconds, spoken)
+        just_taught = self._block is not None and card in self._block.cards
+        rating = rating_for(judgement.covered, len(judgement.mistakes), judgement.bonus, straight_after_teaching=just_taught)
+        entry = self._entry(card, Step.QUESTION, answer, judgement, rating, judgement.comment, seconds, spoken)
         after = self._state.grade_and_log(card, rating, self._now(), entry)
         self._grades[rating] += 1
         said = [texts.graded(card, judgement, rating, reference, _due(after), self._now(), self._zone)]
@@ -478,6 +500,10 @@ class StudyEngine:
             raise TutorError(
                 f"card {card.id} has {len(card.key_points)} key points, the judgement covers {len(judgement.covered)}"
             )
+        if len(judgement.bonus) != len(card.bonus_points):
+            raise TutorError(
+                f"card {card.id} has {len(card.bonus_points)} bonus points, the judgement covers {len(judgement.bonus)}"
+            )
         return judgement
 
     def _entry(
@@ -485,8 +511,7 @@ class StudyEngine:
         card: Card,
         step: Step,
         answer: str,
-        covered: Sequence[bool] | None,
-        mistakes: Sequence[str],
+        judgement: Judgement | None,
         grade: Rating | None,
         feedback: str,
         seconds: float,
@@ -499,12 +524,13 @@ class StudyEngine:
             source=STUDY_SOURCE,
             fingerprint=fingerprint(card),
             answer=answer,
-            key_points=() if covered is None else point_results(card, covered),
-            mistakes=tuple(mistakes),
+            key_points=() if judgement is None else point_results(card, judgement.covered),
+            mistakes=() if judgement is None else judgement.mistakes,
             grade=grade,
             feedback=feedback,
             model_seconds=seconds,
             spoken=spoken,
+            bonus_points=() if judgement is None else bonus_results(card, judgement.bonus),
         )
 
     def _card(self) -> Card:
@@ -524,61 +550,69 @@ def open_study(
     timer: Callable[[], float],
     zone: tzinfo,
     notify: Callable[[str], None],
-    retired: Mapping[str, str] = NOTHING_RETIRED,
 ) -> StudyEngine:
-    cards = load_cards(data_directory / CARDS_FILE).cards
+    loaded = load_cards(data_directory / CARDS_FILE)
     study_directory = data_directory / STUDY_DIRECTORY
     return StudyEngine(
-        cards,
+        loaded.cards,
         LearnerState(study_directory),
         LessonStore(study_directory),
         tutor,
+        outline=loaded.outline,
         now=now,
         timer=timer,
         zone=zone,
         notify=notify,
-        retired=retired,
+        retired={retired.id: retired.successor for retired in loaded.retired},
     )
 
 
-def lesson_groups(cards: Sequence[Card], lessons: LessonStore) -> tuple[tuple[Card, ...], ...]:
-    taught = [card for card in cards if card.kind is not CardKind.BEHAVIOURAL]
+def lesson_groups(cards: Sequence[Card], lessons: LessonStore, form: LessonForm) -> tuple[tuple[Card, ...], ...]:
     groups: list[tuple[Card, ...]] = []
     placed: set[str] = set()
     uncovered: list[Card] = []
-    for card in taught:
+    for card in cards:
         if card.id in placed:
             continue
-        written = lessons.covering(card)
+        written = lessons.covering(card, form)
         if written is None:
             uncovered.append(card)
             continue
-        together = tuple(other for other in taught if other.id not in placed and written.covers_card(other))
+        together = tuple(other for other in cards if other.id not in placed and written.covers_card(other))
         placed.update(other.id for other in together)
         groups.append(together)
-    first_uncovered = {cards[0].id: cards for cards in _chunks(uncovered)}
+    first_uncovered = {chunk[0].id: chunk for chunk in _chunks(uncovered, form)}
     ordered: list[tuple[Card, ...]] = []
-    for card in taught:
+    for card in cards:
         if card.id in first_uncovered:
             ordered.append(first_uncovered[card.id])
         ordered.extend(group for group in groups if group[0].id == card.id)
     return tuple(ordered)
 
 
-def _chunks(cards: Sequence[Card]) -> list[tuple[Card, ...]]:
+def _chunks(cards: Sequence[Card], form: LessonForm) -> list[tuple[Card, ...]]:
+    taught_together: dict[str, list[Card]] = {}
+    for card in cards:
+        taught_together.setdefault(_note_page(card) if form is LessonForm.REFRESHER else "", []).append(card)
     chunks: list[tuple[Card, ...]] = []
-    left = list(cards)
-    while left:
-        lessons = -(-len(left) // LESSON_CARDS)
-        size = -(-len(left) // lessons)
-        chunks.append(tuple(left[:size]))
-        left = left[size:]
+    for left in taught_together.values():
+        while left:
+            lessons = -(-len(left) // LESSON_CARDS)
+            size = -(-len(left) // lessons)
+            chunks.append(tuple(left[:size]))
+            left = left[size:]
     return chunks
+
+
+def _note_page(card: Card) -> str:
+    if card.note_url is None:
+        raise ValueError(f"card {card.id} has no note to refresh")
+    return urldefrag(card.note_url).url
 
 
 def _speech_hints(cards: Sequence[Card], lesson_text: str = "") -> tuple[str, ...]:
     names = [term.name for card in cards for term in card.terms]
-    names.extend(card.subtopic for card in cards if card.subtopic is not None)
+    names.extend(card.subtopic for card in cards)
     names.extend(NAME_IN_BACKTICKS.findall(lesson_text))
     first_spelling: dict[str, str] = {}
     for name in names:

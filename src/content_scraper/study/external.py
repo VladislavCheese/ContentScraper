@@ -6,8 +6,17 @@ from pathlib import Path
 from fsrs import Rating
 
 from content_scraper.cards import Card, fingerprint
-from content_scraper.study.schedule import rating_for, recalled_in_full
-from content_scraper.study.state import CardState, LearnerState, ReviewEntry, Stage, Step, point_results, story_on_file
+from content_scraper.study.schedule import rating_for
+from content_scraper.study.state import (
+    CardState,
+    LearnerState,
+    ReviewEntry,
+    Stage,
+    Step,
+    bonus_results,
+    point_results,
+    story_on_file,
+)
 
 STUDY_DIRECTORY = "study"
 
@@ -32,12 +41,14 @@ def record_external_result(
     source: str,
     key: str | None = None,
     spoken: bool = False,
+    bonus_covered: Sequence[bool] | None = None,
 ) -> RecordedResult:
     if not source.strip():
         raise ValueError("an external result names where it comes from")
     if key is not None and not key.strip():
         raise ValueError("the key of an external result must not be blank")
     results = point_results(card, covered)
+    bonus = () if bonus_covered is None else bonus_results(card, bonus_covered)
     state = LearnerState(study_directory)
     try:
         if key is not None:
@@ -48,8 +59,7 @@ def record_external_result(
                 return _result(recorded.grade, state.get(recorded.card_id), repeated=True)
         if not state.knows(card.id):
             state.enter_as_new(card)
-        before = state.get(card.id)
-        rating = rating_for(covered, len(mistakes), recalled_in_full(before.memory, before.last_grade))
+        rating = rating_for(covered, len(mistakes), bonus_covered, straight_after_teaching=False)
         after = state.grade_and_log(
             card,
             rating,
@@ -68,6 +78,7 @@ def record_external_result(
                 model_seconds=None,
                 spoken=spoken,
                 external_key=key,
+                bonus_points=bonus,
             ),
         )
         return _result(rating, after, repeated=False)

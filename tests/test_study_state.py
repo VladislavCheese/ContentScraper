@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 from fsrs import Rating
-from test_study_support import MORNING, card
+from test_study_support import MORNING, card, outline_of
 
 from content_scraper.cards import Verification, fingerprint
 from content_scraper.study.plan import build_plan
@@ -18,7 +18,7 @@ def state(tmp_path) -> LearnerState:
 
 
 def _plan(state: LearnerState, cards, now=MORNING):
-    return build_plan(cards, state.all(), GO, now)
+    return build_plan(cards, state.all(), GO, now, outline=outline_of(cards))
 
 
 def _ids(groups) -> list[str]:

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import pytest
 from test_study_support import MORNING, ScriptedTutor, card, outline_of
 
-from content_scraper.cards import CARDS_FILE, save_cards
+from content_scraper.cards import CARDS_FILE, Retired, TopicOutline, save_cards
 from content_scraper.study.__main__ import main
 from content_scraper.study.engine import open_study
 from content_scraper.study.state import LearnerState, Stage, TopicChoice
@@ -168,3 +168,22 @@ def test_a_new_session_can_be_asked_for_over_an_interrupted_one(data_dir):
 
     assert code == 0 and "Продолжаю сессию" not in output
     assert "How is a map built?" in output and "Сессия закончена." in output
+
+
+def test_retired_ids_and_the_outline_are_taken_from_the_cards_file(data_dir):
+    tutor = ScriptedTutor()
+    _run(data_dir, "choose", "Go")
+    _run(data_dir, "start", typed="a map is a hash table\n\n++\n\n/stop\n", tutor=tutor)
+    successor = card("go-9", topic="Go", subtopic="map", question="How is a map built and grown?")
+    cards = (successor, *CARDS[1:])
+    outline = (TopicOutline(topic="Go", subtopics=("slice", "map")), TopicOutline(topic="Databases / PostgreSQL", subtopics=("index",)))
+    save_cards(data_dir / CARDS_FILE, cards, (Retired(id="go-1", successor="go-9"),), outline, datetime(2026, 3, 2, tzinfo=UTC))
+
+    code, output = _run(data_dir, "queue", tutor=tutor)
+
+    assert code == 0
+    assert "заменены преемником, расписание перенесено: 1" in output
+    assert output.index("к уроку: Go · map") < output.index("новое: Go · slice")
+    state = LearnerState(data_dir / "study")
+    assert state.get("go-9").stage is Stage.LEARNING and state.get("go-1").retired_to == "go-9"
+    assert "заменены преемником" not in _run(data_dir, "queue", tutor=tutor)[1]

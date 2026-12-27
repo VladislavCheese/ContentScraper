@@ -20,14 +20,16 @@ def card(
     question: str | None = None,
     answer: str | None = None,
     key_points: tuple[str, ...] = ("first point", "second point"),
+    bonus_points: tuple[str, ...] = (),
     terms: tuple[str, ...] = (),
     asked: int = 1,
     verification: Verification = Verification.CONFIRMED,
     common_mistake: str | None = None,
+    note: str | None = None,
 ) -> Card:
     return Card(
         id=card_id,
-        origin=Origin.INTERVIEW,
+        origin=Origin.INTERVIEW if note is None else Origin.OWNER_NOTE,
         kind=kind,
         topic=topic,
         subtopic=subtopic,
@@ -37,7 +39,7 @@ def card(
         answer_post_id=None,
         answer_by_author=None,
         key_points=key_points,
-        bonus_points=(),
+        bonus_points=bonus_points,
         follow_ups=(),
         common_mistake=common_mistake,
         terms=tuple(Term(name=name, explanation=f"What {name} means.") for name in terms),
@@ -53,9 +55,9 @@ def card(
                 stage=None,
                 outcome=Outcome.UNKNOWN,
             )
-            for number in range(asked)
+            for number in range(asked if note is None else 0)
         ),
-        note_url=None,
+        note_url=None if note is None else f"https://notes.example.test/{note}#{card_id}",
     )
 
 
@@ -82,6 +84,7 @@ class Clock:
 class ScriptedTutor:
     def __init__(self):
         self.lessons_written: list[tuple[str, ...]] = []
+        self.refreshers_written: list[tuple[str, ...]] = []
         self.retellings: list[str] = []
         self.answers: list[tuple[str, str]] = []
         self.stories: list[tuple[str, str]] = []
@@ -92,7 +95,17 @@ class ScriptedTutor:
     def for_speech(self) -> "HearingTutor":
         return HearingTutor(self)
 
-    def write_lesson(self, topic: str, subtopic: str | None, cards: Sequence[Card]) -> LessonDraft:
+    def write_refresher(self, topic: str, subtopic: str, cards: Sequence[Card]) -> LessonDraft:
+        self._maybe_fail()
+        ids = tuple(card.id for card in cards)
+        self.refreshers_written.append(ids)
+        return LessonDraft(
+            text=f"Refresher {len(self.refreshers_written)} on the notes about {subtopic} for {', '.join(ids)}.",
+            sources=(Source(title="Made-up documentation", url="https://docs.example.test/page"),),
+            disagreements=("Card 1 says eight, the documentation says sixteen.",) if "outdated" in ids[0] else (),
+        )
+
+    def write_lesson(self, topic: str, subtopic: str, cards: Sequence[Card]) -> LessonDraft:
         self._maybe_fail()
         ids = tuple(card.id for card in cards)
         self.lessons_written.append(ids)
@@ -150,16 +163,25 @@ class HearingTutor:
 
 
 def marks(text: str) -> Judgement:
-    signs = [sign for sign in text if sign in "+-"]
+    must_haves, _, bonus = text.partition("|")
     return Judgement(
-        covered=tuple(sign == "+" for sign in signs),
+        covered=tuple(sign == "+" for sign in must_haves if sign in "+-"),
         mistakes=("A wrong statement.",) if "!" in text else (),
         comment=f"Comment on {text}",
+        bonus=tuple(sign == "+" for sign in bonus if sign in "+-"),
     )
 
 
 class Study:
-    def __init__(self, directory: Path, cards: Sequence[Card], clock: Clock | None = None, tutor: ScriptedTutor | None = None):
+    def __init__(
+        self,
+        directory: Path,
+        cards: Sequence[Card],
+        clock: Clock | None = None,
+        tutor: ScriptedTutor | None = None,
+        outline: Sequence[TopicOutline] | None = None,
+    ):
+        self.outline = outline
         self.directory = directory
         self.clock = clock or Clock()
         self.tutor = tutor or ScriptedTutor()
@@ -174,6 +196,7 @@ class Study:
             self.state,
             self.lessons,
             self.tutor,
+            outline=self.outline or outline_of(cards),
             now=self.clock,
             timer=lambda: 0.0,
             zone=UTC,
@@ -183,7 +206,7 @@ class Study:
 
     def restarted(self, cards: Sequence[Card]) -> "Study":
         self.state.close()
-        return Study(self.directory, cards, self.clock, self.tutor)
+        return Study(self.directory, cards, self.clock, self.tutor, self.outline)
 
     def choose(self, *topics: str) -> None:
         self.state.choose_topics([TopicChoice(topic=topic, subtopics=None) for topic in topics])

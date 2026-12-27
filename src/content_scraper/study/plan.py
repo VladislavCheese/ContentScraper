@@ -4,7 +4,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from content_scraper.cards import Card, CardKind, Verification
+from content_scraper.cards import Card, CardKind, Origin, TopicOutline, Verification
 from content_scraper.study.state import CardState, Stage, TopicChoice
 
 KIND_ORDER = {
@@ -14,12 +14,14 @@ KIND_ORDER = {
     CardKind.EXPERIENCE: 3,
     CardKind.BEHAVIOURAL: 4,
 }
+ORIGIN_ORDER = {Origin.INTERVIEW: 0, Origin.OWNER_NOTE: 1}
 
 
 @dataclass(frozen=True)
 class Group:
     topic: str
-    subtopic: str | None
+    subtopic: str
+    origin: Origin
     cards: tuple[Card, ...]
 
 
@@ -37,6 +39,8 @@ def build_plan(
     choices: Sequence[TopicChoice],
     now: datetime,
     set_aside: Collection[str] = (),
+    *,
+    outline: Sequence[TopicOutline],
 ) -> Plan:
     eligible = [
         card
@@ -58,8 +62,8 @@ def build_plan(
             later.append(state.memory.due)
     return Plan(
         reviews=_interleaved_by_topic(sorted(reviews, key=lambda card: (_due_key(states[card.id]), card.id))),
-        relearn=_groups_in_learning_order(relearn),
-        new=_groups_in_learning_order(new),
+        relearn=_groups_in_learning_order(relearn, choices, outline),
+        new=_groups_in_learning_order(new, choices, outline),
         next_due=min(later) if later else None,
     )
 
@@ -85,42 +89,29 @@ def _interleaved_by_topic(cards: Sequence[Card]) -> tuple[Card, ...]:
     return tuple(ordered)
 
 
-def _groups_in_learning_order(cards: Sequence[Card]) -> tuple[Group, ...]:
-    members: dict[tuple[str, str | None], list[Card]] = {}
+def _groups_in_learning_order(cards: Sequence[Card], choices: Sequence[TopicChoice], outline: Sequence[TopicOutline]) -> tuple[Group, ...]:
+    chosen = {choice.topic: position for position, choice in enumerate(choices)}
+    place = {(listed.topic, subtopic): position for listed in outline for position, subtopic in enumerate(listed.subtopics)}
+    members: dict[tuple[int, int, int], list[Card]] = {}
     for card in cards:
-        members.setdefault((card.topic, card.subtopic), []).append(card)
-    group_of = {card.id: key for key, group in members.items() for card in group}
-    builds_on = _builds_on(cards)
-    group_builds_on: dict[tuple[str, str | None], Counter[tuple[str, str | None]]] = {key: Counter() for key in members}
-    for card_id, basics in builds_on.items():
-        for basic in basics:
-            if group_of[basic] != group_of[card_id]:
-                group_builds_on[group_of[card_id]][group_of[basic]] += 1
-    group_rank = {
-        key: (
-            min(KIND_ORDER[card.kind] for card in group),
-            -sum(len(card.occurrences) for card in group),
-            key[0],
-            key[1] or "",
-        )
-        for key, group in members.items()
-    }
-    ordered_groups = _basics_first(list(members), group_builds_on, group_rank)
+        if (card.topic, card.subtopic) not in place:
+            raise ValueError(f"card {card.id}: {card.topic!r}, {card.subtopic!r} is not in the outline")
+        members.setdefault((chosen[card.topic], place[card.topic, card.subtopic], ORIGIN_ORDER[card.origin]), []).append(card)
     groups = []
-    for key in ordered_groups:
-        inside = {card.id for card in members[key]}
-        card_rank = {card.id: (KIND_ORDER[card.kind], -len(card.occurrences), card.id) for card in members[key]}
-        inner_builds_on = {card.id: Counter(builds_on[card.id] & inside) for card in members[key]}
+    for key in sorted(members):
         by_id = {card.id: card for card in members[key]}
-        ordered_ids = _basics_first(list(by_id), inner_builds_on, card_rank)
-        groups.append(Group(topic=key[0], subtopic=key[1], cards=tuple(by_id[card_id] for card_id in ordered_ids)))
+        card_rank = {card.id: (KIND_ORDER[card.kind], -len(card.occurrences), card.id) for card in members[key]}
+        builds_on = {card_id: Counter(basics) for card_id, basics in _builds_on(members[key]).items()}
+        first = members[key][0]
+        ordered = tuple(by_id[card_id] for card_id in _basics_first(list(by_id), builds_on, card_rank))
+        groups.append(Group(topic=first.topic, subtopic=first.subtopic, origin=first.origin, cards=ordered))
     return tuple(groups)
 
 
 def _builds_on(cards: Sequence[Card]) -> dict[str, set[str]]:
     names = {term.name.casefold() for card in cards for term in card.terms}
-    subjects = [(card.id, (card.subtopic or "").casefold(), card.question.casefold()) for card in cards]
-    about = {name: {card_id for card_id, subtopic, question in subjects if _is_about(subtopic, question, name)} for name in names}
+    questions = [(card.id, card.question.casefold()) for card in cards]
+    about = {name: {card_id for card_id, question in questions if _is_about(question, name)} for name in names}
     builds_on: dict[str, set[str]] = {card.id: set() for card in cards}
     for card in cards:
         for term in card.terms:
@@ -130,9 +121,7 @@ def _builds_on(cards: Sequence[Card]) -> dict[str, set[str]]:
     return builds_on
 
 
-def _is_about(subtopic: str, question: str, name: str) -> bool:
-    if subtopic == name:
-        return True
+def _is_about(question: str, name: str) -> bool:
     return name in question and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", question) is not None
 
 

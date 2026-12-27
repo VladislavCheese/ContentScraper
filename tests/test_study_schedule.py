@@ -4,48 +4,50 @@ import pytest
 from fsrs import Rating, State
 from test_study_support import MORNING, card
 
-from content_scraper.study.schedule import rating_for, recalled_in_full, schedule
+from content_scraper.study.schedule import rating_for, schedule
 from content_scraper.study.state import LearnerState, Stage
 
 
 @pytest.mark.parametrize(
-    ("covered", "mistakes", "full_last_time", "rating"),
+    ("must_haves", "mistakes", "bonus", "rating"),
     [
-        ((False,), 0, False, Rating.Again),
-        ((True,), 0, False, Rating.Good),
-        ((False, False), 0, False, Rating.Again),
-        ((True, False), 0, False, Rating.Hard),
-        ((True, True), 0, False, Rating.Good),
-        ((True, False, False), 0, False, Rating.Again),
-        ((True, True, False), 0, False, Rating.Hard),
-        ((True, True, False, False), 0, False, Rating.Hard),
-        ((True, False, False, False), 0, True, Rating.Again),
-        ((True, True, True), 1, False, Rating.Hard),
-        ((True, True, True), 1, True, Rating.Hard),
-        ((True, True, True), 0, True, Rating.Easy),
-        ((True, True, False), 0, True, Rating.Hard),
-        ((False, False, False), 2, False, Rating.Again),
+        ((False, False), 0, (), Rating.Again),
+        ((True, False), 0, (), Rating.Hard),
+        ((True, True), 0, (), Rating.Good),
+        ((True, False, False), 0, (), Rating.Again),
+        ((True, True, False), 0, (), Rating.Hard),
+        ((True, True, False, False), 0, (), Rating.Hard),
+        ((True, False, False, False), 0, (True, True), Rating.Again),
+        ((True, True, True), 1, (), Rating.Hard),
+        ((True, True, True), 1, (True, True), Rating.Hard),
+        ((True, True, False), 0, (True, True), Rating.Hard),
+        ((False, False, False), 2, (), Rating.Again),
+        ((True, True, True), 0, (False, False, False, False), Rating.Good),
+        ((True, True, True), 0, (True, False), Rating.Good),
+        ((True, True, True), 0, (True, True), Rating.Easy),
+        ((True, True), 0, (True,), Rating.Easy),
+        ((True, True), 0, None, Rating.Good),
     ],
 )
-def test_key_points_and_mistakes_map_to_the_four_ratings(covered, mistakes, full_last_time, rating):
-    assert rating_for(covered, mistakes, full_last_time) is rating
+def test_must_haves_mistakes_and_bonus_points_map_to_the_four_ratings(must_haves, mistakes, bonus, rating):
+    assert rating_for(must_haves, mistakes, bonus, straight_after_teaching=False) is rating
+
+
+@pytest.mark.parametrize("bonus", [(), (False, False), (True, False), (True, True), None])
+def test_bonus_points_never_lower_a_grade(bonus):
+    assert rating_for((True, True, True), 0, bonus, straight_after_teaching=False) in (Rating.Good, Rating.Easy)
+    assert rating_for((True, True, False), 0, bonus, straight_after_teaching=False) is Rating.Hard
+    assert rating_for((True, False, False), 0, bonus, straight_after_teaching=False) is Rating.Again
+
+
+def test_an_answer_given_straight_after_the_lesson_is_never_easy():
+    assert rating_for((True, True), 0, (True, True), straight_after_teaching=True) is Rating.Good
+    assert rating_for((True, True), 0, (True, True), straight_after_teaching=False) is Rating.Easy
 
 
 def test_a_grade_needs_at_least_one_key_point():
     with pytest.raises(ValueError, match="key point"):
-        rating_for((), 0, False)
-
-
-def test_easy_needs_a_card_in_review_that_was_recalled_in_full_last_time():
-    learning = schedule(None, Rating.Good, MORNING).memory
-    in_review = schedule(learning, Rating.Good, MORNING + timedelta(minutes=10)).memory
-
-    assert learning.state is State.Learning and in_review.state is State.Review
-    assert not recalled_in_full(None, None)
-    assert not recalled_in_full(learning, Rating.Good)
-    assert not recalled_in_full(in_review, Rating.Hard)
-    assert recalled_in_full(in_review, Rating.Good)
-    assert recalled_in_full(in_review, Rating.Easy)
+        rating_for((), 0, (), straight_after_teaching=False)
 
 
 def test_a_card_moves_through_several_days_and_a_lapse(tmp_path):
