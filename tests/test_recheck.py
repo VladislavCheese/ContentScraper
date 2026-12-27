@@ -1,7 +1,10 @@
 import pytest
-from test_verification import BLOG, CHECKED_AT, RECHECKED_AT, SPEC, Desk, FakeWeb, asked, card, wrong
+from test_card_support import CHANNEL, CONFLICT, LATER, MAP_EN, NIL_MAP, Base, FakeModel, note, soft
+from test_verification import BLOG, CHECKED_AT, RECHECKED_AT, SPEC, Checks, Desk, FakeWeb, asked, card, verify, wrong
 
 from content_scraper.cards import Card, CardKind, Origin, Term, Verification
+from content_scraper.pipeline import AUDITS, REVIEWS, note_fixes, stored_audits, stored_reviews
+from content_scraper.store import Store
 from content_scraper.stages.verify import REVIEW_BATCH, Edit, EditedField, edited, waiting_for_audit
 
 OWN = "owner?"
@@ -363,3 +366,77 @@ def test_the_owner_own_stories_are_not_applicable_and_nobody_is_asked(desk, web)
     assert [found.verification for found in checked.values()] == [Verification.NOT_APPLICABLE] * 2
     assert [(found.verified_on, found.sources) for found in checked.values()] == [(None, ())] * 2
     assert (web.calls, desk.second.calls, desk.audit.calls, desk.recording.calls) == ([], [], [], [])
+
+
+@pytest.fixture
+def base(tmp_path) -> Base:
+    return Base(Store(tmp_path / "data"))
+
+
+@pytest.fixture
+def model() -> FakeModel:
+    return FakeModel()
+
+
+@pytest.fixture
+def checks(web) -> Checks:
+    return Checks(web)
+
+
+def test_one_run_takes_every_card_through_the_checks_it_needs_and_a_second_run_asks_nobody(base, model, web, checks):
+    base.interview(
+        "p1", "2026-05-01", notes=(note(MAP_EN), note(NIL_MAP), note(CHANNEL)), soft=(soft(CONFLICT),), speech="we argued and agreed"
+    )
+    web.replies[MAP_EN] = wrong()
+    web.replies[NIL_MAP] = CANNOT_SETTLE
+
+    run = verify(base, model, checks)
+
+    cards = base.cards()
+    assert (run.waiting, run.checked, run.retold, run.reviewed, run.audited) == (3, 3, (1, 1), (1, 1), (1, 1))
+    assert [cards[question].verification for question in (MAP_EN, NIL_MAP, CHANNEL, CONFLICT)] == [
+        Verification.CORRECTED,
+        Verification.CONFIRMED,
+        Verification.CONFIRMED,
+        Verification.CONFIRMED,
+    ]
+    assert (checks.review.calls, checks.audit.calls, checks.recording.calls) == ([[NIL_MAP]], [[MAP_EN]], [[CONFLICT]])
+    assert "we argued and agreed" in checks.recording.requests[0]
+    assert (sorted(stored_reviews(base.store)), sorted(stored_audits(base.store))) == (["q-0002"], ["q-0001"])
+    assert (REVIEWS, AUDITS) == ("verification_review", "verification_audit")
+    written = base.store.cards_path.read_bytes()
+    asked_before = len(checks.second_calls)
+    again = verify(base, model, checks, now=LATER)
+    assert (again.retold, again.reviewed, again.audited, again.file_rewritten) == ((0, 0), (0, 0), (0, 0), False)
+    assert (len(checks.second_calls), base.store.cards_path.read_bytes()) == (asked_before, written)
+    assert base.build(model, now=LATER).file_rewritten is False
+
+
+def test_a_limit_holds_for_every_check(base, model, web, checks):
+    questions = (MAP_EN, NIL_MAP, CHANNEL)
+    base.interview("p1", "2026-05-01", notes=tuple(note(question) for question in questions))
+    for question in questions:
+        web.replies[question] = wrong()
+
+    run = verify(base, model, checks, limit=2)
+
+    assert (run.waiting, run.checked, run.audited) == (3, 2, (2, 2))
+
+
+def test_the_fixes_list_the_corrected_and_the_disputed_notes_of_the_owner_by_page(desk, web):
+    web.replies[OWN] = NOTE_IS_WRONG
+    web.replies["second?"] = NOTE_IS_WRONG
+    web.replies["third?"] = NOTE_IS_WRONG
+    desk.second.replies[OWN] = found_wrong(change("answer", "The answer to", "An answer to"))
+    desk.second.replies["second?"] = {"finding": "disputed", "reason": "Two vendors disagree.", "source_says": "One says ten."}
+    cards = desk.review(own_note(), own_note("q-0002", "second?"), own_note("q-0003", "third?"), card("q-0004", ASKED))
+
+    fixes = note_fixes(tuple(cards.values()), desk.reviews, {"page": "Go"})
+
+    assert [(fix.card_id, fix.page_title, fix.corrected) for fix in fixes] == [("q-0001", "Go", True), ("q-0002", "Go", False)]
+    assert (fixes[0].what_is_wrong, fixes[0].source_says) == ("The note says the old order.", "The spec says the order is not defined.")
+    assert (fixes[0].replacements, fixes[0].sources) == ((("The answer to", "An answer to"),), (BLOG,))
+    assert (fixes[0].note_url, fixes[0].question) == ("https://www.notion.so/page#q-0001", OWN)
+    assert (fixes[1].what_is_wrong, fixes[1].source_says, fixes[1].replacements) == ("Two vendors disagree.", "One says ten.", ())
+    with pytest.raises(ValueError, match="q-0001: no page of the owner is known under page"):
+        note_fixes(tuple(cards.values()), desk.reviews, {})
