@@ -1,11 +1,12 @@
+import threading
 from datetime import UTC, timedelta
 
 import pytest
 from fsrs import Rating
 from test_study_support import MORNING, ScriptedTutor, Study, card, outline_of
 
-from content_scraper.cards import CardKind, TopicOutline, fingerprint
-from content_scraper.study import record_external_result, texts
+from content_scraper.cards import CardKind, TopicOutline, Verification, fingerprint
+from content_scraper.study import record_external_result, report, texts
 from content_scraper.study.engine import LESSON_CARDS, SKIP_COMMAND, STOP_COMMAND, NoTopicsChosen, StudyEngine, Waiting
 from content_scraper.study.lessons import LessonForm
 from content_scraper.study.state import LearnerState, Stage, Step
@@ -995,3 +996,268 @@ def test_a_story_review_names_what_would_make_the_story_stronger_and_leaves_no_g
     assert "+ own actions\n− result" in review
     assert "Что сделало бы историю сильнее:\n· what was learnt" in review and "a number" not in review
     assert "\n\n\n" not in review
+
+
+def test_an_owner_story_marked_as_nothing_to_check_is_taught_and_a_disputed_card_is_not(tmp_path):
+    own = card(
+        "soft-own",
+        topic="Behavioural",
+        kind=CardKind.BEHAVIOURAL,
+        question="Why are you looking for a job?",
+        answer="I want to own a service end to end.",
+        note="soft-page",
+        verification=Verification.NOT_APPLICABLE,
+    )
+    doubted = card("soft-doubted", topic="Behavioural", kind=CardKind.BEHAVIOURAL, note="soft-page", verification=Verification.DISPUTED)
+    study = _study(tmp_path, [doubted, own])
+
+    brief = study.engine.start()
+
+    assert study.engine.synced.held == ("soft-doubted",)
+    assert brief.card_id == "soft-own" and brief.waiting is Waiting.STORY_REVISION
+    assert "Твой ответ:\nI want to own a service end to end." in brief.asks[0]
+    study.engine.reply("дальше")
+    assert study.engine.reply("to own a service ++").waiting is None
+
+
+CORRECTED_NOTE = card(
+    "note-fixed",
+    question="Сколько слотов в bucket?",
+    answer="Восемь в классической реализации, в новых версиях устройство другое.",
+    note="go-page",
+    verification=Verification.CORRECTED,
+    verification_note="В заметке сказано, что слотов всегда восемь; по документации это верно только для старой реализации.",
+)
+
+
+def test_a_refresher_says_what_in_the_owner_note_differs_from_the_source_with_the_sources_and_the_link_to_the_note(tmp_path):
+    study = _study(tmp_path, [CORRECTED_NOTE, card("note-right", note="go-page")])
+
+    turn = study.engine.start()
+
+    shown = turn.asks[0]
+    assert "В карточках это уже исправлено, ответы проверяются по исправленному, а в Notion заметка осталась прежней:" in shown
+    assert (
+        "- В заметке сказано, что слотов всегда восемь; по документации это верно только для старой реализации.\n"
+        "  Источники: https://docs.example.test/page\n"
+        "  Поправить в Notion: https://notes.example.test/go-page#note-fixed"
+    ) in shown
+    assert shown.count("Поправить в Notion") == 1
+    assert study.tutor.refreshers_written == [("note-fixed", "note-right")]
+
+    graded = study.engine.reply("+-")
+
+    assert study.tutor.answers == [("note-fixed", "+-")]
+    assert "Эталонный ответ:\nВосемь в классической реализации, в новых версиях устройство другое." in graded.said[0]
+    assert "При проверке по первоисточникам исправлено: В заметке сказано, что слотов всегда восемь" in graded.said[0]
+    assert "Поправить в Notion: https://notes.example.test/go-page#note-fixed" in graded.said[0]
+
+
+def test_a_lesson_names_in_one_line_what_is_commonly_said_wrong_about_a_corrected_interview_card(tmp_path):
+    fixed = card("map-fixed", verification=Verification.CORRECTED, verification_note="The card said a stack starts at 2 KB; that is only the minimum.")
+    study = _study(tmp_path, [fixed, MAP_CARDS[0]])
+    study.state.set_new_per_day(100)
+
+    lesson = study.engine.start()
+
+    shown = lesson.asks[0]
+    assert "Что в этих вопросах часто говорят неверно, карточки исправлены по первоисточникам:\n- The card said a stack starts at 2 KB; that is only the minimum." in shown
+    assert "Поправить в Notion" not in shown
+    assert study.tutor.lessons_written == [("map-1", "map-fixed")]
+
+
+def test_a_lesson_about_cards_that_were_not_corrected_has_no_such_part(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+
+    assert "часто говорят неверно" not in study.engine.start().asks[0]
+
+
+ASKED = card("map-asked", question="How does a map grow?", answer="It doubles and evacuates.", key_points=("doubles", "evacuates"), asked=5)
+OWN_NOTE = card("note-own", question="Как растёт map?", answer="Мой конспект про рост map.", note="go-page", same_as="map-asked")
+
+
+def test_a_note_and_the_interview_card_with_the_same_question_are_learnt_as_one_thing(tmp_path):
+    study = _study(tmp_path, [OWN_NOTE, ASKED, MAP_NOTES[0]])
+    study.state.set_new_per_day(100)
+
+    lesson = study.engine.start()
+
+    assert [member.id for member in study.engine.cards] == ["map-asked", "note-1"]
+    assert study.engine.synced.added == ("map-asked", "note-1") and not study.state.knows("note-own")
+    assert lesson.waiting is Waiting.RETELLING and study.tutor.lessons_written == [("map-asked",)]
+    assert (
+        "Твои заметки по вопросам этого урока:\n\n"
+        "К вопросу «How does a map grow?»:\nМой конспект про рост map.\nЗаметка: https://notes.example.test/go-page#note-own"
+    ) in lesson.asks[0]
+    question = study.engine.reply("my retelling")
+    assert question.card_id == "map-asked" and question.asks[0].endswith("How does a map grow?")
+
+    refresher = study.engine.reply("++")
+
+    assert study.tutor.refreshers_written == [("note-1",)] and refresher.card_id == "note-1"
+    end = study.engine.reply("++")
+    assert end.waiting is None and [asked for asked, _ in study.tutor.answers] == ["map-asked", "note-1"]
+    assert "Go: карточек 2, новых 0" in report.topics_list(study.engine.cards, study.state.all(), study.state.chosen_topics())
+
+
+def test_a_disputed_note_is_not_shown_with_the_lesson_of_its_twin_and_two_notes_of_one_twin_are_both_shown(tmp_path):
+    doubted = card("note-doubted", answer="Спорный конспект.", note="go-page", same_as="map-asked", verification=Verification.DISPUTED)
+    second = card(
+        "note-second",
+        answer="Второй конспект.",
+        note="other-page",
+        same_as="map-asked",
+        verification=Verification.CORRECTED,
+        verification_note="В заметке рост назван мгновенным.",
+    )
+    study = _study(tmp_path, [ASKED, OWN_NOTE, doubted, second])
+
+    shown = study.engine.start().asks[0]
+
+    assert "Мой конспект про рост map." in shown and "Второй конспект." in shown and "Спорный конспект." not in shown
+    assert "В Notion эта заметка расходится с первоисточником: В заметке рост назван мгновенным." in shown
+    assert study.engine.synced.held == ()
+
+
+def test_a_state_that_studied_the_note_and_its_twin_apart_keeps_the_later_schedule_under_the_twin(tmp_path):
+    apart = [ASKED, card("note-own", question="Как растёт map?", answer="Мой конспект про рост map.", note="go-page")]
+    study = _study(tmp_path, apart)
+    study.state.set_new_per_day(100)
+    _teach(study, ["++"])
+    study.clock.advance(minutes=5)
+    assert "Good" in study.engine.reply("++").said[0]
+    later = study.state.get("note-own").memory
+
+    together = study.restarted([ASKED, OWN_NOTE])
+
+    assert together.engine.synced.merged == (("note-own", "map-asked"),)
+    assert together.state.get("map-asked").memory == later and not together.state.get("map-asked").changed
+    study.clock.advance(minutes=10)
+    review = together.engine.start()
+    assert review.card_id == "map-asked" and review.waiting is Waiting.ANSWER and "Урок" not in _text(review)
+    assert together.engine.reply("++ ").waiting is None
+
+
+def test_a_behavioural_twin_starts_from_the_owner_note_as_the_story_and_still_shows_the_example(tmp_path):
+    asked = card(
+        "soft-asked",
+        topic="Behavioural",
+        kind=CardKind.BEHAVIOURAL,
+        question="Why do you want to leave your current job?",
+        answer="Somebody else's reasons.",
+    )
+    own = card(
+        "soft-own",
+        topic="Behavioural",
+        kind=CardKind.BEHAVIOURAL,
+        question="Почему ищешь работу?",
+        answer="Хочу отвечать за сервис целиком.",
+        note="soft-page",
+        same_as="soft-asked",
+    )
+    study = _study(tmp_path, [asked, own])
+
+    brief = study.engine.start()
+
+    assert brief.card_id == "soft-asked" and brief.waiting is Waiting.STORY_REVISION
+    assert "Why do you want to leave your current job?" in brief.asks[0]
+    assert "Твой ответ:\nХочу отвечать за сервис целиком." in brief.asks[0]
+    assert "Пример чужого ответа, не для заучивания:\nSomebody else's reasons." in brief.asks[0]
+    assert "В заметке сейчас" not in brief.asks[0]
+    assert study.state.get("soft-asked").story == "Хочу отвечать за сервис целиком."
+    assert study.tutor.stories == []
+
+
+def test_a_note_that_names_a_twin_the_engine_does_not_have_is_an_error(tmp_path):
+    with pytest.raises(ValueError, match="same_as map-asked is not a card studied on its own"):
+        Study(tmp_path / "study", [OWN_NOTE])
+
+
+def test_preparing_ahead_covers_the_next_steps_of_the_queue_in_the_order_of_the_session(tmp_path):
+    cards = [*MAP_NOTES, MAP_CARDS[0], card("slice-1", subtopic="slice"), STORY_CARD]
+    study = Study(tmp_path / "study", cards, outline=(*NOTE_OUTLINE, TopicOutline(topic="Behavioural", subtopics=("conflict",))))
+    study.choose("Go", "Behavioural")
+    study.state.set_new_per_day(1)
+
+    first = list(study.engine.prepare_ahead(2))
+
+    assert [[covered.card_id for covered in step.lesson.covers] for step in first] == [["map-1"], ["note-1", "note-2"]]
+    assert study.tutor.lessons_written == [("map-1",)] and study.tutor.refreshers_written == [("note-1", "note-2")]
+
+    again = list(study.engine.prepare_ahead(3))
+
+    assert [step.written for step in again] == [False, False, True]
+    assert study.tutor.lessons_written == [("map-1",), ("slice-1",)]
+    assert [step.written for step in study.engine.prepare_ahead(10)] == [False, False, False]
+    assert study.notices == []
+
+
+def test_a_prepared_lesson_is_used_while_the_wording_matches_and_written_again_after_a_card_changed(tmp_path):
+    study = _study(tmp_path, MAP_CARDS)
+    list(study.engine.prepare_ahead(1))
+
+    assert "Lesson 1 about map" in study.engine.start().asks[0]
+    assert study.notices == [] and len(study.tutor.lessons_written) == 1
+
+    reworded = card("map-1", question="How is a map built?", answer="A newer layout.", key_points=("buckets", "grows by doubling"), asked=3)
+    again = study.restarted([reworded, MAP_CARDS[1]])
+    again.engine.start()
+
+    assert again.notices[-1] == texts.WRITING_LESSON and again.tutor.lessons_written[-1] == ("map-1",)
+
+
+class SlowTutor(ScriptedTutor):
+    def __init__(self):
+        super().__init__()
+        self.began = threading.Event()
+        self.may_finish = threading.Event()
+
+    def write_lesson(self, topic, subtopic, cards):
+        self.began.set()
+        assert self.may_finish.wait(timeout=10)
+        return super().write_lesson(topic, subtopic, cards)
+
+
+def test_a_session_that_needs_a_lesson_another_process_is_writing_waits_for_it_and_pays_nothing(tmp_path):
+    slow = SlowTutor()
+    asked_to_write = threading.Event()
+    shown: list[str] = []
+
+    def prepare() -> None:
+        preparing = Study(tmp_path / "study", MAP_CARDS, tutor=slow)
+        list(preparing.engine.prepare_ahead(1))
+        preparing.state.close()
+
+    def session() -> None:
+        study = Study(tmp_path / "study", MAP_CARDS, tutor=waiting_tutor)
+        study.notices = NoticeBoard(asked_to_write)
+        study.engine_for(MAP_CARDS)
+        shown.append(study.engine.start().asks[0])
+        study.state.close()
+
+    setup = _study(tmp_path, MAP_CARDS)
+    setup.state.close()
+    waiting_tutor = ScriptedTutor()
+    preparer = threading.Thread(target=prepare)
+    learner = threading.Thread(target=session)
+    preparer.start()
+    assert slow.began.wait(timeout=10)
+    learner.start()
+    assert asked_to_write.wait(timeout=10)
+    slow.may_finish.set()
+    preparer.join(timeout=10)
+    learner.join(timeout=10)
+
+    assert waiting_tutor.lessons_written == [] and slow.lessons_written == [("map-1", "map-2")]
+    assert shown and "Lesson 1 about map for map-1, map-2." in shown[0]
+    assert list((tmp_path / "study" / "lessons").glob("*.lock")) == []
+
+
+class NoticeBoard(list):
+    def __init__(self, noticed: threading.Event):
+        super().__init__()
+        self._noticed = noticed
+
+    def append(self, text):
+        super().append(text)
+        self._noticed.set()
