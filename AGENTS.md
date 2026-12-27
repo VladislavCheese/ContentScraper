@@ -64,6 +64,7 @@ A post has a kind (`Kind` in `models.py`: interview with a stage, mock, retrospe
 - `python -m content_scraper.interview bot` serves both over Telegram by long polling to the one user in `TELEGRAM_OWNER_ID` with the token in `TELEGRAM_BOT_TOKEN`; voice messages are recognised locally.
 - `python -m content_scraper.interview check` says what the interviewer lacks to run and exits with 1 when anything is missing: the cards file and its version, the study state, `claude`, `ffmpeg`, the system voices, the Whisper model in the cache and, when both Telegram variables are set, whether Telegram accepts the token. When nothing is missing it prints one line. It never prints the token.
 - `python -m content_scraper.study` is the study engine alone, with `topics`, `choose`, `limit`, `queue`, `progress`, `lessons` and `start`.
+- `python -m content_scraper.tasks` holds the live-coding and system-design tasks taken from the recordings, in `data/tasks/`: `list [--kind K] [--form F]`, `show ID [--solution]`, `rebuild` and `validate [--render]`. A task has its own contract in `tasks/`, a link to the post and the time range, the statement apart from the solution, and for a design task a draw.io file and a Mermaid file per diagram. Nothing that was not in the recording is added to a statement.
 
 The interviewer keeps its sessions in `data/interview`, the study engine keeps the schedule, the owner's stories and the lessons in `data/study`. A card marked disputed is neither asked nor taught until it is resolved.
 
