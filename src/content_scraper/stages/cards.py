@@ -370,7 +370,7 @@ def asked_soft(post_id: str, answers: Sequence[SoftAnswer]) -> tuple[AskedSoft, 
 
 def asked_experience(post_id: str, notes: Sequence[ExperienceNote]) -> tuple[AskedExperience, ...]:
     asked = []
-    for note, following in zip(notes, (*notes[1:], None), strict=True):
+    for note, following in zip(notes, (*notes[1:], None)):
         to_company = note.category is ExperienceCategory.TO_COMPANY
         digs_further = (
             not to_company

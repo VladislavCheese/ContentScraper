@@ -46,6 +46,15 @@ def test_a_screening_question_becomes_a_card_of_advice_without_a_retold_answer(b
     assert "- started with the years of experience" in request
 
 
+def test_an_interview_where_no_such_question_was_asked_adds_nothing(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note("What is a map?"),))
+    base.store.save_experience_notes("fake", "alpha", ())
+
+    run = base.build(model)
+
+    assert (run.cards, run.advice_cards, run.company_cards) == (1, 0, 0)
+
+
 def test_a_question_about_work_with_a_technology_is_an_experience_card_of_its_topic(base, model):
     model.advice_fields[KAFKA] = {"topic": "Go", "subtopic": "Map"}
     base.interview("alpha", "2026-03-10", notes=(note("What is a map?"),), told=(told(KAFKA, "experience", "stack_experience"),))
