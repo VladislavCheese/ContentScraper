@@ -54,6 +54,13 @@ The extract step runs through the locally installed Claude Code (`claude`), sign
 
 - `content-scraper base [--workers N]` brings the base up to date after `run` and `soft` took a new interview: `cards`, then `verify` for the new and changed cards, then `database`.
 
+- `python -m content_scraper.interview local --kind {technical,design,behavioural,recruiter,mixed} --language {ru,en} (--questions N | --minutes N) [--topic T] [--subtopic S] [--voice]` runs a mock interview over the cards in the terminal; a line is the answer as text or a path to an audio file. The reference answer is shown only after the debrief.
+- `python -m content_scraper.interview study [--learn "Topic::Subtopic"] [--daily N]` runs a study session in the terminal: a lesson or a refresher, the retelling, the question, the next review by FSRS.
+- `python -m content_scraper.interview bot` serves both over Telegram by long polling to the one user in `TELEGRAM_OWNER_ID` with the token in `TELEGRAM_BOT_TOKEN`; voice messages are recognised locally.
+- `python -m content_scraper.study` is the study engine alone, with `topics`, `choose`, `limit`, `queue`, `progress`, `lessons` and `start`.
+
+The interviewer keeps its sessions in `data/interview`, the study engine keeps the schedule, the owner's stories and the lessons in `data/study`. A card marked disputed is neither asked nor taught until it is resolved.
+
 ## Code rules
 
 - No comments, no docstrings that restate the signature, no fallbacks: an unexpected shape is an error, not a default.
