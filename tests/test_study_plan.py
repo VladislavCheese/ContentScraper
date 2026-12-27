@@ -150,7 +150,7 @@ def test_only_chosen_topics_and_subtopics_are_planned(state):
         card("q-1", topic="Go", subtopic="map"),
         card("q-2", topic="Go", subtopic="slice"),
         card("q-3", topic="Databases", subtopic="index"),
-        card("q-4", topic="Kafka", subtopic=None),
+        card("q-4", topic="Kafka", subtopic="consumer groups"),
     ]
     choices = (TopicChoice(topic="Go", subtopics=("slice",)), TopicChoice(topic="Kafka", subtopics=None))
 

@@ -104,7 +104,7 @@ def test_a_result_must_name_its_source(tmp_path):
 
 
 def test_the_interviewer_can_read_the_story_the_owner_wrote(tmp_path):
-    behavioural = card("soft-1", topic="Behavioural", kind=CardKind.BEHAVIOURAL, key_points=("own actions",))
+    behavioural = card("soft-1", topic="Behavioural", kind=CardKind.BEHAVIOURAL, key_points=("own actions", "result"))
     study = Study(tmp_path / "study", [behavioural])
     study.choose("Behavioural")
 
@@ -112,9 +112,9 @@ def test_the_interviewer_can_read_the_story_the_owner_wrote(tmp_path):
     assert owner_story(tmp_path / "study", "unknown") is None
 
     study.engine.start()
-    study.engine.reply("I fixed the build myself. +")
+    study.engine.reply("I fixed the build myself. ++")
 
-    assert owner_story(tmp_path / "study", "soft-1") == "I fixed the build myself. +"
+    assert owner_story(tmp_path / "study", "soft-1") == "I fixed the build myself. ++"
 
 
 def test_a_result_recorded_under_a_key_is_recorded_once(tmp_path):

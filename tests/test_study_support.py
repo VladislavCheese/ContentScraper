@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Term, Verification
+from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Term, TopicOutline, Verification
 from content_scraper.study.engine import StudyEngine
 from content_scraper.study.lessons import LessonStore, Source
 from content_scraper.study.state import LearnerState, TopicChoice
@@ -15,7 +15,7 @@ def card(
     card_id: str,
     *,
     topic: str = "Go",
-    subtopic: str | None = "map",
+    subtopic: str = "map",
     kind: CardKind = CardKind.THEORY,
     question: str | None = None,
     answer: str | None = None,
@@ -34,7 +34,10 @@ def card(
         language="en",
         question=question or f"Question of {card_id}?",
         answer=answer or f"Reference answer of {card_id}.",
+        answer_post_id=None,
+        answer_by_author=None,
         key_points=key_points,
+        bonus_points=(),
         follow_ups=(),
         common_mistake=common_mistake,
         terms=tuple(Term(name=name, explanation=f"What {name} means.") for name in terms),
@@ -54,6 +57,15 @@ def card(
         ),
         note_url=None,
     )
+
+
+def outline_of(cards: Sequence[Card]) -> tuple[TopicOutline, ...]:
+    subtopics: dict[str, list[str]] = {}
+    for card in cards:
+        listed = subtopics.setdefault(card.topic, [])
+        if card.subtopic not in listed:
+            listed.append(card.subtopic)
+    return tuple(TopicOutline(topic=topic, subtopics=tuple(listed)) for topic, listed in subtopics.items())
 
 
 class Clock:

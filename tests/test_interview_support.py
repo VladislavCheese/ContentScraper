@@ -3,7 +3,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Verification, save_cards
+from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, TopicOutline, Verification, save_cards
 from content_scraper.interview.desk import Desk
 from content_scraper.interview.plan import InterviewKind, Plan
 from content_scraper.interview.records import (
@@ -46,11 +46,14 @@ def card(card_id: str, *, asked_times: int = 1, stage: str | None = "technical",
         "origin": Origin.INTERVIEW,
         "kind": CardKind.THEORY,
         "topic": "Go",
-        "subtopic": None,
+        "subtopic": "Runtime",
         "language": "en",
         "question": f"How does {card_id} work?",
         "answer": f"The mechanism of {card_id} relies on a ring buffer guarded by a mutex.",
+        "answer_post_id": None,
+        "answer_by_author": None,
         "key_points": (f"ring buffer inside {card_id}", "guarded by a mutex"),
+        "bonus_points": (),
         "follow_ups": (),
         "common_mistake": None,
         "terms": (),
@@ -195,6 +198,15 @@ class Clock:
         self.now += timedelta(minutes=minutes)
 
 
+def outline_of(cards: Sequence[Card]) -> tuple[TopicOutline, ...]:
+    subtopics: dict[str, list[str]] = {}
+    for card in cards:
+        listed = subtopics.setdefault(card.topic, [])
+        if card.subtopic not in listed:
+            listed.append(card.subtopic)
+    return tuple(TopicOutline(topic=topic, subtopics=tuple(listed)) for topic, listed in subtopics.items())
+
+
 def session_ids() -> Callable[[], str]:
     numbers = iter(range(1, 1000))
     return lambda: f"session-{next(numbers)}"
@@ -254,7 +266,7 @@ def desk_over(
     tutor: ScriptedTutor | None = None,
     notices: list[str] | None = None,
 ) -> Desk:
-    save_cards(tmp_path / "cards.json", tuple(cards), STARTED_AT)
+    save_cards(tmp_path / "cards.json", tuple(cards), (), outline_of(cards), STARTED_AT)
     desk = Desk(
         data_directory=tmp_path,
         store=SessionStore(tmp_path / "interview" / "sessions.sqlite"),

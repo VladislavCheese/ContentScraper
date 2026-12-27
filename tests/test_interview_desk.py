@@ -8,6 +8,7 @@ from test_interview_support import (
     following_up,
     map_card,
     moving_on,
+    outline_of,
     texts,
     verdict_on,
 )
@@ -109,7 +110,8 @@ def test_every_interview_reads_the_base_anew(tmp_path):
     english_interview(desk, questions=1)
     run(desk, "A hash table.")
 
-    save_cards(tmp_path / "cards.json", (card("q-new", question="What is a channel?"),), STARTED_AT)
+    new = (card("q-new", question="What is a channel?"),)
+    save_cards(tmp_path / "cards.json", new, (), outline_of(new), STARTED_AT)
     opening = english_interview(desk, questions=1)
 
     assert opening[-1] == f"{EN.opening} Tell me, What is a channel?"

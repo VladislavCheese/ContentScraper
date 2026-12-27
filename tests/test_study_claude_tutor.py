@@ -248,7 +248,7 @@ def test_a_judgement_that_does_not_match_the_key_points_is_refused(fake_cli, poi
 
 def test_a_retelling_gets_feedback_against_the_lesson_and_the_key_points(fake_cli):
     fake_cli.will_print(_result({"feedback": " Верно про buckets.\n- Не сказал про рост. "}))
-    code_card = card("map-2", kind=CardKind.CODE, question="What does this print?", key_points=("prints 42",))
+    code_card = card("map-2", kind=CardKind.CODE, question="What does this print?", key_points=("prints 42", "prints 42 once"))
 
     feedback = ClaudeCodeTutor(fake_cli.executable).hear_retelling("Текст урока.", [MAP_CARD, code_card], "map это хеш-таблица")
 
@@ -264,7 +264,7 @@ def test_a_retelling_gets_feedback_against_the_lesson_and_the_key_points(fake_cl
 
 def test_the_retelling_check_does_not_see_the_questions_the_answers_or_the_output_of_a_code_card(fake_cli):
     fake_cli.will_print(_result({"feedback": "Всё на месте."}), _result({"feedback": "Всё на месте."}))
-    code_card = card("map-2", kind=CardKind.CODE, question="What does this print?", key_points=("prints 42",))
+    code_card = card("map-2", kind=CardKind.CODE, question="What does this print?", key_points=("prints 42", "prints 42 once"))
     tutor = ClaudeCodeTutor(fake_cli.executable)
 
     tutor.hear_retelling("Текст урока.", [MAP_CARD, code_card], "пересказ")

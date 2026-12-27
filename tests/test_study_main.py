@@ -2,7 +2,7 @@ import io
 from datetime import UTC, datetime
 
 import pytest
-from test_study_support import MORNING, ScriptedTutor, card
+from test_study_support import MORNING, ScriptedTutor, card, outline_of
 
 from content_scraper.cards import CARDS_FILE, save_cards
 from content_scraper.study.__main__ import main
@@ -18,7 +18,7 @@ CARDS = (
 
 @pytest.fixture
 def data_dir(tmp_path):
-    save_cards(tmp_path / CARDS_FILE, CARDS, datetime(2026, 3, 1, tzinfo=UTC))
+    save_cards(tmp_path / CARDS_FILE, CARDS, (), outline_of(CARDS), datetime(2026, 3, 1, tzinfo=UTC))
     return tmp_path
 
 

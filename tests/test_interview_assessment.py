@@ -297,11 +297,11 @@ def test_an_answer_that_is_not_a_story_is_not_measured_against_the_story_structu
         kind=CardKind.BEHAVIOURAL,
         topic="Reasons for changing jobs",
         question="Why are you leaving?",
-        key_points=("forward-looking reason",),
+        key_points=("forward-looking reason", "no complaints about the employer"),
     )
     state, cards, model = finished_session((reason,), [moving_on(next_question=None)], ["I want more scale."], InterviewKind.BEHAVIOURAL)
     told = told_well().model_copy(update={"story_expected": False, "remark": "Concise."})
-    model.will_assess(AssessReply(items=(verdict_on(1, [True], delivery=told),), summary="Fine."))
+    model.will_assess(AssessReply(items=(verdict_on(1, [True, True], delivery=told),), summary="Fine."))
 
     report = render_report(assess(state, cards, model, {}), cards)
 

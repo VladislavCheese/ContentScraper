@@ -9,13 +9,17 @@ from content_scraper.cards import (
     Occurrence,
     Origin,
     Outcome,
+    Retired,
+    Stage,
     Term,
+    TopicOutline,
     Verification,
     fingerprint,
     load_cards,
     save_cards,
 )
 
+OUTLINE = (TopicOutline(topic="Go", subtopics=("slice", "map")),)
 GENERATED_AT = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
 
 
@@ -29,7 +33,10 @@ def card(card_id: str = "q-0001", answer: str = "A hash table of buckets with ei
         language="en",
         question="How is a map implemented in Go?",
         answer=answer,
+        answer_post_id="post-1",
+        answer_by_author=True,
         key_points=("hash table of buckets", "grows by doubling and evacuates gradually"),
+        bonus_points=("names the load factor of 6.5",),
         follow_ups=("Why is iteration order random?",),
         common_mistake="Saying that a map is safe for concurrent writes.",
         terms=(Term(name="bucket", explanation="A fixed group of key and value slots sharing part of the hash."),),
@@ -42,7 +49,7 @@ def card(card_id: str = "q-0001", answer: str = "A hash table of buckets with ei
                 title="Example interview",
                 url="https://example.test/posts/post-1",
                 company="Example",
-                stage="technical",
+                stage=Stage.TECHNICAL,
                 outcome=Outcome.PASSED,
             ),
         ),
@@ -52,31 +59,34 @@ def card(card_id: str = "q-0001", answer: str = "A hash table of buckets with ei
 
 def test_cards_survive_a_round_trip_through_the_file(tmp_path):
     path = tmp_path / "cards.json"
+    retired = (Retired(id="q-0003", successor="q-0001"),)
 
-    save_cards(path, (card("q-0001"), card("q-0002")), GENERATED_AT)
+    save_cards(path, (card("q-0001"), card("q-0002")), retired, OUTLINE, GENERATED_AT)
     loaded = load_cards(path)
 
     assert loaded.generated_at == GENERATED_AT
     assert loaded.cards == (card("q-0001"), card("q-0002"))
+    assert loaded.retired == retired
+    assert loaded.outline == OUTLINE
 
 
 def test_a_repeated_card_id_is_refused(tmp_path):
     with pytest.raises(ValidationError, match="q-0001"):
-        save_cards(tmp_path / "cards.json", (card("q-0001"), card("q-0001")), GENERATED_AT)
+        save_cards(tmp_path / "cards.json", (card("q-0001"), card("q-0001")), (), OUTLINE, GENERATED_AT)
 
 
 def test_a_file_of_another_version_is_refused(tmp_path):
     path = tmp_path / "cards.json"
-    save_cards(path, (card(),), GENERATED_AT)
-    path.write_text(path.read_text(encoding="utf-8").replace('"version": 1', '"version": 2'), encoding="utf-8")
+    save_cards(path, (card(),), (), OUTLINE, GENERATED_AT)
+    path.write_text(path.read_text(encoding="utf-8").replace('"version": 2', '"version": 1'), encoding="utf-8")
 
-    with pytest.raises(ValidationError, match="version 2"):
+    with pytest.raises(ValidationError, match="version 1"):
         load_cards(path)
 
 
 def test_an_unknown_field_is_refused(tmp_path):
     path = tmp_path / "cards.json"
-    save_cards(path, (card(),), GENERATED_AT)
+    save_cards(path, (card(),), (), OUTLINE, GENERATED_AT)
     path.write_text(
         path.read_text(encoding="utf-8").replace('"kind": "theory"', '"kind": "theory", "difficulty": 3'),
         encoding="utf-8",
@@ -86,9 +96,91 @@ def test_an_unknown_field_is_refused(tmp_path):
         load_cards(path)
 
 
-def test_a_card_without_key_points_is_refused():
+def test_a_retired_id_is_not_among_the_cards_and_its_successor_is(tmp_path):
+    path = tmp_path / "cards.json"
+
+    with pytest.raises(ValidationError, match="q-0001 is still among the cards"):
+        save_cards(path, (card("q-0001"), card("q-0002")), (Retired(id="q-0001", successor="q-0002"),), OUTLINE, GENERATED_AT)
+    with pytest.raises(ValidationError, match="successor q-0009"):
+        save_cards(path, (card("q-0001"),), (Retired(id="q-0003", successor="q-0009"),), OUTLINE, GENERATED_AT)
+
+
+def test_the_outline_orders_the_subtopics_of_every_topic_that_has_cards(tmp_path):
+    path = tmp_path / "cards.json"
+    elsewhere = card("q-0002").model_copy(update={"topic": "Kafka", "subtopic": "retention"})
+    go = TopicOutline(topic="Go", subtopics=("map",))
+
+    with pytest.raises(ValidationError, match="q-0002: 'Kafka', 'retention' is not in the outline"):
+        save_cards(path, (card("q-0001"), elsewhere), (), OUTLINE, GENERATED_AT)
+    with pytest.raises(ValidationError, match="q-0001: 'Go', 'map' is not in the outline"):
+        save_cards(path, (card("q-0001"),), (), (TopicOutline(topic="Go", subtopics=("slice",)),), GENERATED_AT)
+    with pytest.raises(ValidationError, match="lists a topic twice"):
+        save_cards(path, (card("q-0001"),), (), (go, go), GENERATED_AT)
+    with pytest.raises(ValidationError, match="lists a subtopic twice"):
+        TopicOutline(topic="Go", subtopics=("map", "map"))
+    with pytest.raises(ValidationError, match="subtopics"):
+        TopicOutline(topic="Go", subtopics=())
+
+    kafka = TopicOutline(topic="Kafka", subtopics=("partitions", "retention"))
+    save_cards(path, (card("q-0001"), elsewhere), (), (*OUTLINE, kafka), GENERATED_AT)
+    assert [(outline.topic, outline.subtopics) for outline in load_cards(path).outline] == [
+        ("Go", ("slice", "map")),
+        ("Kafka", ("partitions", "retention")),
+    ]
+
+
+@pytest.mark.parametrize("count", [0, 1, 5])
+def test_a_card_needs_two_to_four_key_points(count):
     with pytest.raises(ValidationError, match="key_points"):
-        Card(**{**card().model_dump(), "key_points": ()})
+        Card(**{**card().model_dump(), "key_points": tuple(f"point {number}" for number in range(count))})
+
+
+def test_a_card_holds_at_most_four_bonus_points():
+    points = tuple(f"bonus {number}" for number in range(5))
+
+    with pytest.raises(ValidationError, match="bonus_points"):
+        Card(**{**card().model_dump(), "bonus_points": points})
+
+    assert Card(**{**card().model_dump(), "bonus_points": ()}).bonus_points == ()
+    assert Card(**{**card().model_dump(), "bonus_points": points[:4]}).bonus_points == points[:4]
+
+
+@pytest.mark.parametrize("subtopic", [None, ""])
+def test_every_card_has_a_subtopic(subtopic):
+    with pytest.raises(ValidationError, match="subtopic"):
+        Card(**{**card().model_dump(), "subtopic": subtopic})
+
+
+def test_the_stage_is_one_of_the_nine_or_unknown():
+    asked = card().occurrences[0].model_dump()
+
+    assert [stage.value for stage in Stage] == [
+        "hr screening",
+        "technical screening",
+        "technical",
+        "system design",
+        "take-home review",
+        "behavioural",
+        "hiring manager",
+        "final",
+        "mock",
+    ]
+    assert Occurrence(**{**asked, "stage": "system design"}).stage is Stage.SYSTEM_DESIGN
+    assert Occurrence(**{**asked, "stage": None}).stage is None
+    with pytest.raises(ValidationError, match="stage"):
+        Occurrence(**{**asked, "stage": "coffee chat"})
+
+
+def test_the_card_says_whose_answer_it_retells():
+    written_from_several = Card(**{**card().model_dump(), "answer_post_id": None, "answer_by_author": None})
+
+    assert (card().answer_post_id, card().answer_by_author) == ("post-1", True)
+    assert (written_from_several.answer_post_id, written_from_several.answer_by_author) == (None, None)
+    for field in ("answer_post_id", "answer_by_author"):
+        without = card().model_dump()
+        del without[field]
+        with pytest.raises(ValidationError, match=field):
+            Card(**without)
 
 
 def test_a_card_from_interviews_lists_where_it_was_asked():
@@ -105,9 +197,30 @@ def test_a_card_from_the_owner_note_points_at_the_note():
     assert Card(**{**from_note, "note_url": "https://notion.test/page#block"}).occurrences == ()
 
 
-def test_fingerprint_follows_the_wording_and_ignores_where_it_was_asked():
-    reworded = card(answer="Another answer.")
-    moved = card().model_copy(update={"topic": "Языки программирования", "verification": Verification.DISPUTED})
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"question": "How does a map work in Go?"},
+        {"answer": "Another answer."},
+        {"key_points": ("hash table of buckets", "grows by doubling")},
+        {"bonus_points": ()},
+        {"common_mistake": None},
+        {"terms": (Term(name="bucket", explanation="Eight slots that share the low bits of the hash."),)},
+    ],
+)
+def test_fingerprint_follows_everything_a_reader_learns_from(change):
+    assert fingerprint(card().model_copy(update=change)) != fingerprint(card())
 
-    assert fingerprint(reworded) != fingerprint(card())
+
+def test_fingerprint_ignores_where_the_card_was_asked_and_how_it_is_filed():
+    moved = card().model_copy(
+        update={
+            "topic": "Языки программирования",
+            "verification": Verification.DISPUTED,
+            "follow_ups": (),
+            "occurrences": (),
+            "answer_post_id": None,
+        }
+    )
+
     assert fingerprint(moved) == fingerprint(card())

@@ -7,7 +7,10 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CARDS_FILE = "cards.json"
-CARDS_VERSION = 1
+CARDS_VERSION = 2
+MIN_KEY_POINTS = 2
+MAX_KEY_POINTS = 4
+MAX_BONUS_POINTS = 4
 
 
 class CardKind(StrEnum):
@@ -38,6 +41,18 @@ class Outcome(StrEnum):
     UNKNOWN = "unknown"
 
 
+class Stage(StrEnum):
+    HR_SCREENING = "hr screening"
+    TECHNICAL_SCREENING = "technical screening"
+    TECHNICAL = "technical"
+    SYSTEM_DESIGN = "system design"
+    TAKE_HOME_REVIEW = "take-home review"
+    BEHAVIOURAL = "behavioural"
+    HIRING_MANAGER = "hiring manager"
+    FINAL = "final"
+    MOCK = "mock"
+
+
 class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -53,7 +68,7 @@ class Occurrence(_Frozen):
     title: str = Field(min_length=1)
     url: str = Field(min_length=1)
     company: str | None
-    stage: str | None
+    stage: Stage | None
     outcome: Outcome
 
 
@@ -62,11 +77,14 @@ class Card(_Frozen):
     origin: Origin
     kind: CardKind
     topic: str = Field(min_length=1)
-    subtopic: str | None
+    subtopic: str = Field(min_length=1)
     language: str = Field(min_length=2)
     question: str = Field(min_length=1)
     answer: str = Field(min_length=1)
-    key_points: tuple[str, ...] = Field(min_length=1)
+    answer_post_id: str | None
+    answer_by_author: bool | None
+    key_points: tuple[str, ...] = Field(min_length=MIN_KEY_POINTS, max_length=MAX_KEY_POINTS)
+    bonus_points: tuple[str, ...] = Field(max_length=MAX_BONUS_POINTS)
     follow_ups: tuple[str, ...]
     common_mistake: str | None
     terms: tuple[Term, ...]
@@ -84,10 +102,28 @@ class Card(_Frozen):
         return self
 
 
+class Retired(_Frozen):
+    id: str = Field(min_length=1)
+    successor: str = Field(min_length=1)
+
+
+class TopicOutline(_Frozen):
+    topic: str = Field(min_length=1)
+    subtopics: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _each_subtopic_once(self) -> "TopicOutline":
+        if len(set(self.subtopics)) != len(self.subtopics):
+            raise ValueError(f"the outline of {self.topic!r} lists a subtopic twice")
+        return self
+
+
 class CardFile(_Frozen):
     version: int
     generated_at: datetime
+    outline: tuple[TopicOutline, ...]
     cards: tuple[Card, ...]
+    retired: tuple[Retired, ...]
 
     @model_validator(mode="after")
     def _known_version_and_unique_ids(self) -> "CardFile":
@@ -97,11 +133,34 @@ class CardFile(_Frozen):
         repeated = sorted({card_id for card_id in ids if ids.count(card_id) > 1})
         if repeated:
             raise ValueError(f"card ids used more than once: {', '.join(repeated)}")
+        alive = set(ids)
+        for retired in self.retired:
+            if retired.id in alive:
+                raise ValueError(f"retired id {retired.id} is still among the cards")
+            if retired.successor not in alive:
+                raise ValueError(f"successor {retired.successor} of retired id {retired.id} is not among the cards")
+        topics = [outline.topic for outline in self.outline]
+        if len(set(topics)) != len(topics):
+            raise ValueError("the outline lists a topic twice")
+        places = {(outline.topic, subtopic) for outline in self.outline for subtopic in outline.subtopics}
+        for card in self.cards:
+            if (card.topic, card.subtopic) not in places:
+                raise ValueError(f"card {card.id}: {card.topic!r}, {card.subtopic!r} is not in the outline")
         return self
 
 
 def fingerprint(card: Card) -> str:
-    wording = json.dumps([card.question, card.answer, list(card.key_points)], ensure_ascii=False)
+    wording = json.dumps(
+        [
+            card.question,
+            card.answer,
+            list(card.key_points),
+            list(card.bonus_points),
+            card.common_mistake,
+            [[term.name, term.explanation] for term in card.terms],
+        ],
+        ensure_ascii=False,
+    )
     return hashlib.sha256(wording.encode()).hexdigest()
 
 
@@ -109,6 +168,12 @@ def load_cards(path: Path) -> CardFile:
     return CardFile.model_validate_json(path.read_text(encoding="utf-8"))
 
 
-def save_cards(path: Path, cards: tuple[Card, ...], generated_at: datetime) -> None:
-    content = CardFile(version=CARDS_VERSION, generated_at=generated_at, cards=cards)
+def save_cards(
+    path: Path,
+    cards: tuple[Card, ...],
+    retired: tuple[Retired, ...],
+    outline: tuple[TopicOutline, ...],
+    generated_at: datetime,
+) -> None:
+    content = CardFile(version=CARDS_VERSION, generated_at=generated_at, outline=outline, cards=cards, retired=retired)
     path.write_text(content.model_dump_json(indent=2), encoding="utf-8")

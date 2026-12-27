@@ -131,7 +131,7 @@ def test_a_stored_lesson_is_reused_and_not_written_again(tmp_path):
 def test_a_changed_card_gets_a_fresh_lesson_and_the_unchanged_one_keeps_the_old(tmp_path):
     study = _study(tmp_path, MAP_CARDS)
     _teach(study, ["++", "++"])
-    reworded = card("map-1", question="How is a map built?", answer="A new answer.", key_points=("swiss table",), asked=3)
+    reworded = card("map-1", question="How is a map built?", answer="A new answer.", key_points=("swiss table", "groups of eight slots"), asked=3)
     study.clock.advance(days=30)
 
     engine = study.engine_for([reworded, MAP_CARDS[1]])
@@ -145,7 +145,7 @@ def test_a_changed_card_gets_a_fresh_lesson_and_the_unchanged_one_keeps_the_old(
     assert "Lesson 2 about map for map-1." in _text(refreshed)
     question = engine.reply("retold again")
     assert question.card_id == "map-1"
-    engine.reply("+")
+    engine.reply("++")
     assert not study.state.get("map-1").changed
     assert study.state.get("map-1").fingerprint == fingerprint(reworded)
     assert study.lessons.covering(MAP_CARDS[1]).text == "Lesson 1 about map for map-1, map-2."
