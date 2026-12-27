@@ -1,0 +1,138 @@
+import xml.etree.ElementTree as ET
+
+from content_scraper.tasks.contract import Arrow, Diagram, Edge, Node, NodeKind
+from content_scraper.tasks.diagram import Page, TextBlock, drawing_problems, drawio, laid_out, layers_of, mermaid
+from test_tasks_support import diagram
+
+
+def cells_of(content: str, page: int) -> list[ET.Element]:
+    return ET.fromstring(content).findall("diagram")[page].findall("./mxGraphModel/root/mxCell")
+
+
+def test_layers_follow_the_arrows():
+    assert layers_of(["a", "b", "c", "d"], [("a", "b"), ("b", "c"), ("a", "d")]) == [["a"], ["b", "d"], ["c"]]
+
+
+def test_a_cycle_does_not_stop_the_layout():
+    layers = layers_of(["a", "b", "c"], [("a", "b"), ("b", "c"), ("c", "a")])
+
+    assert sorted(item for layer in layers for item in layer) == ["a", "b", "c"]
+    assert layers[0] == ["a"]
+
+
+def test_unconnected_shapes_share_the_first_layer():
+    assert layers_of(["a", "b"], []) == [["a", "b"]]
+
+
+def test_a_shape_pointing_at_itself_is_laid_out_once():
+    assert layers_of(["a"], [("a", "a")]) == [["a"]]
+
+
+def overlap(first, second) -> bool:
+    return first.x < second.x + second.width and second.x < first.x + first.width and first.y < second.y + second.height and second.y < first.y + first.height
+
+
+def test_no_two_shapes_overlap_and_a_group_holds_its_members():
+    layout = laid_out(diagram())
+    group = layout.groups["inner"]
+
+    assert not overlap(layout.nodes["app"], group)
+    inside = [layout.nodes[name] for name in ("orders", "db", "bus")]
+    assert all(not overlap(first, second) for position, first in enumerate(inside) for second in inside[position + 1 :])
+    assert all(box.x >= 0 and box.y >= 0 and box.x + box.width <= group.width and box.y + box.height <= group.height for box in inside)
+
+
+def test_a_group_without_members_is_not_drawn():
+    lonely = Diagram(
+        title="Board",
+        frame="frames/t00001.jpg",
+        at_seconds=1,
+        groups=diagram().groups,
+        nodes=(Node(id="api", label="API", kind=NodeKind.SERVICE, group=None),),
+        edges=(),
+        texts=(),
+    )
+
+    assert laid_out(lonely).groups == {}
+    assert drawing_problems(drawio([Page("Board", (), lonely)]), [Page("Board", (), lonely)]) == []
+
+
+def pages() -> list[Page]:
+    return [
+        Page("Задача", (TextBlock("Условие", "Спроектировать <сервис> & API\nвторая строка", False), TextBlock("Схема БД", "CREATE TABLE t (\n  id int\n);", True)), None),
+        Page("Дано", (), diagram()),
+        Page("Моё решение", (), None),
+    ]
+
+
+def test_a_drawing_has_a_page_per_part_and_every_shape_and_arrow():
+    content = drawio(pages())
+
+    assert drawing_problems(content, pages()) == []
+    root = ET.fromstring(content)
+    assert [page.get("name") for page in root.findall("diagram")] == ["Задача", "Дано", "Моё решение"]
+    board = cells_of(content, 1)
+    assert {cell.get("id") for cell in board if cell.get("vertex") == "1"} == {"g-inner", "n-app", "n-orders", "n-db", "n-bus", "note-1"}
+    assert sum(1 for cell in board if cell.get("edge") == "1") == 3
+    assert [cell.get("id") for cell in cells_of(content, 2)] == ["0", "1"]
+
+
+def test_shapes_sit_inside_their_group_and_an_arrow_inside_it_too():
+    board = {cell.get("id"): cell for cell in cells_of(drawio(pages()), 1)}
+
+    assert board["n-orders"].get("parent") == "g-inner"
+    assert board["n-app"].get("parent") == "1"
+    assert board["e-1"].get("parent") == "1"
+    assert board["e-2"].get("parent") == "g-inner"
+    assert "startArrow=classic" in board["e-2"].get("style")
+    assert "cylinder3" in board["n-db"].get("style")
+
+
+def test_text_with_markup_characters_survives_as_text():
+    content = drawio(pages())
+    task = {cell.get("id"): cell for cell in cells_of(content, 0)}
+    board = {cell.get("id"): cell for cell in cells_of(content, 1)}
+
+    assert "&lt;сервис&gt; &amp; API<br>вторая строка" in task["text-1"].get("value")
+    assert "<pre>CREATE TABLE t (\n  id int\n);</pre>" in task["text-2"].get("value")
+    assert board["note-1"].get("value") == "A note with &quot;quotes&quot; &amp; &lt;angles&gt;"
+
+
+def test_a_broken_drawing_is_reported():
+    content = drawio(pages())
+
+    assert drawing_problems("<mxfile><diagram>", pages())[0].startswith("the file is not well-formed XML")
+    assert drawing_problems(content.replace('id="n-db"', 'id="n-lost"'), pages()) == [
+        "page 'Дано': cell e-2 points at target n-db, which is not on the page",
+        "page 'Дано': node db of the diagram is not drawn",
+    ]
+    assert "the file has 3 pages, 2 were asked for" in drawing_problems(content, pages()[:2])
+
+
+def test_mermaid_carries_groups_shapes_and_arrow_kinds():
+    assert mermaid(diagram()) == (
+        "flowchart LR\n"
+        '    subgraph g1["Internal network"]\n'
+        '        n2["Order service"]\n'
+        '        n3[("Orders DB")]\n'
+        '        n4[["Broker"]]\n'
+        "    end\n"
+        '    n1(["Mobile app"])\n'
+        '    n1 -->|"POST /orders"| n2\n'
+        "    n2 <--> n3\n"
+        '    n2 -->|"order created"| n4\n'
+    )
+
+
+def test_mermaid_keeps_a_plain_line_and_escapes_quotes():
+    plain = Diagram(
+        title="Board",
+        frame="frames/t00001.jpg",
+        at_seconds=1,
+        groups=(),
+        nodes=(Node(id="a", label='The "A"', kind=NodeKind.OTHER, group=None), Node(id="b", label="", kind=NodeKind.WORKER, group=None)),
+        edges=(Edge(source="a", target="b", label="", arrow=Arrow.NONE),),
+        texts=(),
+    )
+
+    assert mermaid(plain) == 'flowchart LR\n    n1["The #quot;A#quot;"]\n    n2("b")\n    n1 --- n2\n'
