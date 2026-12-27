@@ -1,3 +1,4 @@
+import logging
 from datetime import date
 
 import pytest
@@ -82,3 +83,15 @@ def test_a_second_sync_in_a_row_does_no_work(tmp_path, club, capsys):
     assert "catalog: 4 entries, 0 new" in printed
     assert "processed: 0" in printed
     assert "video on another site (not transcribed)" in printed
+
+
+def test_request_addresses_stay_out_of_the_log_even_when_a_library_turns_them_on(caplog):
+    cli.keep_request_addresses_out_of_the_log()
+    requests = logging.getLogger("httpx")
+    requests.setLevel(logging.INFO)
+
+    with caplog.at_level(logging.INFO):
+        requests.info("HTTP Request: GET https://media.example/video?sign=secret")
+        requests.warning("a warning")
+
+    assert [record.getMessage() for record in caplog.records] == ["a warning"]

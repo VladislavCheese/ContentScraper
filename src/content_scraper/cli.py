@@ -516,9 +516,17 @@ def _token(anonymous: bool) -> str | None:
     return boosty_token(dict(os.environ))
 
 
+def _is_a_warning(record: logging.LogRecord) -> bool:
+    return record.levelno >= logging.WARNING
+
+
+def keep_request_addresses_out_of_the_log() -> None:
+    logging.getLogger("httpx").addFilter(_is_a_warning)
+
+
 def ingest_command(store: Store, registry: Registry, args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    keep_request_addresses_out_of_the_log()
     try:
         store.bring_posts_to_second_format()
         if args.command == "list":
