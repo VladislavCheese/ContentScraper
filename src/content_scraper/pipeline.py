@@ -37,6 +37,7 @@ from content_scraper.stages.verify import (
     repeat_sample,
     verified,
 )
+from content_scraper.stages.publish_cards import CardBasePublisher, Published, reasons_of
 from content_scraper.stages.soft import SoftSkills
 from content_scraper.store import Store
 
@@ -371,6 +372,14 @@ def verify_again(built: CardsRun, verifier: CardVerifier, store: Store, size: in
         differing=tuple((card_id, before.value, after.value) for card_id, before, after in differing),
         refused=checked.refused,
     )
+
+
+def publish_card_base(publisher: CardBasePublisher, store: Store) -> Published:
+    stored = store.stored_card_file()
+    if stored is None:
+        raise ValueError(f"{store.cards_path} is not there or is of another version: build the cards first")
+    reasons = {name: verdict.reason for name, verdict in stored_verdicts(store, VERDICTS).items()}
+    return publisher.publish(stored.cards, stored.retired, reasons_of(stored.cards, reasons))
 
 
 def _kept(store: Store, kind: str) -> Callable[[Verdict], None]:

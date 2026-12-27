@@ -20,6 +20,7 @@ from content_scraper.pipeline import (
     Stages,
     build_cards,
     process,
+    publish_card_base,
     soft_questions,
     stored_verdicts,
     verify_again,
@@ -38,6 +39,7 @@ from content_scraper.stages.extract import (
     claude_code_web_output,
 )
 from content_scraper.stages.owner_notes import OwnerNotesReader
+from content_scraper.stages.publish_cards import CardBasePublisher, Published
 from content_scraper.stages.publish_notion import NotionPublisher
 from content_scraper.stages.publish_soft import SoftSkillsPublisher
 from content_scraper.stages.soft import SoftSkills
@@ -58,6 +60,7 @@ CARDS_WORKERS = 4
 VERIFY_EFFORT = "high"
 VERIFY_TIMEOUT_SECONDS = 2700.0
 VERIFY_WORKERS = 4
+NOTION_CONNECT_RETRIES = 3
 WITH_TRANSCRIPT = (Status.TRANSCRIBED, Status.EXTRACTED, Status.PUBLISHED)
 CLAUDE_EXECUTABLE = "claude"
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
@@ -266,6 +269,38 @@ def verify_card_base(store: Store, registry: Registry, args: argparse.Namespace)
     return _refusals(run.refused)
 
 
+def publish_database(store: Store) -> Published:
+    environment = dict(os.environ)
+    reconnecting = httpx.HTTPTransport(retries=NOTION_CONNECT_RETRIES, limits=httpx.Limits(max_keepalive_connections=0))
+    with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, transport=reconnecting) as http:
+        publisher = CardBasePublisher(
+            http, required(environment, NOTION_TOKEN_VARIABLE), required(environment, NOTION_ROOT_VARIABLE)
+        )
+        return publish_card_base(publisher, store)
+
+
+def print_database(published: Published) -> None:
+    made = "created" if published.database_created else "found"
+    print(
+        f"database: {made}, rows: {published.rows}, created: {len(published.created)}, updated: {len(published.updated)}, "
+        f"retired: {len(published.retired)}, views created: {len(published.views_created)}, "
+        f"write requests: {published.write_requests}, read requests: {published.read_requests}"
+    )
+
+
+def bring_base_up_to_date(store: Store, registry: Registry, workers: int) -> int:
+    built, model_calls = build_card_base(store, registry, False, workers)
+    print(f"cards: {built.cards}, new ids: {len(built.new_ids)}, retired ids: {len(built.retired_ids)}, model calls: {model_calls}")
+    verifier = card_verifier(workers)
+    run = verify_cards(built, verifier, store, None, datetime.now(UTC))
+    print(
+        f"verification: {run.waiting} cards waited, {run.checked} checked, {len(run.refused)} refused, "
+        f"model calls: {verifier.model_calls}"
+    )
+    print_database(publish_database(store))
+    return _refusals(run.refused)
+
+
 def _refusals(refused: dict[str, str]) -> int:
     for identifier, why in refused.items():
         print(f"refused {identifier}: {why}", file=sys.stderr)
@@ -310,6 +345,11 @@ def _parser() -> argparse.ArgumentParser:
     verifying.add_argument("--gold", action="store_true")
     verifying.add_argument("--repeat", type=int)
     verifying.add_argument("--report", action="store_true")
+
+    commands.add_parser("database")
+
+    whole = commands.add_parser("base")
+    whole.add_argument("--workers", type=int, default=VERIFY_WORKERS)
 
     running = commands.add_parser("run")
     running.add_argument("url")
@@ -366,11 +406,16 @@ def main(argv: list[str] | None = None) -> int:
             for identifier, contradiction in run.contradictions.items():
                 print(f"contradiction in {identifier}: {contradiction}")
             return 0
-        if args.command == "verify":
+        if args.command in ("verify", "base", "database"):
             logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
             logging.getLogger("httpx").setLevel(logging.WARNING)
             try:
-                return verify_card_base(store, registry, args)
+                if args.command == "verify":
+                    return verify_card_base(store, registry, args)
+                if args.command == "base":
+                    return bring_base_up_to_date(store, registry, args.workers)
+                print_database(publish_database(store))
+                return 0
             except ExtractError as problem:
                 print(problem, file=sys.stderr)
                 return 1
