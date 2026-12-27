@@ -192,3 +192,174 @@ def test_an_edit_finds_its_place_whatever_the_line_breaks_and_a_removal_leaves_n
     assert reworded.answer == "Maps are unordered.\n\nThey   are fast.\n\nThe end."
     assert shortened.answer == "Maps are\nordered.\n\nThe end."
     assert (reworded.key_points, reworded.terms) == (note.key_points, note.terms)
+
+
+ASKED = "asked?"
+POST = "https://example.test/posts/p1"
+
+
+def test_a_correction_the_page_supports_stays_and_names_the_pages_of_both_checks(desk, web):
+    web.replies[ASKED] = wrong()
+    desk.audit.replies[ASKED] = {"sources": [BLOG, SPEC]}
+
+    checked = desk.audited(card("q-0001", ASKED))["q-0001"]
+
+    assert (checked.verification, checked.answer) == (Verification.CORRECTED, "The corrected answer.")
+    assert (checked.verification_note, checked.verified_on) == ("The spec says otherwise.", RECHECKED_AT.date())
+    assert checked.sources == (SPEC, BLOG)
+    assert "Answer:\nThe corrected answer." in desk.audit.requests[0]
+    assert "Changed by the earlier check: The spec says otherwise." in desk.audit.requests[0]
+
+
+def test_a_supported_correction_that_names_no_version_gets_it(desk, web):
+    web.replies[ASKED] = wrong()
+    desk.audit.replies[ASKED] = {
+        "depends_on_version": True,
+        "version": "Go 1.21",
+        "edits": [change("answer", "The corrected answer.", "Since Go 1.21: the corrected answer.")],
+    }
+
+    checked = desk.audited(card("q-0001", ASKED))["q-0001"]
+
+    assert (checked.verification, checked.answer) == (Verification.CORRECTED, "Since Go 1.21: the corrected answer.")
+    assert (desk.audits["q-0001"].depends_on_version, desk.audits["q-0001"].version) == (True, "Go 1.21")
+
+
+def test_a_correction_the_page_does_not_support_is_reverted_and_the_card_is_held_back(desk, web):
+    web.replies[ASKED] = wrong()
+    desk.audit.replies[ASKED] = {"supported": False, "reason": "The release notes say nothing of it.", "sources": [BLOG]}
+    before = card("q-0001", ASKED)
+
+    checked = desk.audited(before)["q-0001"]
+
+    assert (checked.verification, checked.verification_note) == (Verification.DISPUTED, "The release notes say nothing of it.")
+    assert (checked.answer, checked.key_points, checked.sources) == (before.answer, before.key_points, (BLOG,))
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [
+        ({"supported": False, "reason": ""}, "without a reason"),
+        (
+            {"supported": False, "reason": "Not there.", "edits": [change("answer", "The corrected answer.", "Another.")]},
+            "edits for a correction that is not supported",
+        ),
+        ({"depends_on_version": True, "version": ""}, "does not name"),
+        ({"sources": []}, "without an opened source"),
+        ({"edits": [change("answer", "No such words", "Another.")]}, "found 0 times in answer"),
+    ],
+)
+def test_an_audit_that_breaks_a_rule_is_refused_and_the_correction_waits(desk, web, reply, why):
+    web.replies[ASKED] = wrong()
+    desk.audit.replies[ASKED] = reply
+
+    checked = desk.audited(card("q-0001", ASKED))["q-0001"]
+
+    assert why in desk.refused["q-0001"]
+    assert (checked.verification, checked.answer, checked.verified_on) == (
+        Verification.CORRECTED,
+        "The corrected answer.",
+        CHECKED_AT.date(),
+    )
+
+
+def test_a_correction_is_audited_once(desk, web):
+    web.replies[ASKED] = wrong()
+    asked_card = card("q-0001", ASKED)
+    desk.audited(asked_card, card("q-0002", "right?"))
+
+    desk.audited(asked_card, card("q-0002", "right?"))
+
+    assert desk.audit.calls == [[ASKED]]
+
+
+def told(card_id: str, question: str, *posts: str, answer_post_id: str | None = "p1") -> Card:
+    occurrences = tuple(asked(post) for post in posts or ("p1",))
+    retelling = card(card_id, question, kind=CardKind.BEHAVIOURAL, occurrences=occurrences)
+    return retelling.model_copy(update={"answer_post_id": answer_post_id})
+
+
+def test_an_answer_that_was_said_is_confirmed_with_the_post_as_its_source(desk):
+    desk.spoken["p1"] = ["we had a conflict", "i talked to him"]
+
+    checked = desk.retold(told("q-0001", "Tell me about a conflict."))["q-0001"]
+
+    assert (checked.verification, checked.verification_note) == (Verification.CONFIRMED, None)
+    assert (checked.sources, checked.verified_on) == ((POST,), RECHECKED_AT.date())
+    assert '<transcript recording="1">\nwe had a conflict\ni talked to him\n</transcript>' in desk.recording.requests[0]
+
+
+def test_what_was_not_said_is_taken_out_and_the_card_says_what(desk):
+    question = "Tell me about a conflict."
+    desk.recording.replies[question] = {
+        "finding": "wrong",
+        "reason": "Took out a deadline the candidate never named.",
+        "edits": [change("answer", "The answer to:", "An answer to:")],
+    }
+
+    checked = desk.retold(told("q-0001", question))["q-0001"]
+
+    assert (checked.verification, checked.answer) == (Verification.CORRECTED, f"An answer to: {question}")
+    assert (checked.verification_note, checked.sources) == ("Took out a deadline the candidate never named.", (POST,))
+
+
+def test_cards_of_one_recording_share_a_call_and_an_answer_from_several_recordings_gets_them_all(desk):
+    desk.spoken = {"p1": ["first recording"], "p2": ["second recording"]}
+    cards = (
+        told("q-0001", "First?"),
+        told("q-0002", "Second?", "p1", "p2"),
+        told("q-0003", "Third?", "p2", "p1", answer_post_id=None),
+    )
+
+    checked = desk.retold(*cards)
+
+    assert desk.recording.calls == [["First?", "Second?"], ["Third?"]]
+    assert "second recording" not in desk.recording.requests[0]
+    assert '<transcript recording="1">\nfirst recording\n</transcript>' in desk.recording.requests[1]
+    assert '<transcript recording="2">\nsecond recording\n</transcript>' in desk.recording.requests[1]
+    assert checked["q-0002"].sources == (POST,)
+    assert checked["q-0003"].sources == ("https://example.test/posts/p2", POST)
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [
+        ({"finding": "wrong", "reason": "Took out a number."}, "a wrong retelling with 0 edits"),
+        ({"edits": [change("answer", "The answer to:", "An answer to:")]}, "a confirmed retelling with 1 edits"),
+        ({"finding": "disputed", "reason": "Hard to hear."}, "faithful or it is not"),
+        (
+            {"finding": "wrong", "reason": "", "edits": [change("answer", "The answer to:", "An answer to:")]},
+            "without a reason",
+        ),
+    ],
+)
+def test_a_check_against_the_recording_that_breaks_a_rule_is_refused(desk, reply, why):
+    question = "Tell me about a conflict."
+    desk.recording.replies[question] = reply
+
+    checked = desk.retold(told("q-0001", question))["q-0001"]
+
+    assert why in desk.refused["q-0001"]
+    assert checked.verification is Verification.UNCHECKED
+
+
+def test_a_recording_without_a_transcript_leaves_the_card_unchecked(desk):
+    desk.spoken["p1"] = []
+
+    checked = desk.retold(told("q-0001", "Tell me about a conflict."))["q-0001"]
+
+    assert "recording p1 has no transcript" in desk.refused["q-0001"]
+    assert (checked.verification, desk.recording.calls) == (Verification.UNCHECKED, [])
+
+
+def test_the_owner_own_stories_are_not_applicable_and_nobody_is_asked(desk, web):
+    story = own_note("q-0001", "My conflict?", kind=CardKind.BEHAVIOURAL)
+    practice = own_note("q-0002", "How I review code?", kind=CardKind.EXPERIENCE)
+
+    desk.review(story, practice)
+    desk.audited(story, practice)
+    checked = desk.retold(story, practice)
+
+    assert [found.verification for found in checked.values()] == [Verification.NOT_APPLICABLE] * 2
+    assert [(found.verified_on, found.sources) for found in checked.values()] == [(None, ())] * 2
+    assert (web.calls, desk.second.calls, desk.audit.calls, desk.recording.calls) == ([], [], [], [])
