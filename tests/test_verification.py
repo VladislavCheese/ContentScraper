@@ -7,33 +7,45 @@ from test_card_support import CHANNEL, LATER, MAP_EN, MAP_RU, NIL_MAP, NOW, Base
 
 from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Term, Verification, fingerprint, load_cards
 from content_scraper.pipeline import (
+    AUDITS,
     GOLD_VERDICTS,
+    REVIEWS,
     VERDICTS,
+    Checkers,
+    stored_audits,
+    stored_reviews,
     stored_verdicts,
     verify_again,
     verify_cards,
     verify_gold,
 )
 from content_scraper.stages.extract import ExtractError, web_run_output
+from content_scraper.stages.recheck import CardReviewer, CorrectionAuditor, RetellingChecker
 from content_scraper.stages.verify import (
     VERIFY_BATCH,
+    Audit,
     CardVerifier,
     Finding,
+    Review,
     Verdict,
     batches,
     gold_agreement,
     gold_card,
     gold_entries,
     pending,
+    pending_retelling,
     repeat_sample,
     report_lines,
     verified,
+    waiting_for_audit,
+    waiting_for_review,
 )
 from content_scraper.store import Store
 
 SPEC = "https://go.dev/ref/spec"
 BLOG = "https://go.dev/blog/maps"
 CHECKED_AT = datetime(2026, 12, 27, 15, 0, tzinfo=UTC)
+RECHECKED_AT = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
 IN_RUSSIAN = "Зависит от версии Go."
 CARD = re.compile(r'<card number="(\d+)" kind="\w+" language="\w+" rewrite="(\w+)">\nQuestion: ([^\n]*)\n(.*?)</card>', re.DOTALL)
 TERM = re.compile(r"^- ([^:\n]+): (.+)$", re.MULTILINE)
@@ -70,6 +82,50 @@ class FakeWeb:
             entries.append(entry)
         cited = frozenset(source.rstrip("/") for entry in entries for source in entry["sources"])
         return {"cards": entries}, cited if self.opened is None else self.opened
+
+
+LISTED = re.compile(r'<card number="(\d+)" [^>]*>\nQuestion: ([^\n]*)\n')
+REVIEWED = {"finding": "confirmed", "reason": "", "source_says": "", "depends_on_version": False, "sources": [SPEC], "edits": []}
+AUDITED = {"supported": True, "depends_on_version": False, "version": "", "reason": "", "sources": [SPEC], "edits": []}
+RETOLD = {"finding": "confirmed", "reason": "", "edits": []}
+
+
+class FakeSecond:
+    def __init__(self, usual: dict, *, opens_pages: bool = True):
+        self.usual = usual
+        self.opens_pages = opens_pages
+        self.replies: dict[str, dict] = {}
+        self.calls: list[list[str]] = []
+        self.requests: list[str] = []
+
+    def __call__(self, system_prompt: str, schema: dict, request: str, label: str):
+        listed = LISTED.findall(request)
+        self.calls.append([question for _, question in listed])
+        self.requests.append(request)
+        entries = [{"number": int(number)} | self.usual | self.replies.get(question, {}) for number, question in listed]
+        if not self.opens_pages:
+            return {"cards": entries}
+        return {"cards": entries}, frozenset(source.rstrip("/") for entry in entries for source in entry["sources"])
+
+
+class Checks:
+    def __init__(self, web: FakeWeb):
+        self.web = web
+        self.recording = FakeSecond(RETOLD, opens_pages=False)
+        self.review = FakeSecond(REVIEWED)
+        self.audit = FakeSecond(AUDITED)
+
+    def checkers(self) -> Checkers:
+        return Checkers(
+            verifier=CardVerifier(self.web, workers=1, now=lambda: CHECKED_AT),
+            retelling=RetellingChecker(self.recording, workers=1, now=lambda: RECHECKED_AT),
+            reviewer=CardReviewer(self.review, workers=1, now=lambda: RECHECKED_AT),
+            auditor=CorrectionAuditor(self.audit, workers=1, now=lambda: RECHECKED_AT),
+        )
+
+    @property
+    def second_calls(self) -> list[list[str]]:
+        return [*self.recording.calls, *self.review.calls, *self.audit.calls]
 
 
 def asked(post: str = "p1", outcome: Outcome = Outcome.PASSED) -> Occurrence:
@@ -140,12 +196,42 @@ class Desk:
         self.web = web
         self.verifier = CardVerifier(web, workers=1, now=lambda: CHECKED_AT)
         self.verdicts: dict[str, Verdict] = {}
+        self.reviews: dict[str, Review] = {}
+        self.audits: dict[str, Audit] = {}
         self.refused: dict[str, str] = {}
+        self.second = FakeSecond(REVIEWED)
+        self.audit = FakeSecond(AUDITED)
+        self.recording = FakeSecond(RETOLD, opens_pages=False)
+        self.spoken: dict[str, list[str]] = {}
 
     def check(self, *cards: Card, flagged: tuple[str, ...] = ()) -> dict[str, Card]:
         checked = self.verifier.check(pending(cards, self.verdicts), flagged, self._keep)
         self.refused = checked.refused
-        return {checked_card.id: checked_card for checked_card in verified(cards, self.verdicts)}
+        return self.cards(*cards)
+
+    def review(self, *cards: Card) -> dict[str, Card]:
+        self.check(*cards)
+        reviewer = CardReviewer(self.second, workers=1, now=lambda: RECHECKED_AT)
+        waiting = waiting_for_review(cards, self.verdicts, self.reviews)
+        self.refused = reviewer.check(waiting, lambda review: self.reviews.update({review.card_id: review})).refused
+        return self.cards(*cards)
+
+    def audited(self, *cards: Card) -> dict[str, Card]:
+        self.check(*cards)
+        auditor = CorrectionAuditor(self.audit, workers=1, now=lambda: RECHECKED_AT)
+        waiting = waiting_for_audit(cards, self.verdicts, self.audits)
+        reasons = {found.id: self.verdicts[found.id].reason for found in waiting}
+        self.refused = auditor.check(waiting, reasons, lambda audit: self.audits.update({audit.card_id: audit})).refused
+        return self.cards(*cards)
+
+    def retold(self, *cards: Card) -> dict[str, Card]:
+        checker = RetellingChecker(self.recording, workers=1, now=lambda: RECHECKED_AT)
+        waiting = pending_retelling(cards, self.verdicts)
+        self.refused = checker.check(waiting, lambda post_id: self.spoken.get(post_id, ["what was said"]), self._keep).refused
+        return self.cards(*cards)
+
+    def cards(self, *cards: Card) -> dict[str, Card]:
+        return {found.id: found for found in verified(cards, self.verdicts, self.reviews, self.audits)}
 
     def _keep(self, verdict: Verdict) -> None:
         self.verdicts[verdict.card_id] = verdict
@@ -159,6 +245,11 @@ def web() -> FakeWeb:
 @pytest.fixture
 def desk(web) -> Desk:
     return Desk(web)
+
+
+@pytest.fixture
+def checks(web) -> Checks:
+    return Checks(web)
 
 
 @pytest.fixture
@@ -329,17 +420,17 @@ def test_a_disputed_card_keeps_its_text_and_says_why_in_one_line(desk, web):
     assert web.rewrite == {MAP_EN: "yes"}
 
 
-def test_behavioural_and_experience_cards_are_not_fact_checked(desk, web):
+def test_a_behavioural_card_is_not_checked_against_sources_and_the_other_kinds_are(desk, web):
     told = card("q-0001", "Tell me about a conflict.", kind=CardKind.BEHAVIOURAL)
-    lived = card("q-0002", "What did you build last year?", kind=CardKind.EXPERIENCE)
+    preferred = card("q-0002", "Do you prefer an ORM?", kind=CardKind.EXPERIENCE)
     drawn = card("q-0003", "Design a URL shortener.", kind=CardKind.DESIGN)
     coded = card("q-0004", "Reverse a linked list.", kind=CardKind.CODE)
 
-    checked = desk.check(told, lived, drawn, coded)
+    checked = desk.check(told, preferred, drawn, coded)
 
-    assert web.calls == [["Design a URL shortener.", "Reverse a linked list."]]
-    assert [checked[name].verification for name in ("q-0001", "q-0002")] == [Verification.UNCHECKED] * 2
-    assert [checked[name].verification for name in ("q-0003", "q-0004")] == [Verification.CONFIRMED] * 2
+    assert web.calls == [["Do you prefer an ORM?", "Design a URL shortener.", "Reverse a linked list."]]
+    assert checked["q-0001"].verification is Verification.UNCHECKED
+    assert [checked[name].verification for name in ("q-0002", "q-0003", "q-0004")] == [Verification.CONFIRMED] * 3
 
 
 def test_cards_of_one_subtopic_share_a_call_up_to_the_batch_size(desk, web):
@@ -362,7 +453,7 @@ def test_a_card_is_checked_once_until_its_text_changes(desk, web):
 
     assert web.calls == [[MAP_EN, NIL_MAP], [MAP_EN]]
     assert again["q-0001"].verification is Verification.CONFIRMED
-    assert verified([first.model_copy(update={"answer": "A third answer."})], desk.verdicts)[0].verification is Verification.UNCHECKED
+    assert verified([first.model_copy(update={"answer": "A third answer."})], desk.verdicts, {}, {})[0].verification is Verification.UNCHECKED
 
 
 def test_a_failed_call_leaves_the_other_calls_and_the_next_run_asks_only_for_what_is_missing(desk, web):
@@ -420,33 +511,38 @@ def test_a_corrected_explanation_of_a_term_reaches_the_other_cards_with_that_ter
     assert checked["q-0002"].verification is Verification.CONFIRMED
 
 
-def verify(base: Base, model: FakeModel, web: FakeWeb, *, limit: int | None = None, now: datetime = NOW):
+def verify(base: Base, model: FakeModel, checks: Checks, *, limit: int | None = None, now: datetime = NOW):
     built = base.build(model, now=now)
-    return verify_cards(built, CardVerifier(web, workers=1, now=lambda: CHECKED_AT), base.store, limit, now)
+    return verify_cards(built, checks.checkers(), base.store, limit, now)
 
 
-def test_the_verdicts_are_written_to_the_card_file_and_a_second_run_changes_nothing(base, model, web):
+def test_the_verdicts_are_written_to_the_card_file_and_a_second_run_changes_nothing(base, model, web, checks):
     base.interview("p1", "2026-05-01", notes=(note(MAP_EN), note(NIL_MAP)), soft=(soft("How do you handle a conflict?"),))
     web.replies[NIL_MAP] = wrong()
 
-    first = verify(base, model, web)
+    first = verify(base, model, checks)
 
     cards = base.cards()
     assert (first.waiting, first.checked, first.refused, first.file_rewritten) == (2, 2, {}, True)
     assert cards[MAP_EN].verification is Verification.CONFIRMED
     assert (cards[NIL_MAP].verification, cards[NIL_MAP].answer) == (Verification.CORRECTED, "The corrected answer.")
-    assert cards["How do you handle a conflict?"].verification is Verification.UNCHECKED
+    told = cards["How do you handle a conflict?"]
+    assert (told.verification, told.sources) == (Verification.CONFIRMED, ("https://example.test/posts/p1",))
+    assert (first.retold, first.reviewed, first.audited) == ((1, 1), (0, 0), (1, 1))
     written = base.store.cards_path.read_bytes()
     web.calls.clear()
-    second = verify(base, model, web, now=LATER)
+    asked_before = len(checks.second_calls)
+    second = verify(base, model, checks, now=LATER)
     assert (second.waiting, second.checked, second.file_rewritten, web.calls) == (0, 0, False, [])
+    assert (second.retold, second.reviewed, second.audited) == ((0, 0), (0, 0), (0, 0))
+    assert len(checks.second_calls) == asked_before
     assert base.store.cards_path.read_bytes() == written
 
 
-def test_rebuilding_the_cards_keeps_the_verdicts(base, model, web):
+def test_rebuilding_the_cards_keeps_the_verdicts(base, model, web, checks):
     base.interview("p1", "2026-05-01", notes=(note(MAP_EN), note(NIL_MAP)))
     web.replies[NIL_MAP] = wrong()
-    verify(base, model, web)
+    verify(base, model, checks)
 
     rebuilt = base.build(model, now=LATER)
 
@@ -455,9 +551,9 @@ def test_rebuilding_the_cards_keeps_the_verdicts(base, model, web):
     assert [found.verification for found in rebuilt.unverified] == [Verification.UNCHECKED] * 2
 
 
-def test_a_card_rewritten_by_a_new_interview_waits_for_a_check_again(base, model, web):
+def test_a_card_rewritten_by_a_new_interview_waits_for_a_check_again(base, model, web, checks):
     base.interview("p1", "2026-05-01", notes=(note(MAP_EN), note(NIL_MAP)))
-    verify(base, model, web)
+    verify(base, model, checks)
     base.interview("p2", "2026-06-01", notes=(note(MAP_RU),))
 
     rebuilt = base.build(model, now=LATER)
@@ -467,15 +563,15 @@ def test_a_card_rewritten_by_a_new_interview_waits_for_a_check_again(base, model
     assert (by_id["q-0001"].verification, by_id["q-0001"].sources) == (Verification.UNCHECKED, ())
     assert by_id["q-0002"].verification is Verification.CONFIRMED
     web.calls.clear()
-    assert verify(base, model, web, now=LATER).checked == 1
+    assert verify(base, model, checks, now=LATER).checked == 1
     assert len(web.calls) == 1 and len(web.calls[0]) == 1
     assert base.by_id()["q-0001"].verification is Verification.CONFIRMED
 
 
-def test_a_limit_checks_the_first_cards_in_order_and_leaves_the_rest_waiting(base, model, web):
+def test_a_limit_checks_the_first_cards_in_order_and_leaves_the_rest_waiting(base, model, web, checks):
     base.interview("p1", "2026-05-01", notes=(note(MAP_EN), note(NIL_MAP), note(CHANNEL)))
 
-    run = verify(base, model, web, limit=2)
+    run = verify(base, model, checks, limit=2)
 
     assert (run.waiting, run.checked) == (3, 2)
     assert sum(found.verification is Verification.UNCHECKED for found in base.cards().values()) == 1
@@ -536,10 +632,10 @@ def test_the_gold_run_reports_how_many_verdicts_agree(base, web):
     assert gold_agreement(entries, stored_verdicts(base.store, GOLD_VERDICTS)) == agreement
 
 
-def test_the_repeat_run_checks_the_same_cards_again_and_counts_the_verdicts_that_differ(base, model, web):
+def test_the_repeat_run_checks_the_same_cards_again_and_counts_the_verdicts_that_differ(base, model, web, checks):
     questions = [f"Map question {number}?" for number in range(1, 9)]
     base.interview("p1", "2026-05-01", notes=tuple(note(question) for question in questions))
-    verify(base, model, web)
+    verify(base, model, checks)
     built = base.build(model)
     sample = repeat_sample(built.unverified, stored_verdicts(base.store, VERDICTS), 4)
     web.replies[sample[0].question] = {"finding": "disputed", "reason": "It depends."}
@@ -556,9 +652,9 @@ def test_the_repeat_run_checks_the_same_cards_again_and_counts_the_verdicts_that
     assert verifier.model_calls == 1
 
 
-def test_the_repeat_run_needs_enough_checked_cards(base, model, web):
+def test_the_repeat_run_needs_enough_checked_cards(base, model, web, checks):
     base.interview("p1", "2026-05-01", notes=(note(MAP_EN),))
-    verify(base, model, web)
+    verify(base, model, checks)
 
     with pytest.raises(ValueError, match="1 cards have a verdict"):
         verify_again(base.build(model), CardVerifier(web, workers=1, now=lambda: CHECKED_AT), base.store, 2)
@@ -576,11 +672,11 @@ def test_the_report_counts_verdicts_by_origin_and_topic_and_lists_what_was_wrong
         card("q-0005", "Tell me about a conflict.", kind=CardKind.BEHAVIOURAL),
     )
 
-    lines = report_lines(tuple(checked.values()), desk.verdicts)
+    lines = report_lines(tuple(checked.values()))
 
     assert lines == [
         "verification of 5 cards: unchecked 1, confirmed 1, corrected 1, disputed 2, not_applicable 0",
-        "unchecked: 1 behavioural and experience cards are not fact-checked, 0 wait for a check",
+        "unchecked: 0 wait for a check against sources, 1 for a check against the recording",
         "interview: unchecked 1, confirmed 1, corrected 1, disputed 1, not_applicable 0",
         "  Go: unchecked 1, confirmed 1, corrected 1, disputed 1, not_applicable 0",
         "owner_note: unchecked 0, confirmed 0, corrected 0, disputed 1, not_applicable 0",
@@ -589,7 +685,7 @@ def test_the_report_counts_verdicts_by_origin_and_topic_and_lists_what_was_wrong
         f"  q-0001 [Go] {MAP_EN} — A map is unordered.",
         "disputed: 2",
         f"  q-0002 [Go] {NIL_MAP} — It depends on the version.",
-        "  q-0004 [Go] owner? — The note is out of date. [the owner's note is wrong]",
+        "  q-0004 [Go] owner? — The note is out of date.",
     ]
 
 

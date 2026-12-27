@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 CHECKED_KINDS = (CardKind.THEORY, CardKind.CODE, CardKind.DESIGN)
 VERIFY_BATCH = 6
+REVIEW_BATCH = 2
+AUDIT_BATCH = 3
 VERIFY_BATCH_CHARS = 12_000
 MAX_SOURCES = 4
 GOLD_FILE = "verification_gold.json"
@@ -44,6 +46,9 @@ QUESTION_CHARS = 90
 CODE_MARK = "`"
 RUSSIAN = "ru"
 CYRILLIC = re.compile("[а-яё]", re.IGNORECASE)
+BLANK_LINES = re.compile(r"\n{3,}")
+TRAILING_SPACES = re.compile(r"[ \t]+\n")
+DOUBLE_SPACES = re.compile(r"(?<=\S) {2,}")
 CODE_FENCE = "```"
 FENCED_CODE = re.compile(r"```.*?```", re.DOTALL)
 
@@ -83,6 +88,46 @@ class Verdict(_Strict):
     checked_at: datetime
 
 
+class EditedField(StrEnum):
+    ANSWER = "answer"
+    KEY_POINTS = "key_points"
+    BONUS_POINTS = "bonus_points"
+    COMMON_MISTAKE = "common_mistake"
+    TERMS = "terms"
+
+
+class Edit(_Strict):
+    field: EditedField
+    old: str = Field(min_length=1)
+    new: str
+
+
+class Review(_Strict):
+    card_id: str = Field(min_length=1)
+    fingerprint: str = Field(min_length=1)
+    finding: Finding
+    reason: str
+    source_says: str
+    depends_on_version: bool
+    sources: tuple[str, ...] = Field(min_length=1)
+    edits: tuple[Edit, ...]
+    correction: Correction | None
+    checked_at: datetime
+
+
+class Audit(_Strict):
+    card_id: str = Field(min_length=1)
+    fingerprint: str = Field(min_length=1)
+    supported: bool
+    reason: str
+    depends_on_version: bool
+    version: str
+    sources: tuple[str, ...] = Field(min_length=1)
+    edits: tuple[Edit, ...]
+    correction: Correction | None
+    checked_at: datetime
+
+
 class GoldEntry(_Strict):
     id: str = Field(min_length=1)
     expected: Verification
@@ -109,8 +154,8 @@ class _EntryReply(_Strict):
     correction: Correction | None
 
 
-class _VerifyReply(_Strict):
-    cards: list[_EntryReply]
+class _Listed(_Strict):
+    cards: list[dict]
 
 
 class _Refused(Exception):
@@ -118,9 +163,18 @@ class _Refused(Exception):
 
 
 @dataclass(frozen=True)
-class Checked:
-    verdicts: tuple[Verdict, ...]
+class Checked[Record]:
+    verdicts: tuple[Record, ...]
     refused: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Standing:
+    text: Card
+    verification: Verification
+    note: str | None
+    checked_at: datetime
+    sources: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -133,7 +187,7 @@ class GoldAgreement:
 
 
 def checkable(card: Card) -> bool:
-    return card.kind in CHECKED_KINDS
+    return card.kind in CHECKED_KINDS or (card.kind is CardKind.EXPERIENCE and card.origin is Origin.INTERVIEW)
 
 
 def verification_of(card: Card, verdict: Verdict) -> Verification:
@@ -144,41 +198,116 @@ def verification_of(card: Card, verdict: Verdict) -> Verification:
     return Verification.DISPUTED
 
 
+def retold(card: Card) -> bool:
+    return card.kind is CardKind.BEHAVIOURAL and card.origin is Origin.INTERVIEW
+
+
+def own_story(card: Card) -> bool:
+    return card.origin is Origin.OWNER_NOTE and card.kind not in CHECKED_KINDS
+
+
 def applies(card: Card, verdict: Verdict | None) -> bool:
-    return verdict is not None and checkable(card) and verdict.fingerprint == fingerprint(card)
+    return verdict is not None and (checkable(card) or retold(card)) and verdict.fingerprint == fingerprint(card)
 
 
 def pending(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> list[Card]:
     return [card for card in cards if checkable(card) and not applies(card, verdicts.get(card.id))]
 
 
-def verified(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> tuple[Card, ...]:
+def pending_retelling(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> list[Card]:
+    return [card for card in cards if retold(card) and not applies(card, verdicts.get(card.id))]
+
+
+def after(card: Card, correction: Correction | None) -> Card:
+    if correction is None:
+        return card
+    return card.model_copy(
+        update={
+            "answer": correction.answer,
+            "key_points": correction.key_points,
+            "bonus_points": correction.bonus_points,
+            "common_mistake": correction.common_mistake,
+            "terms": correction.terms,
+        }
+    )
+
+
+def after_the_first_check(card: Card, verdict: Verdict) -> Standing:
+    verification = verification_of(card, verdict)
+    return Standing(
+        text=after(card, verdict.correction),
+        verification=verification,
+        note=verdict.reason if verification in NEEDS_A_NOTE else None,
+        checked_at=verdict.checked_at,
+        sources=verdict.sources,
+    )
+
+
+def waiting_for_review(
+    cards: Sequence[Card], verdicts: Mapping[str, Verdict], reviews: Mapping[str, Review]
+) -> list[Card]:
+    return [
+        first.text
+        for first in _first_checks(cards, verdicts)
+        if first.verification is Verification.DISPUTED and not _given_for(reviews.get(first.text.id), first.text)
+    ]
+
+
+def waiting_for_audit(cards: Sequence[Card], verdicts: Mapping[str, Verdict], audits: Mapping[str, Audit]) -> list[Card]:
+    return [
+        first.text
+        for first in _first_checks(cards, verdicts)
+        if first.verification is Verification.CORRECTED
+        and checkable(first.text)
+        and not _given_for(audits.get(first.text.id), first.text)
+    ]
+
+
+def standing(card: Card, verdict: Verdict | None, review: Review | None, audit: Audit | None) -> Standing | None:
+    if verdict is None or not applies(card, verdict):
+        return None
+    first = after_the_first_check(card, verdict)
+    if first.verification is Verification.DISPUTED and review is not None and _given_for(review, first.text):
+        if review.finding is Finding.CONFIRMED:
+            return Standing(after(first.text, review.correction), Verification.CONFIRMED, None, review.checked_at, review.sources)
+        if review.finding is Finding.WRONG and verdict.finding is Finding.WRONG:
+            return Standing(
+                after(first.text, review.correction), Verification.CORRECTED, review.reason, review.checked_at, review.sources
+            )
+        kept = first.text if review.finding is Finding.WRONG else after(first.text, review.correction)
+        return Standing(kept, Verification.DISPUTED, review.reason, review.checked_at, review.sources)
+    if first.verification is Verification.CORRECTED and checkable(card) and audit is not None and _given_for(audit, first.text):
+        if audit.supported:
+            sources = tuple(dict.fromkeys((*first.sources, *audit.sources)))
+            return Standing(after(first.text, audit.correction), Verification.CORRECTED, first.note, audit.checked_at, sources)
+        return Standing(card, Verification.DISPUTED, audit.reason, audit.checked_at, audit.sources)
+    return first
+
+
+def verified(
+    cards: Sequence[Card], verdicts: Mapping[str, Verdict], reviews: Mapping[str, Review], audits: Mapping[str, Audit]
+) -> tuple[Card, ...]:
     fixed_terms: dict[tuple[str, str], Term] = {}
     checked: dict[str, Card] = {}
     for card in sorted(cards, key=lambda card: card.id):
-        verdict = verdicts.get(card.id)
-        if verdict is None or not applies(card, verdict):
+        if own_story(card):
+            checked[card.id] = Card.model_validate(card.model_dump() | {"verification": Verification.NOT_APPLICABLE})
             continue
-        verification = verification_of(card, verdict)
-        update: dict[str, object] = {
-            "verification": verification,
-            "verification_note": verdict.reason if verification in NEEDS_A_NOTE else None,
-            "verified_on": verdict.checked_at.date(),
-            "sources": verdict.sources,
-        }
-        correction = verdict.correction
-        if correction is not None:
-            update |= {
-                "answer": correction.answer,
-                "key_points": correction.key_points,
-                "bonus_points": correction.bonus_points,
-                "common_mistake": correction.common_mistake,
-                "terms": correction.terms,
+        found = standing(card, verdicts.get(card.id), reviews.get(card.id), audits.get(card.id))
+        if found is None:
+            continue
+        for before, fixed in zip(card.terms, found.text.terms, strict=True):
+            if before.explanation != fixed.explanation:
+                fixed_terms.setdefault((card.language, fixed.name.casefold()), fixed)
+        checked[card.id] = Card.model_validate(
+            found.text.model_dump()
+            | {
+                "verification": found.verification,
+                "verification_note": found.note,
+                "verified_on": found.checked_at.date(),
+                "sources": found.sources,
             }
-            for before, after in zip(card.terms, correction.terms, strict=True):
-                if before.explanation != after.explanation:
-                    fixed_terms.setdefault((card.language, after.name.casefold()), after)
-        checked[card.id] = Card.model_validate(card.model_dump() | update)
+        )
     return tuple(
         card.model_copy(
             update={"terms": tuple(fixed_terms.get((card.language, term.name.casefold()), term) for term in card.terms)}
@@ -191,7 +320,7 @@ def in_order(cards: Sequence[Card], flagged: Collection[str]) -> list[Card]:
     return [card for batch in batches(cards, flagged) for card in batch]
 
 
-def batches(cards: Sequence[Card], flagged: Collection[str]) -> list[tuple[Card, ...]]:
+def batches(cards: Sequence[Card], flagged: Collection[str], size: int = VERIFY_BATCH) -> list[tuple[Card, ...]]:
     only_rejected = Counter(_posts(card) for card in cards if _asked_only_where_rejected(card))
 
     def rank(card: Card) -> tuple:
@@ -211,7 +340,7 @@ def batches(cards: Sequence[Card], flagged: Collection[str]) -> list[tuple[Card,
     for bucket in buckets.values():
         batch: list[Card] = []
         for card in bucket:
-            if batch and (len(batch) == VERIFY_BATCH or sum(map(_size, batch)) + _size(card) > VERIFY_BATCH_CHARS):
+            if batch and (len(batch) == size or sum(map(_size, batch)) + _size(card) > VERIFY_BATCH_CHARS):
                 cut.append(tuple(batch))
                 batch = []
             batch.append(card)
@@ -219,32 +348,41 @@ def batches(cards: Sequence[Card], flagged: Collection[str]) -> list[tuple[Card,
     return sorted(cut, key=lambda batch: (rank(batch[0]), batch[0].id))
 
 
+def subtopic_section(card: Card) -> str:
+    return f"<subtopic>\nTopic: {card.topic}\nSubtopic: {card.subtopic}\n</subtopic>"
+
+
+def card_section(number: int, card: Card, attribute: str, closing: Sequence[str] = ()) -> str:
+    lines = [
+        f'<card number="{number}" kind="{card.kind}" language="{card.language}" {attribute}>',
+        f"Question: {card.question}",
+        f"Answer:\n{card.answer}",
+        "Must-have points:",
+        *(f"- {point}" for point in card.key_points),
+    ]
+    if card.bonus_points:
+        lines.append("Bonus points:")
+        lines.extend(f"- {point}" for point in card.bonus_points)
+    if card.common_mistake is not None:
+        lines.append(f"Common mistake: {card.common_mistake}")
+    if card.terms:
+        lines.append("Terms:")
+        lines.extend(f"- {term.name}: {term.explanation}" for term in card.terms)
+    lines.extend(closing)
+    lines.append("</card>")
+    return "\n".join(lines)
+
+
 def verify_request(batch: Sequence[Card]) -> str:
-    sections = [f"<subtopic>\nTopic: {batch[0].topic}\nSubtopic: {batch[0].subtopic}\n</subtopic>"]
+    sections = [subtopic_section(batch[0])]
     for number, card in enumerate(batch, start=1):
         rewrite = "yes" if card.origin is Origin.INTERVIEW else "no"
-        lines = [
-            f'<card number="{number}" kind="{card.kind}" language="{card.language}" rewrite="{rewrite}">',
-            f"Question: {card.question}",
-            f"Answer:\n{card.answer}",
-            "Must-have points:",
-            *(f"- {point}" for point in card.key_points),
-        ]
-        if card.bonus_points:
-            lines.append("Bonus points:")
-            lines.extend(f"- {point}" for point in card.bonus_points)
-        if card.common_mistake is not None:
-            lines.append(f"Common mistake: {card.common_mistake}")
-        if card.terms:
-            lines.append("Terms:")
-            lines.extend(f"- {term.name}: {term.explanation}" for term in card.terms)
-        lines.append("</card>")
-        sections.append("\n".join(lines))
+        sections.append(card_section(number, card, f'rewrite="{rewrite}"'))
     sections.append("Check these cards against primary sources.")
     return "\n\n".join(sections)
 
 
-class CardVerifier:
+class BatchedCheck:
     def __init__(self, ask: AskWithWeb, *, workers: int, now: Callable[[], datetime]):
         self._ask = ask
         self._workers = workers
@@ -252,20 +390,30 @@ class CardVerifier:
         self._guard = threading.Lock()
         self.model_calls = 0
 
-    def check(self, cards: Sequence[Card], flagged: Collection[str], keep: Callable[[Verdict], None]) -> Checked:
-        verdicts: list[Verdict] = []
+    def _checked[Entry: BaseModel, Record: BaseModel](
+        self,
+        what: str,
+        cut: Sequence[tuple[Card, ...]],
+        prompt: str,
+        schema: dict,
+        request: Callable[[tuple[Card, ...]], str],
+        entry_model: type[Entry],
+        record: Callable[[Card, Entry, frozenset[str], datetime], Record],
+        keep: Callable[[Record], None],
+    ) -> Checked[Record]:
+        records: list[Record] = []
         refused: dict[str, str] = {}
 
         def job(batch: tuple[Card, ...]) -> None:
-            label = f"verify {batch[0].topic} / {batch[0].subtopic} ({batch[0].id} and {len(batch) - 1} more)"
+            label = f"{what} {batch[0].topic} / {batch[0].subtopic} ({batch[0].id} and {len(batch) - 1} more)"
             with self._guard:
                 self.model_calls += 1
             logger.info("%s: asking the model", label)
             try:
-                output, opened = self._ask(prompts.VERIFY_PROMPT, prompts.VERIFY_SCHEMA, verify_request(batch), label)
-                reply = _VerifyReply.model_validate(output)
-                entries = {entry.number: entry for entry in reply.cards}
-                if len(entries) != len(reply.cards) or sorted(entries) != list(range(1, len(batch) + 1)):
+                output, opened = self._ask(prompt, schema, request(batch), label)
+                listed = [entry_model.model_validate(entry) for entry in _Listed.model_validate(output).cards]
+                entries = {entry.number: entry for entry in listed}
+                if len(entries) != len(listed) or sorted(entries) != list(range(1, len(batch) + 1)):
                     raise _Refused(f"expected the numbers 1 to {len(batch)} once each")
             except ExtractError as problem:
                 with self._guard:
@@ -277,22 +425,35 @@ class CardVerifier:
                 return
             for number, card in enumerate(batch, start=1):
                 try:
-                    verdict = _verdict(card, entries[number], opened, self._now())
+                    made = record(card, entries[number], opened, self._now())
                 except (_Refused, ValidationError) as problem:
                     with self._guard:
                         refused[card.id] = _one_line(str(problem))
                     continue
                 with self._guard:
-                    keep(verdict)
-                    verdicts.append(verdict)
+                    keep(made)
+                    records.append(made)
 
-        cut = batches(cards, flagged)
         if cut:
             with ThreadPoolExecutor(max_workers=self._workers) as pool:
                 futures = [pool.submit(job, batch) for batch in cut]
             for future in futures:
                 future.result()
-        return Checked(verdicts=tuple(verdicts), refused=refused)
+        return Checked(verdicts=tuple(records), refused=refused)
+
+
+class CardVerifier(BatchedCheck):
+    def check(self, cards: Sequence[Card], flagged: Collection[str], keep: Callable[[Verdict], None]) -> Checked[Verdict]:
+        return self._checked(
+            "verify",
+            batches(cards, flagged),
+            prompts.VERIFY_PROMPT,
+            prompts.VERIFY_SCHEMA,
+            verify_request,
+            _EntryReply,
+            _verdict,
+            keep,
+        )
 
 
 def gold_entries() -> tuple[GoldEntry, ...]:
@@ -380,7 +541,7 @@ def repeat_difference(
     return len(compared), differing
 
 
-def report_lines(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> list[str]:
+def report_lines(cards: Sequence[Card]) -> list[str]:
     def counted(chosen: Sequence[Card]) -> str:
         counts = Counter(card.verification for card in chosen)
         return ", ".join(f"{verification.value} {counts[verification]}" for verification in Verification)
@@ -388,8 +549,8 @@ def report_lines(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> list
     lines = [f"verification of {len(cards)} cards: {counted(cards)}"]
     unchecked = [card for card in cards if card.verification is Verification.UNCHECKED]
     lines.append(
-        f"unchecked: {sum(not checkable(card) for card in unchecked)} behavioural and experience cards are not fact-checked, "
-        f"{sum(checkable(card) for card in unchecked)} wait for a check"
+        f"unchecked: {sum(checkable(card) for card in unchecked)} wait for a check against sources, "
+        f"{sum(retold(card) for card in unchecked)} for a check against the recording"
     )
     for origin in Origin:
         lines.append(f"{origin.value}: {counted([card for card in cards if card.origin is origin])}")
@@ -399,14 +560,12 @@ def report_lines(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> list
         chosen = [card for card in cards if card.verification is verification]
         lines.append(f"{verification.value}: {len(chosen)}")
         for card in chosen:
-            verdict = verdicts[card.id]
-            wrong_note = " [the owner's note is wrong]" if verdict.finding is Finding.WRONG and card.origin is Origin.OWNER_NOTE else ""
-            lines.append(f"  {card.id} [{card.topic}] {_one_line(card.question)[:QUESTION_CHARS]} — {verdict.reason}{wrong_note}")
+            lines.append(f"  {card.id} [{card.topic}] {_one_line(card.question)[:QUESTION_CHARS]} — {card.verification_note}")
     return lines
 
 
-def _verdict(card: Card, entry: _EntryReply, opened: frozenset[str], now: datetime) -> Verdict:
-    sources = tuple(dict.fromkeys(source.strip() for source in entry.sources if source.strip()))
+def opened_sources(card: Card, cited: Sequence[str], opened: frozenset[str]) -> tuple[str, ...]:
+    sources = tuple(dict.fromkeys(source.strip() for source in cited if source.strip()))
     if not sources:
         raise _Refused(f"card {card.id}: a verdict without an opened source")
     if len(sources) > MAX_SOURCES:
@@ -417,14 +576,68 @@ def _verdict(card: Card, entry: _EntryReply, opened: frozenset[str], now: dateti
         host = (urlsplit(source).hostname or "").casefold()
         if any(host == secondary or host.endswith("." + secondary) for secondary in prompts.SECONDARY_HOSTS):
             raise _Refused(f"card {card.id}: {host} is not a primary source")
-    reason = _one_line(entry.reason)
-    correction = entry.correction
-    if entry.finding is Finding.CONFIRMED:
-        reason = ""
-    elif not reason:
-        raise _Refused(f"card {card.id}: a {entry.finding} verdict without a reason")
-    elif card.language == RUSSIAN and not CYRILLIC.search(reason):
+    return sources
+
+
+def said_why(card: Card, text: str, what: str) -> str:
+    line = _one_line(text)
+    if not line:
+        raise _Refused(f"card {card.id}: {what} without a reason")
+    if card.language == RUSSIAN and not CYRILLIC.search(line):
         raise _Refused(f"card {card.id}: the reason is not in the language of the card")
+    return line
+
+
+def edited(card: Card, edits: Sequence[Edit]) -> Correction:
+    texts: dict[EditedField, list[str]] = {
+        EditedField.ANSWER: [card.answer],
+        EditedField.KEY_POINTS: list(card.key_points),
+        EditedField.BONUS_POINTS: list(card.bonus_points),
+        EditedField.COMMON_MISTAKE: [] if card.common_mistake is None else [card.common_mistake],
+        EditedField.TERMS: [term.explanation for term in card.terms],
+    }
+    for edit in edits:
+        fragment = re.compile(r"\s+".join(re.escape(word) for word in edit.old.split()))
+        places = [(index, match) for index, text in enumerate(texts[edit.field]) for match in fragment.finditer(text)]
+        if len(places) != 1:
+            raise _Refused(f"card {card.id}: the text to replace is found {len(places)} times in {edit.field.value}")
+        ((index, match),) = places
+        text = texts[edit.field][index]
+        replaced = text[: match.start()] + edit.new + text[match.end() :]
+        if edit.field is EditedField.ANSWER:
+            texts[edit.field][index] = BLANK_LINES.sub("\n\n", TRAILING_SPACES.sub("\n", replaced)).strip()
+        else:
+            texts[edit.field][index] = DOUBLE_SPACES.sub(" ", replaced).strip()
+    mistake = [text for text in texts[EditedField.COMMON_MISTAKE] if text]
+    try:
+        correction = Correction(
+            answer=texts[EditedField.ANSWER][0],
+            key_points=tuple(point for point in texts[EditedField.KEY_POINTS] if point),
+            bonus_points=tuple(point for point in texts[EditedField.BONUS_POINTS] if point),
+            common_mistake=mistake[0] if mistake else None,
+            terms=tuple(
+                Term(name=term.name, explanation=explanation)
+                for term, explanation in zip(card.terms, texts[EditedField.TERMS], strict=True)
+            ),
+        )
+    except ValidationError as problem:
+        raise _Refused(f"card {card.id}: the edits leave a part of the card empty: {_one_line(str(problem))}") from problem
+    _check_correction(card, correction)
+    return correction
+
+
+def _first_checks(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> list[Standing]:
+    return [after_the_first_check(card, verdicts[card.id]) for card in cards if applies(card, verdicts.get(card.id))]
+
+
+def _given_for(record: Review | Audit | None, text: Card) -> bool:
+    return record is not None and record.fingerprint == fingerprint(text)
+
+
+def _verdict(card: Card, entry: _EntryReply, opened: frozenset[str], now: datetime) -> Verdict:
+    sources = opened_sources(card, entry.sources, opened)
+    correction = entry.correction
+    reason = "" if entry.finding is Finding.CONFIRMED else said_why(card, entry.reason, f"a {entry.finding} verdict")
     rewritten = entry.finding is Finding.WRONG and card.origin is Origin.INTERVIEW
     if rewritten and correction is None:
         raise _Refused(f"card {card.id}: a wrong card without a correction")
@@ -459,16 +672,7 @@ def _check_correction(card: Card, correction: Correction) -> None:
         raise _Refused(f"card {card.id}: the correction has a code mark without its pair")
     if [term.name for term in correction.terms] != [term.name for term in card.terms]:
         raise _Refused(f"card {card.id}: the correction changes the list of terms")
-    corrected = card.model_copy(
-        update={
-            "answer": correction.answer,
-            "key_points": correction.key_points,
-            "bonus_points": correction.bonus_points,
-            "common_mistake": correction.common_mistake,
-            "terms": correction.terms,
-        }
-    )
-    if fingerprint(corrected) == fingerprint(card):
+    if fingerprint(after(card, correction)) == fingerprint(card):
         raise _Refused(f"card {card.id}: a wrong card came back unchanged")
 
 

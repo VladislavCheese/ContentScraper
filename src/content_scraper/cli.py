@@ -14,18 +14,19 @@ import httpx
 from content_scraper.contract import Source
 from content_scraper.models import Status
 from content_scraper.pipeline import (
-    VERDICTS,
     CardsRun,
+    Checkers,
     NoAccess,
     Stages,
     build_cards,
     process,
     publish_card_base,
+    publish_note_fixes,
     soft_questions,
-    stored_verdicts,
     verify_again,
     verify_cards,
     verify_gold,
+    VerifyRun,
 )
 from content_scraper.registry import Registry
 from content_scraper.sources.krasavchik import Krasavchik, UnknownPost
@@ -34,15 +35,18 @@ from content_scraper.stages.cards import CardBuilder
 from content_scraper.stages.extract import (
     DEFAULT_MODEL,
     ClaudeCodeExtractor,
+    Effort,
     ExtractError,
     claude_code_output,
     claude_code_web_output,
 )
 from content_scraper.stages.owner_notes import OwnerNotesReader
 from content_scraper.stages.publish_cards import CardBasePublisher, Published
+from content_scraper.stages.publish_fixes import FixesPublished, NoteFixesPublisher
 from content_scraper.stages.publish_notion import NotionPublisher
 from content_scraper.stages.publish_soft import SoftSkillsPublisher
 from content_scraper.stages.soft import SoftSkills
+from content_scraper.stages.recheck import CardReviewer, CorrectionAuditor, RetellingChecker
 from content_scraper.stages.transcribe import MlxWhisper, WhisperTranscriber
 from content_scraper.stages.verify import CardVerifier, report_lines
 from content_scraper.store import Store
@@ -76,6 +80,7 @@ CARDS_EFFORT = "high"
 CARDS_TIMEOUT_SECONDS = 1800.0
 CARDS_WORKERS = 4
 VERIFY_EFFORT = "high"
+REVIEW_EFFORT = "xhigh"
 VERIFY_TIMEOUT_SECONDS = 2700.0
 VERIFY_WORKERS = 4
 NOTION_CONNECT_RETRIES = 3
@@ -417,13 +422,28 @@ def build_card_base(store: Store, registry: Registry, regroup: bool, workers: in
     return build_cards(rows, builder, store, regroup, datetime.now(UTC), owner_pages), builder.model_calls
 
 
-def card_verifier(workers: int) -> CardVerifier:
+def card_checkers(workers: int) -> Checkers:
     claude = shutil.which(CLAUDE_EXECUTABLE)
     if claude is None:
         raise MissingToken(f"{CLAUDE_EXECUTABLE} is not installed: the verification step runs through it")
 
-    def ask(system_prompt: str, schema: dict, request: str, label: str) -> tuple[object, frozenset[str]]:
-        return claude_code_web_output(
+    def with_web(effort: Effort):
+        def ask(system_prompt: str, schema: dict, request: str, label: str) -> tuple[object, frozenset[str]]:
+            return claude_code_web_output(
+                executable=claude,
+                model=DEFAULT_MODEL,
+                effort=effort,
+                timeout_seconds=VERIFY_TIMEOUT_SECONDS,
+                system_prompt=system_prompt,
+                schema=schema,
+                request=request,
+                label=label,
+            )
+
+        return ask
+
+    def from_recordings(system_prompt: str, schema: dict, request: str, label: str) -> object:
+        return claude_code_output(
             executable=claude,
             model=DEFAULT_MODEL,
             effort=VERIFY_EFFORT,
@@ -434,7 +454,25 @@ def card_verifier(workers: int) -> CardVerifier:
             label=label,
         )
 
-    return CardVerifier(ask, workers=workers, now=lambda: datetime.now(UTC))
+    def now() -> datetime:
+        return datetime.now(UTC)
+
+    return Checkers(
+        verifier=CardVerifier(with_web(VERIFY_EFFORT), workers=workers, now=now),
+        retelling=RetellingChecker(from_recordings, workers=workers, now=now),
+        reviewer=CardReviewer(with_web(REVIEW_EFFORT), workers=workers, now=now),
+        auditor=CorrectionAuditor(with_web(REVIEW_EFFORT), workers=workers, now=now),
+    )
+
+
+def print_verification(run: VerifyRun, checkers: Checkers) -> None:
+    print(
+        f"verification: {run.waiting} cards waited, {run.checked} checked; "
+        f"against the recording: {run.retold[0]} waited, {run.retold[1]} checked; "
+        f"second check of disputed cards: {run.reviewed[0]} waited, {run.reviewed[1]} checked; "
+        f"audit of corrections: {run.audited[0]} waited, {run.audited[1]} checked; "
+        f"{len(run.refused)} refused, model calls: {checkers.model_calls}"
+    )
 
 
 def verify_card_base(store: Store, registry: Registry, args: argparse.Namespace) -> int:
@@ -442,9 +480,10 @@ def verify_card_base(store: Store, registry: Registry, args: argparse.Namespace)
         stored = store.stored_card_file()
         if stored is None:
             raise MissingToken(f"{store.cards_path} is not there: run the cards command first")
-        print("\n".join(report_lines(stored.cards, stored_verdicts(store, VERDICTS))))
+        print("\n".join(report_lines(stored.cards)))
         return 0
-    verifier = card_verifier(args.workers)
+    checkers = card_checkers(args.workers)
+    verifier = checkers.verifier
     if args.gold:
         agreement, refused = verify_gold(verifier, store)
         print(
@@ -463,43 +502,43 @@ def verify_card_base(store: Store, registry: Registry, args: argparse.Namespace)
         for identifier, before, after in repeated.differing:
             print(f"  {identifier}: {before} the first time, {after} the second")
         return _refusals(repeated.refused)
-    run = verify_cards(built, verifier, store, args.limit, datetime.now(UTC))
-    written = "rewritten" if run.file_rewritten else "unchanged"
-    print(
-        f"verification: {run.waiting} cards waited, {run.checked} checked, {len(run.refused)} refused, "
-        f"model calls: {verifier.model_calls}, {store.cards_path} {written}"
-    )
+    run = verify_cards(built, checkers, store, args.limit, datetime.now(UTC))
+    print_verification(run, checkers)
+    print(f"{store.cards_path} {'rewritten' if run.file_rewritten else 'unchanged'}")
     return _refusals(run.refused)
 
 
-def publish_database(store: Store) -> Published:
+def publish_database(store: Store) -> tuple[Published, FixesPublished]:
     environment = dict(os.environ)
+    token = required(environment, NOTION_TOKEN_VARIABLE)
+    root = required(environment, NOTION_ROOT_VARIABLE)
     reconnecting = httpx.HTTPTransport(retries=NOTION_CONNECT_RETRIES, limits=httpx.Limits(max_keepalive_connections=0))
     with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, transport=reconnecting) as http:
-        publisher = CardBasePublisher(
-            http, required(environment, NOTION_TOKEN_VARIABLE), required(environment, NOTION_ROOT_VARIABLE)
-        )
-        return publish_card_base(publisher, store)
+        published = publish_card_base(CardBasePublisher(http, token, root), store)
+        return published, publish_note_fixes(NoteFixesPublisher(http, token, root), store)
 
 
-def print_database(published: Published) -> None:
+def print_database(outcome: tuple[Published, FixesPublished]) -> None:
+    published, fixes = outcome
     made = "created" if published.database_created else "found"
     print(
         f"database: {made}, rows: {published.rows}, created: {len(published.created)}, updated: {len(published.updated)}, "
         f"retired: {len(published.retired)}, views created: {len(published.views_created)}, "
         f"write requests: {published.write_requests}, read requests: {published.read_requests}"
     )
+    page = "created" if fixes.page_created else "found"
+    print(
+        f"fixes to the owner's notes: page {page}, items: {fixes.items}, {'rewritten' if fixes.rewritten else 'unchanged'}, "
+        f"write requests: {fixes.write_requests}, read requests: {fixes.read_requests}"
+    )
 
 
 def bring_base_up_to_date(store: Store, registry: Registry, workers: int) -> int:
     built, model_calls = build_card_base(store, registry, False, workers)
     print(f"cards: {built.cards}, new ids: {len(built.new_ids)}, retired ids: {len(built.retired_ids)}, model calls: {model_calls}")
-    verifier = card_verifier(workers)
-    run = verify_cards(built, verifier, store, None, datetime.now(UTC))
-    print(
-        f"verification: {run.waiting} cards waited, {run.checked} checked, {len(run.refused)} refused, "
-        f"model calls: {verifier.model_calls}"
-    )
+    checkers = card_checkers(workers)
+    run = verify_cards(built, checkers, store, None, datetime.now(UTC))
+    print_verification(run, checkers)
     print_database(publish_database(store))
     return _refusals(run.refused)
 

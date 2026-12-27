@@ -2,7 +2,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from content_scraper.cards import Card, Occurrence, Origin, Retired, TopicOutline
+from content_scraper.cards import NEEDS_A_NOTE, Card, Occurrence, Origin, Retired, TopicOutline, Verification
 from content_scraper.ingest import NoAccess, Stages, process
 from content_scraper.models import CatalogEntry, RegistryRow, SoftQuestion
 from content_scraper.stages.card_ids import EMPTY_LEDGER, Ledger, assigned
@@ -22,21 +22,30 @@ from content_scraper.stages.cards import (
     topic_subtopics,
     with_one_explanation_per_term,
 )
+from content_scraper.stages.extract import _transcript_lines
 from content_scraper.stages.owner_notes import OwnerPage
+from content_scraper.stages.recheck import CardReviewer, CorrectionAuditor, RetellingChecker
 from content_scraper.stages.verify import (
+    Audit,
     CardVerifier,
+    EditedField,
     GoldAgreement,
+    Review,
     Verdict,
     batches,
     gold_agreement,
     gold_card,
     gold_entries,
     pending,
+    pending_retelling,
     repeat_difference,
     repeat_sample,
     verified,
+    waiting_for_audit,
+    waiting_for_review,
 )
 from content_scraper.stages.publish_cards import CardBasePublisher, Published
+from content_scraper.stages.publish_fixes import FixesPublished, NoteFix, NoteFixesPublisher
 from content_scraper.stages.soft import SoftSkills
 from content_scraper.store import Store
 
@@ -44,6 +53,8 @@ from content_scraper.store import Store
 VERDICTS = "verification"
 GOLD_VERDICTS = "verification_gold"
 REPEAT_VERDICTS = "verification_repeat"
+REVIEWS = "verification_review"
+AUDITS = "verification_audit"
 
 
 @dataclass(frozen=True)
@@ -59,12 +70,28 @@ class CardsRun:
     unverified: tuple[Card, ...]
     retired: tuple[Retired, ...]
     outline: tuple[TopicOutline, ...]
+    recordings: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Checkers:
+    verifier: CardVerifier
+    retelling: RetellingChecker
+    reviewer: CardReviewer
+    auditor: CorrectionAuditor
+
+    @property
+    def model_calls(self) -> int:
+        return sum(checker.model_calls for checker in (self.verifier, self.retelling, self.reviewer, self.auditor))
 
 
 @dataclass(frozen=True)
 class VerifyRun:
     waiting: int
     checked: int
+    retold: tuple[int, int]
+    reviewed: tuple[int, int]
+    audited: tuple[int, int]
     refused: dict[str, str]
     file_rewritten: bool
 
@@ -272,7 +299,7 @@ def build_cards(
     cards = tuple(sorted(with_one_explanation_per_term(pointing_at_the_same_question(cards, pairs)), key=lambda card: card.id))
     retired = retired_cards(ledger)
     outline = tuple(TopicOutline(topic=topic, subtopics=listed) for topic, listed in subtopics.items())
-    rewritten = _saved_when_changed(store, verified(cards, stored_verdicts(store, VERDICTS)), retired, outline, now)
+    rewritten = _saved_when_changed(store, judged(store, cards), retired, outline, now)
     titles = {page.page_id: page.title for page in owner_pages}
     cards_of_page: dict[str, int] = {}
     for note in owner.notes:
@@ -292,6 +319,7 @@ def build_cards(
         unverified=cards,
         retired=retired,
         outline=outline,
+        recordings={recording.entry.external_id: recording.entry.source for recording in recordings},
     )
 
 
@@ -299,17 +327,48 @@ def stored_verdicts(store: Store, kind: str) -> dict[str, Verdict]:
     return {name: Verdict.model_validate(record) for name, record in store.load_records(kind).items()}
 
 
-def verify_cards(built: CardsRun, verifier: CardVerifier, store: Store, limit: int | None, now: datetime) -> VerifyRun:
+def stored_reviews(store: Store) -> dict[str, Review]:
+    return {name: Review.model_validate(record) for name, record in store.load_records(REVIEWS).items()}
+
+
+def stored_audits(store: Store) -> dict[str, Audit]:
+    return {name: Audit.model_validate(record) for name, record in store.load_records(AUDITS).items()}
+
+
+def judged(store: Store, cards: Sequence[Card]) -> tuple[Card, ...]:
+    return verified(cards, stored_verdicts(store, VERDICTS), stored_reviews(store), stored_audits(store))
+
+
+def verify_cards(built: CardsRun, checkers: Checkers, store: Store, limit: int | None, now: datetime) -> VerifyRun:
     flagged = store.cards_lessons_disagree_with()
-    waiting = pending(built.unverified, stored_verdicts(store, VERDICTS))
+    raw = built.unverified
+    waiting = pending(raw, stored_verdicts(store, VERDICTS))
     chosen = [card for batch in batches(waiting, flagged) for card in batch][:limit]
-    checked = verifier.check(chosen, flagged, _kept(store, VERDICTS))
-    cards = verified(built.unverified, stored_verdicts(store, VERDICTS))
+    checked = checkers.verifier.check(chosen, flagged, _kept(store, VERDICTS))
+
+    retold = pending_retelling(raw, stored_verdicts(store, VERDICTS))
+    told = checkers.retelling.check(
+        retold[:limit],
+        lambda post_id: _transcript_lines(store.load_transcripts(built.recordings[post_id], post_id)),
+        _kept(store, VERDICTS),
+    )
+
+    verdicts = stored_verdicts(store, VERDICTS)
+    doubted = waiting_for_review(raw, verdicts, stored_reviews(store))
+    reviewed = checkers.reviewer.check(doubted[:limit], _kept(store, REVIEWS))
+
+    corrected = waiting_for_audit(raw, verdicts, stored_audits(store))
+    reasons = {card.id: verdicts[card.id].reason for card in corrected}
+    audited = checkers.auditor.check(corrected[:limit], reasons, _kept(store, AUDITS))
+
     return VerifyRun(
         waiting=len(waiting),
         checked=len(checked.verdicts),
-        refused=checked.refused,
-        file_rewritten=_saved_when_changed(store, cards, built.retired, built.outline, now),
+        retold=(len(retold), len(told.verdicts)),
+        reviewed=(len(doubted), len(reviewed.verdicts)),
+        audited=(len(corrected), len(audited.verdicts)),
+        refused=checked.refused | told.refused | reviewed.refused | audited.refused,
+        file_rewritten=_saved_when_changed(store, judged(store, raw), built.retired, built.outline, now),
     )
 
 
@@ -339,8 +398,44 @@ def publish_card_base(publisher: CardBasePublisher, store: Store) -> Published:
     return publisher.publish(stored.cards, stored.retired)
 
 
-def _kept(store: Store, kind: str) -> Callable[[Verdict], None]:
-    return lambda verdict: store.save_record(kind, verdict.card_id, verdict.model_dump(mode="json"))
+def note_fixes(cards: Sequence[Card], reviews: dict[str, Review], page_titles: dict[str, str]) -> tuple[NoteFix, ...]:
+    fixes = []
+    for card in cards:
+        if card.origin is not Origin.OWNER_NOTE or card.verification not in NEEDS_A_NOTE:
+            continue
+        page_id = card.note_url.rsplit("/", 1)[1].split("#", 1)[0]
+        if page_id not in page_titles:
+            raise ValueError(f"card {card.id}: no page of the owner is known under {page_id}")
+        review = reviews.get(card.id)
+        told = review is not None and review.reason == card.verification_note
+        corrected = card.verification is Verification.CORRECTED
+        fixes.append(
+            NoteFix(
+                card_id=card.id,
+                page_title=page_titles[page_id],
+                question=card.question,
+                note_url=card.note_url,
+                corrected=corrected,
+                what_is_wrong=card.verification_note,
+                source_says=review.source_says if told else None,
+                replacements=tuple((edit.old, edit.new) for edit in review.edits if edit.field is EditedField.ANSWER)
+                if told and corrected
+                else (),
+                sources=card.sources,
+            )
+        )
+    return tuple(sorted(fixes, key=lambda fix: (fix.page_title, fix.card_id)))
+
+
+def publish_note_fixes(publisher: NoteFixesPublisher, store: Store) -> FixesPublished:
+    stored = store.stored_card_file()
+    if stored is None:
+        raise ValueError(f"{store.cards_path} is not there or is of another version: build the cards first")
+    return publisher.publish(note_fixes(stored.cards, stored_reviews(store), store.owner_page_titles()))
+
+
+def _kept(store: Store, kind: str) -> Callable[[Verdict | Review | Audit], None]:
+    return lambda record: store.save_record(kind, record.card_id, record.model_dump(mode="json"))
 
 
 def _saved_when_changed(

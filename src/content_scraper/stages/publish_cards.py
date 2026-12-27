@@ -15,7 +15,6 @@ from content_scraper.stages.publish_notion import (
     _title,
     _whole,
 )
-from content_scraper.stages.verify import checkable
 
 DATABASE_TITLE = "Карточки с собеседований"
 QUESTION = "Вопрос"
@@ -145,7 +144,7 @@ def option(name: str) -> str:
 
 def verification_label(card: Card) -> str:
     if card.verification is Verification.UNCHECKED:
-        return WAITS_FOR_CHECK if checkable(card) else NOT_FACT_CHECKED
+        return WAITS_FOR_CHECK
     return VERIFICATION_LABELS[card.verification]
 
 

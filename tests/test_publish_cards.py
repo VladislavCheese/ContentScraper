@@ -341,7 +341,7 @@ def test_the_first_publish_makes_a_database_under_the_root_with_a_row_for_each_i
         SUCCESSOR: "",
         PRINT: values[PRINT],
     }
-    assert (notion.value(rows["q-0002"], KIND), notion.value(rows["q-0002"], VERIFICATION)) == ("Поведенческий", "Не проверяется")
+    assert (notion.value(rows["q-0002"], KIND), notion.value(rows["q-0002"], VERIFICATION)) == ("Поведенческий", "Ждёт проверки")
     assert notion.writes == ["POST /v1/databases", "POST /v1/views", "POST /v1/views", "POST /v1/pages", "POST /v1/pages"]
 
 

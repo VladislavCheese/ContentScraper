@@ -253,6 +253,13 @@ class Store:
         unfinished.write_text(json.dumps(snapshot, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(unfinished, path)
 
+    def owner_page_titles(self) -> dict[str, str]:
+        return {
+            page_id.replace("-", ""): title
+            for path in sorted((self._root / OWNER_PAGES_DIR).glob("*.json"))
+            for page_id, title in json.loads(path.read_text(encoding="utf-8"))["pages"]
+        }
+
     def load_card_ledger(self) -> Ledger:
         path = self._root / CARD_LEDGER_FILE
         if not path.exists():
