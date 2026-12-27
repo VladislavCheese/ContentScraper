@@ -8,8 +8,8 @@ import pytest
 from test_publish_notion import API_VERSION, BOT, OWNER, TOKEN, FakeNotion, Rejected, _stored_rich_text, knowledge_base
 from test_verification import asked, card
 
-from content_scraper.cards import CardKind, Origin, Outcome, Retired, Stage, Term, TopicOutline, Verification
-from content_scraper.pipeline import VERDICTS, publish_card_base
+from content_scraper.cards import Card, CardKind, Origin, Outcome, Retired, Stage, Term, TopicOutline, Verification
+from content_scraper.pipeline import publish_card_base
 from content_scraper.stages.publish_cards import (
     CARD_ID,
     COMPANIES,
@@ -295,14 +295,15 @@ def notion() -> FakeCardNotion:
     return FakeCardNotion()
 
 
-def publish(notion: FakeCardNotion, cards, retired=(), reasons=None):
+def publish(notion: FakeCardNotion, cards, retired=()):
     publisher = CardBasePublisher(httpx.Client(transport=notion.transport()), TOKEN, notion.root, sleep=lambda seconds: None)
     notion.writes.clear()
-    return publisher.publish(cards, retired, reasons or {})
+    return publisher.publish(cards, retired)
 
 
-def checked(found, verification: Verification = Verification.CONFIRMED):
-    return found.model_copy(update={"verification": verification, "sources": (SPEC,)})
+def checked(found, verification: Verification = Verification.CONFIRMED, note: str | None = None):
+    verdict = {"verification": verification, "verification_note": note, "verified_on": date(2026, 12, 27), "sources": (SPEC,)}
+    return Card.model_validate(found.model_dump() | verdict)
 
 
 def test_the_first_publish_makes_a_database_under_the_root_with_a_row_for_each_interview_card(notion):
@@ -359,11 +360,13 @@ def test_the_body_of_a_row_holds_the_whole_card(notion):
             "common_mistake": "People say it is ordered.",
             "follow_ups": ("What about growth?",),
             "verification": Verification.CORRECTED,
+            "verification_note": "The spec says a map is unordered.",
+            "verified_on": date(2026, 12, 27),
             "sources": (SPEC, "https://go.dev/blog/maps"),
         }
     )
 
-    publish(notion, [whole], reasons={"q-0001": "The spec says a map is unordered."})
+    publish(notion, [whole])
 
     assert notion.lines(notion.rows()["q-0001"]) == [
         "heading_3: Ответ",
@@ -391,11 +394,14 @@ def test_the_body_of_a_row_holds_the_whole_card(notion):
     ]
 
 
-def test_a_corrected_or_disputed_card_without_its_reason_is_not_published(notion):
-    with pytest.raises(ValueError, match="q-0001 is disputed and has no reason"):
-        publish(notion, [checked(card("q-0001", MAP), Verification.DISPUTED)])
+def test_a_card_with_nothing_to_check_says_so_and_has_no_section_about_the_check(notion):
+    story = card("q-0001", CONFLICT, kind=CardKind.BEHAVIOURAL).model_copy(update={"verification": Verification.NOT_APPLICABLE})
 
-    assert notion.writes == []
+    publish(notion, [story])
+
+    row = notion.rows()["q-0001"]
+    assert notion.value(row, VERIFICATION) == "Не проверяется"
+    assert "heading_3: Проверка" not in notion.lines(row)
 
 
 def test_a_second_run_without_changes_writes_nothing(notion):
@@ -597,25 +603,12 @@ def test_a_long_body_is_sent_in_parts_and_the_print_is_written_last(notion):
     assert publish(notion, [long]).write_requests == 0
 
 
-def test_the_stored_base_is_published_with_the_reasons_of_its_verdicts(notion, tmp_path):
+def test_the_stored_base_is_published_with_the_notes_of_its_cards(notion, tmp_path):
     (tmp_path / "data").mkdir()
     store = Store(tmp_path / "data")
-    disputed = checked(card("q-0001", MAP), Verification.DISPUTED)
+    disputed = checked(card("q-0001", MAP), Verification.DISPUTED, "It depends on the Go version.")
     outline = (TopicOutline(topic="Go", subtopics=("Map",)),)
     store.save_cards((disputed, card("q-0002", CHANNEL)), (), outline, datetime(2026, 12, 27, tzinfo=UTC))
-    store.save_record(
-        VERDICTS,
-        "q-0001",
-        {
-            "card_id": "q-0001",
-            "fingerprint": "f",
-            "finding": "disputed",
-            "reason": "It depends on the Go version.",
-            "sources": [SPEC],
-            "correction": None,
-            "checked_at": "2026-12-27T15:00:00Z",
-        },
-    )
     publisher = CardBasePublisher(httpx.Client(transport=notion.transport()), TOKEN, notion.root, sleep=lambda seconds: None)
 
     published = publish_card_base(publisher, store)

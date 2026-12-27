@@ -37,7 +37,7 @@ from content_scraper.stages.verify import (
     repeat_sample,
     verified,
 )
-from content_scraper.stages.publish_cards import CardBasePublisher, Published, reasons_of
+from content_scraper.stages.publish_cards import CardBasePublisher, Published
 from content_scraper.stages.soft import SoftSkills
 from content_scraper.store import Store
 
@@ -170,6 +170,17 @@ def _joined(
         for index in indexes[1:]:
             joined[index] = None
     return [group for group in joined if group is not None]
+
+
+def pointing_at_the_same_question(cards: Sequence[Card], pairs: Sequence[tuple[str, str]]) -> tuple[Card, ...]:
+    asked_the_same: dict[str, str] = {}
+    for noted, asked in pairs:
+        if asked_the_same.setdefault(noted, asked) != asked:
+            raise ValueError(f"the owner's note {noted} repeats two interview cards: {asked_the_same[noted]} and {asked}")
+    return tuple(
+        Card.model_validate(card.model_dump() | {"same_as": asked_the_same[card.id]}) if card.id in asked_the_same else card
+        for card in cards
+    )
 
 
 def build_cards(
@@ -311,7 +322,7 @@ def build_cards(
         for asked in group
         if origin[asked] is Origin.INTERVIEW
     )
-    cards = tuple(sorted(with_one_explanation_per_term(cards), key=lambda card: card.id))
+    cards = tuple(sorted(with_one_explanation_per_term(pointing_at_the_same_question(cards, pairs)), key=lambda card: card.id))
     retired = retired_cards(ledger)
     outline = tuple(TopicOutline(topic=topic, subtopics=listed) for topic, listed in subtopics.items())
     rewritten = _saved_when_changed(store, verified(cards, stored_verdicts(store, VERDICTS)), retired, outline, now)
@@ -378,8 +389,7 @@ def publish_card_base(publisher: CardBasePublisher, store: Store) -> Published:
     stored = store.stored_card_file()
     if stored is None:
         raise ValueError(f"{store.cards_path} is not there or is of another version: build the cards first")
-    reasons = {name: verdict.reason for name, verdict in stored_verdicts(store, VERDICTS).items()}
-    return publisher.publish(stored.cards, stored.retired, reasons_of(stored.cards, reasons))
+    return publisher.publish(stored.cards, stored.retired)
 
 
 def _kept(store: Store, kind: str) -> Callable[[Verdict], None]:

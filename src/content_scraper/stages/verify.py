@@ -18,6 +18,7 @@ from content_scraper.cards import (
     MAX_BONUS_POINTS,
     MAX_KEY_POINTS,
     MIN_KEY_POINTS,
+    NEEDS_A_NOTE,
     Card,
     CardKind,
     Occurrence,
@@ -41,6 +42,8 @@ GOLD_POST = "gold"
 REPEAT_SEED = 20261227
 QUESTION_CHARS = 90
 CODE_MARK = "`"
+RUSSIAN = "ru"
+CYRILLIC = re.compile("[а-яё]", re.IGNORECASE)
 CODE_FENCE = "```"
 FENCED_CODE = re.compile(r"```.*?```", re.DOTALL)
 
@@ -156,7 +159,13 @@ def verified(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> tuple[Ca
         verdict = verdicts.get(card.id)
         if verdict is None or not applies(card, verdict):
             continue
-        update: dict[str, object] = {"verification": verification_of(card, verdict), "sources": verdict.sources}
+        verification = verification_of(card, verdict)
+        update: dict[str, object] = {
+            "verification": verification,
+            "verification_note": verdict.reason if verification in NEEDS_A_NOTE else None,
+            "verified_on": verdict.checked_at.date(),
+            "sources": verdict.sources,
+        }
         correction = verdict.correction
         if correction is not None:
             update |= {
@@ -169,7 +178,7 @@ def verified(cards: Sequence[Card], verdicts: Mapping[str, Verdict]) -> tuple[Ca
             for before, after in zip(card.terms, correction.terms, strict=True):
                 if before.explanation != after.explanation:
                     fixed_terms.setdefault((card.language, after.name.casefold()), after)
-        checked[card.id] = card.model_copy(update=update)
+        checked[card.id] = Card.model_validate(card.model_dump() | update)
     return tuple(
         card.model_copy(
             update={"terms": tuple(fixed_terms.get((card.language, term.name.casefold()), term) for term in card.terms)}
@@ -312,6 +321,8 @@ def gold_card(entry: GoldEntry) -> Card:
         common_mistake=entry.common_mistake,
         terms=entry.terms,
         verification=Verification.UNCHECKED,
+        verification_note=None,
+        verified_on=None,
         sources=(),
         occurrences=(
             Occurrence(
@@ -325,6 +336,7 @@ def gold_card(entry: GoldEntry) -> Card:
             ),
         ),
         note_url=None,
+        same_as=None,
     )
 
 
@@ -411,6 +423,8 @@ def _verdict(card: Card, entry: _EntryReply, opened: frozenset[str], now: dateti
         reason = ""
     elif not reason:
         raise _Refused(f"card {card.id}: a {entry.finding} verdict without a reason")
+    elif card.language == RUSSIAN and not CYRILLIC.search(reason):
+        raise _Refused(f"card {card.id}: the reason is not in the language of the card")
     rewritten = entry.finding is Finding.WRONG and card.origin is Origin.INTERVIEW
     if rewritten and correction is None:
         raise _Refused(f"card {card.id}: a wrong card without a correction")

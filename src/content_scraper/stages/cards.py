@@ -370,9 +370,12 @@ def owner_cards(notes: Sequence[OwnerNote], identifiers: Sequence[str]) -> tuple
             common_mistake=None,
             terms=note.terms,
             verification=Verification.UNCHECKED,
+            verification_note=None,
+            verified_on=None,
             sources=(),
             occurrences=(),
             note_url=note.url,
+            same_as=None,
         )
         for note, card_id in zip(notes, identifiers, strict=True)
     )
@@ -531,9 +534,12 @@ class CardBuilder:
                     common_mistake=reply.common_mistake,
                     terms=tuple(Term(name=term.name, explanation=term.explanation) for term in reply.terms),
                     verification=Verification.UNCHECKED,
+                    verification_note=None,
+                    verified_on=None,
                     sources=(),
                     occurrences=draft.occurrences,
                     note_url=None,
+                    same_as=None,
                 )
             )
         return TechnicalCards(cards=tuple(cards), contradictions=contradictions)
@@ -575,9 +581,12 @@ class CardBuilder:
                     common_mistake=reply.common_mistake,
                     terms=(),
                     verification=Verification.UNCHECKED,
+                    verification_note=None,
+                    verified_on=None,
                     sources=(),
                     occurrences=draft.occurrences,
                     note_url=None,
+                    same_as=None,
                 )
             )
         return tuple(cards)

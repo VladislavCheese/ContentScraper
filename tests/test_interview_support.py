@@ -3,7 +3,19 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Retired, TopicOutline, Verification, save_cards
+from content_scraper.cards import (
+    CHECKED_AGAINST_SOURCES,
+    NEEDS_A_NOTE,
+    Card,
+    CardKind,
+    Occurrence,
+    Origin,
+    Outcome,
+    Retired,
+    TopicOutline,
+    Verification,
+    save_cards,
+)
 from content_scraper.interview.desk import Desk
 from content_scraper.interview.plan import InterviewKind, Plan
 from content_scraper.interview.records import (
@@ -61,8 +73,13 @@ def card(card_id: str, *, asked_times: int = 1, stage: str | None = "technical",
         "sources": (),
         "occurrences": tuple(occurrence(f"{card_id}-post-{number}", stage) for number in range(asked_times)),
         "note_url": None,
+        "same_as": None,
+    } | fields
+    verdict = {
+        "verification_note": "The documentation says otherwise." if values["verification"] in NEEDS_A_NOTE else None,
+        "verified_on": date(2026, 12, 26) if values["verification"] in CHECKED_AGAINST_SOURCES else None,
     }
-    return Card(**(values | fields))
+    return Card(**(verdict | values))
 
 
 def map_card(**fields) -> Card:

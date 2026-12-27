@@ -40,6 +40,7 @@ VERIFICATION_LABELS = {
     Verification.CONFIRMED: "Подтверждено",
     Verification.CORRECTED: "Исправлено",
     Verification.DISPUTED: "Спорно",
+    Verification.NOT_APPLICABLE: NOT_FACT_CHECKED,
 }
 VERIFICATION_OPTIONS = (
     (WAITS_FOR_CHECK, "gray"),
@@ -169,7 +170,7 @@ def row_properties(card: Card) -> dict:
     }
 
 
-def row_sections(card: Card, reason: str | None) -> dict[str, list[dict]]:
+def row_sections(card: Card) -> dict[str, list[dict]]:
     def listed(lines: Sequence[str]) -> list[dict]:
         return [block for line in lines for block in _text_blocks("bulleted_list_item", line)]
 
@@ -182,12 +183,10 @@ def row_sections(card: Card, reason: str | None) -> dict[str, list[dict]]:
         sections["follow"] = listed(card.follow_ups)
     if card.terms:
         sections["terms"] = listed([f"{term.name}{TITLE_SEPARATOR}{term.explanation}" for term in card.terms])
-    if card.verification is not Verification.UNCHECKED:
+    if card.verification in CHECK_LINES:
         line = CHECK_LINES[card.verification]
-        if card.verification is not Verification.CONFIRMED:
-            if not reason:
-                raise ValueError(f"card {card.id} is {card.verification.value} and has no reason")
-            line = f"{line} {reason}"
+        if card.verification_note is not None:
+            line = f"{line} {card.verification_note}"
         sections["check"] = [
             _block("paragraph", _whole(_items(line))),
             *(_block("bulleted_list_item", _title(source, source)) for source in card.sources),
@@ -231,9 +230,9 @@ class CardBasePublisher(NotionPublisher):
     write_requests = 0
     read_requests = 0
 
-    def publish(self, cards: Sequence[Card], retired: Sequence[Retired], reasons: Mapping[str, str]) -> Published:
+    def publish(self, cards: Sequence[Card], retired: Sequence[Retired]) -> Published:
         asked = sorted((card for card in cards if card.origin is Origin.INTERVIEW), key=lambda card: card.id)
-        wanted = {card.id: (row_properties(card), row_sections(card, reasons.get(card.id))) for card in asked}
+        wanted = {card.id: (row_properties(card), row_sections(card)) for card in asked}
         database_id, source_id, database_created = self._database()
         properties = self._schema(source_id)
         views_created = self._views(database_id, source_id, properties)
@@ -450,11 +449,3 @@ class CardBasePublisher(NotionPublisher):
             f"/pages/{row.page_id}",
             {"properties": {RETIRED: {"checkbox": True}, SUCCESSOR: {"rich_text": _title(successor, link)}}},
         )
-
-
-def reasons_of(cards: Sequence[Card], verdict_reasons: Mapping[str, str]) -> dict[str, str]:
-    return {
-        card.id: verdict_reasons[card.id]
-        for card in cards
-        if card.verification in (Verification.CORRECTED, Verification.DISPUTED)
-    }

@@ -42,7 +42,7 @@ number: the number of the card.
 
 finding: confirmed, wrong or disputed.
 
-reason: for wrong and disputed, one sentence in English, at most 40 words, that names the statement and what the source says instead, or why it cannot be settled. For confirmed, an empty string.
+reason: for wrong and disputed, one sentence in the language of the card (its language attribute: ru is Russian, en is English), at most 40 words, that names the statement and what the source says instead, or why it cannot be settled. For confirmed, an empty string.
 
 sources: the addresses of the pages you opened with WebFetch on which the verdict rests, one to four, exactly as you opened them. A verdict without an opened page is not accepted.
 

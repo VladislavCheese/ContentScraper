@@ -2,7 +2,18 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Term, TopicOutline, Verification
+from content_scraper.cards import (
+    CHECKED_AGAINST_SOURCES,
+    NEEDS_A_NOTE,
+    Card,
+    CardKind,
+    Occurrence,
+    Origin,
+    Outcome,
+    Term,
+    TopicOutline,
+    Verification,
+)
 from content_scraper.study.engine import StudyEngine
 from content_scraper.study.lessons import LessonStore, Source
 from content_scraper.study.state import LearnerState, TopicChoice
@@ -44,6 +55,8 @@ def card(
         common_mistake=common_mistake,
         terms=tuple(Term(name=name, explanation=f"What {name} means.") for name in terms),
         verification=verification,
+        verification_note="The documentation says otherwise." if verification in NEEDS_A_NOTE else None,
+        verified_on=date(2026, 3, 1) if verification in CHECKED_AGAINST_SOURCES else None,
         sources=("https://docs.example.test/page",),
         occurrences=tuple(
             Occurrence(
@@ -58,6 +71,7 @@ def card(
             for number in range(asked if note is None else 0)
         ),
         note_url=None if note is None else f"https://notes.example.test/{note}#{card_id}",
+        same_as=None,
     )
 
 

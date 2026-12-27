@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CARDS_FILE = "cards.json"
-CARDS_VERSION = 2
+CARDS_VERSION = 3
 MIN_KEY_POINTS = 2
 MAX_KEY_POINTS = 4
 MAX_BONUS_POINTS = 4
@@ -31,6 +31,7 @@ class Verification(StrEnum):
     CONFIRMED = "confirmed"
     CORRECTED = "corrected"
     DISPUTED = "disputed"
+    NOT_APPLICABLE = "not_applicable"
 
 
 class Outcome(StrEnum):
@@ -51,6 +52,10 @@ class Stage(StrEnum):
     HIRING_MANAGER = "hiring manager"
     FINAL = "final"
     MOCK = "mock"
+
+
+CHECKED_AGAINST_SOURCES = (Verification.CONFIRMED, Verification.CORRECTED, Verification.DISPUTED)
+NEEDS_A_NOTE = (Verification.CORRECTED, Verification.DISPUTED)
 
 
 class _Frozen(BaseModel):
@@ -89,9 +94,12 @@ class Card(_Frozen):
     common_mistake: str | None
     terms: tuple[Term, ...]
     verification: Verification
+    verification_note: str | None = Field(min_length=1)
+    verified_on: date | None
     sources: tuple[str, ...]
     occurrences: tuple[Occurrence, ...]
     note_url: str | None
+    same_as: str | None = Field(min_length=1)
 
     @model_validator(mode="after")
     def _origin_names_where_the_card_comes_from(self) -> "Card":
@@ -99,6 +107,16 @@ class Card(_Frozen):
             raise ValueError("a card from interviews lists where it was asked and has no note_url")
         if self.origin is Origin.OWNER_NOTE and not self.note_url:
             raise ValueError("a card from the owner's note needs note_url")
+        if self.origin is Origin.INTERVIEW and self.same_as is not None:
+            raise ValueError("a card from interviews does not point at another card with same_as")
+        return self
+
+    @model_validator(mode="after")
+    def _verdict_says_when_and_why(self) -> "Card":
+        if self.verification in NEEDS_A_NOTE and (self.verification_note is None or not self.verification_note.strip()):
+            raise ValueError(f"a {self.verification.value} card says in verification_note what was wrong")
+        if (self.verified_on is not None) != (self.verification in CHECKED_AGAINST_SOURCES):
+            raise ValueError("verified_on is set exactly when the card is confirmed, corrected or disputed")
         return self
 
 
@@ -142,6 +160,10 @@ class CardFile(_Frozen):
         topics = [outline.topic for outline in self.outline]
         if len(set(topics)) != len(topics):
             raise ValueError("the outline lists a topic twice")
+        origin = {card.id: card.origin for card in self.cards}
+        for card in self.cards:
+            if card.same_as is not None and origin.get(card.same_as) is not Origin.INTERVIEW:
+                raise ValueError(f"card {card.id}: same_as {card.same_as} is not a card from interviews")
         places = {(outline.topic, subtopic) for outline in self.outline for subtopic in outline.subtopics}
         for card in self.cards:
             if (card.topic, card.subtopic) not in places:

@@ -34,6 +34,7 @@ from content_scraper.store import Store
 SPEC = "https://go.dev/ref/spec"
 BLOG = "https://go.dev/blog/maps"
 CHECKED_AT = datetime(2026, 12, 27, 15, 0, tzinfo=UTC)
+IN_RUSSIAN = "Зависит от версии Go."
 CARD = re.compile(r'<card number="(\d+)" kind="\w+" language="\w+" rewrite="(\w+)">\nQuestion: ([^\n]*)\n(.*?)</card>', re.DOTALL)
 TERM = re.compile(r"^- ([^:\n]+): (.+)$", re.MULTILINE)
 SAME_TERMS = "the terms of the card"
@@ -111,9 +112,12 @@ def card(
         common_mistake=None,
         terms=terms,
         verification=Verification.UNCHECKED,
+        verification_note=None,
+        verified_on=None,
         sources=(),
         occurrences=(occurrences if occurrences is not None else (asked(),)) if interview else (),
         note_url=None if interview else f"https://www.notion.so/page#{card_id}",
+        same_as=None,
     )
 
 
@@ -227,6 +231,7 @@ def test_a_wrong_interview_card_is_rewritten_under_the_same_id(desk, web):
     assert fingerprint(checked) != fingerprint(before)
     assert (checked.question, checked.occurrences) == (before.question, before.occurrences)
     assert desk.verdicts["q-0001"].reason == "The spec says otherwise."
+    assert (checked.verification_note, checked.verified_on) == ("The spec says otherwise.", CHECKED_AT.date())
 
 
 def test_a_correction_may_carry_code_in_marks_and_fences(desk, web):
@@ -276,12 +281,32 @@ def test_a_wrong_note_of_the_owner_is_never_rewritten_and_becomes_disputed_with_
     checked = desk.check(note_card)["q-0001"]
 
     assert (checked.verification, checked.sources) == (Verification.DISPUTED, (SPEC,))
+    assert (checked.verification_note, checked.verified_on) == ("The spec says a map is unordered.", CHECKED_AT.date())
     assert fingerprint(checked) == fingerprint(note_card)
     assert (desk.verdicts["q-0001"].finding, desk.verdicts["q-0001"].reason) == (
         Finding.WRONG,
         "The spec says a map is unordered.",
     )
     assert web.rewrite == {MAP_EN: "no"}
+
+
+def test_a_confirmed_card_has_the_day_of_the_check_and_no_note(desk, web):
+    checked = desk.check(card("q-0001", MAP_EN), card("q-0002", "Tell me about a conflict.", kind=CardKind.BEHAVIOURAL))
+
+    assert (checked["q-0001"].verification_note, checked["q-0001"].verified_on) == (None, CHECKED_AT.date())
+    assert (checked["q-0002"].verification_note, checked["q-0002"].verified_on) == (None, None)
+
+
+def test_a_reason_in_another_language_than_the_card_is_refused(desk, web):
+    russian = Card.model_validate(card("q-0001", MAP_EN).model_dump() | {"language": "ru"})
+    web.replies[MAP_EN] = {"finding": "disputed", "reason": "It depends on the Go version."}
+
+    assert desk.check(russian)["q-0001"] == russian
+    assert "not in the language of the card" in desk.refused["q-0001"]
+
+    web.replies[MAP_EN] = {"finding": "disputed", "reason": IN_RUSSIAN}
+
+    assert desk.check(russian)["q-0001"].verification_note == IN_RUSSIAN
 
 
 def test_a_rewritten_note_of_the_owner_is_refused(desk, web):
@@ -292,7 +317,7 @@ def test_a_rewritten_note_of_the_owner_is_refused(desk, web):
     assert "not rewritten" in desk.refused["q-0001"]
 
 
-def test_a_disputed_card_keeps_its_text_and_the_reason_is_kept_aside(desk, web):
+def test_a_disputed_card_keeps_its_text_and_says_why_in_one_line(desk, web):
     web.replies[MAP_EN] = {"finding": "disputed", "reason": "It  depends on\nthe Go version."}
     before = card("q-0001", MAP_EN)
 
@@ -300,6 +325,7 @@ def test_a_disputed_card_keeps_its_text_and_the_reason_is_kept_aside(desk, web):
 
     assert (checked.verification, fingerprint(checked)) == (Verification.DISPUTED, fingerprint(before))
     assert desk.verdicts["q-0001"].reason == "It depends on the Go version."
+    assert (checked.verification_note, checked.verified_on) == ("It depends on the Go version.", CHECKED_AT.date())
     assert web.rewrite == {MAP_EN: "yes"}
 
 
@@ -487,13 +513,13 @@ def test_the_gold_run_reports_how_many_verdicts_agree(base, web):
     entries = gold_entries()
     for entry in entries:
         if entry.expected is Verification.CORRECTED:
-            web.replies[entry.question] = wrong()
+            web.replies[entry.question] = wrong(reason=IN_RUSSIAN)
         if entry.expected is Verification.DISPUTED:
-            web.replies[entry.question] = {"finding": "disputed", "reason": "It depends."}
+            web.replies[entry.question] = {"finding": "disputed", "reason": IN_RUSSIAN}
     missed_wrong = next(entry for entry in entries if entry.altered)
     missed_right = next(entry for entry in entries if entry.expected is Verification.CONFIRMED)
     web.replies[missed_wrong.question] = {}
-    web.replies[missed_right.question] = {"finding": "disputed", "reason": "It depends."}
+    web.replies[missed_right.question] = {"finding": "disputed", "reason": IN_RUSSIAN}
     verifier = CardVerifier(web, workers=1, now=lambda: CHECKED_AT)
 
     agreement, refused = verify_gold(verifier, base.store)
@@ -553,12 +579,12 @@ def test_the_report_counts_verdicts_by_origin_and_topic_and_lists_what_was_wrong
     lines = report_lines(tuple(checked.values()), desk.verdicts)
 
     assert lines == [
-        "verification of 5 cards: unchecked 1, confirmed 1, corrected 1, disputed 2",
+        "verification of 5 cards: unchecked 1, confirmed 1, corrected 1, disputed 2, not_applicable 0",
         "unchecked: 1 behavioural and experience cards are not fact-checked, 0 wait for a check",
-        "interview: unchecked 1, confirmed 1, corrected 1, disputed 1",
-        "  Go: unchecked 1, confirmed 1, corrected 1, disputed 1",
-        "owner_note: unchecked 0, confirmed 0, corrected 0, disputed 1",
-        "  Go: unchecked 0, confirmed 0, corrected 0, disputed 1",
+        "interview: unchecked 1, confirmed 1, corrected 1, disputed 1, not_applicable 0",
+        "  Go: unchecked 1, confirmed 1, corrected 1, disputed 1, not_applicable 0",
+        "owner_note: unchecked 0, confirmed 0, corrected 0, disputed 1, not_applicable 0",
+        "  Go: unchecked 0, confirmed 0, corrected 0, disputed 1, not_applicable 0",
         "corrected: 1",
         f"  q-0001 [Go] {MAP_EN} — A map is unordered.",
         "disputed: 2",

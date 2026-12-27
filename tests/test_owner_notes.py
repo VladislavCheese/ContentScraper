@@ -4,8 +4,10 @@ import re
 import httpx
 import pytest
 from test_card_support import LATER, NIL_MAP, Base, FakeModel, note
+from test_verification import card as built_card
 
 from content_scraper.cards import CardKind, Origin, Verification, load_cards
+from content_scraper.pipeline import pointing_at_the_same_question
 from content_scraper.stages import card_prompts as prompts
 from content_scraper.stages.extract import ExtractError
 from content_scraper.stages.owner_notes import (
@@ -184,7 +186,20 @@ def test_a_note_and_an_interview_card_on_one_question_stay_two_cards_and_are_cou
         "q-0002": Origin.OWNER_NOTE,
     }
     assert run.pairs == (("q-0002", "q-0001"),)
+    assert (cards["q-0002"].same_as, cards["q-0001"].same_as) == ("q-0001", None)
     assert (run.retired_ids, load_cards(base.store.cards_path).retired) == ((), ())
+
+
+def test_a_note_that_repeats_two_interview_cards_stops_the_build():
+    cards = (
+        built_card("q-0001", NIL_MAP),
+        built_card("q-0002", "What does a read from a nil map give?"),
+        built_card("q-0003", "Что будет при записи в nil map?", origin=Origin.OWNER_NOTE),
+    )
+
+    assert pointing_at_the_same_question(cards, (("q-0003", "q-0002"),))[2].same_as == "q-0002"
+    with pytest.raises(ValueError, match="q-0003 repeats two interview cards: q-0001 and q-0002"):
+        pointing_at_the_same_question(cards, (("q-0003", "q-0001"), ("q-0003", "q-0002")))
 
 
 def test_notes_alone_are_not_compared_with_one_another(base, model):

@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from content_scraper.cards import (
+    CARDS_VERSION,
     Card,
     CardKind,
     Occurrence,
@@ -41,6 +42,8 @@ def card(card_id: str = "q-0001", answer: str = "A hash table of buckets with ei
         common_mistake="Saying that a map is safe for concurrent writes.",
         terms=(Term(name="bucket", explanation="A fixed group of key and value slots sharing part of the hash."),),
         verification=Verification.CONFIRMED,
+        verification_note=None,
+        verified_on=date(2026, 12, 26),
         sources=("https://go.dev/blog/maps",),
         occurrences=(
             Occurrence(
@@ -54,6 +57,7 @@ def card(card_id: str = "q-0001", answer: str = "A hash table of buckets with ei
             ),
         ),
         note_url=None,
+        same_as=None,
     )
 
 
@@ -78,9 +82,9 @@ def test_a_repeated_card_id_is_refused(tmp_path):
 def test_a_file_of_another_version_is_refused(tmp_path):
     path = tmp_path / "cards.json"
     save_cards(path, (card(),), (), OUTLINE, GENERATED_AT)
-    path.write_text(path.read_text(encoding="utf-8").replace('"version": 2', '"version": 1'), encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8").replace('"version": 3', '"version": 2'), encoding="utf-8")
 
-    with pytest.raises(ValidationError, match="version 1"):
+    with pytest.raises(ValidationError, match="version 2"):
         load_cards(path)
 
 
@@ -224,3 +228,66 @@ def test_fingerprint_ignores_where_the_card_was_asked_and_how_it_is_filed():
     )
 
     assert fingerprint(moved) == fingerprint(card())
+
+
+def note_card(card_id: str, same_as: str | None) -> Card:
+    described = {"id": card_id, "origin": Origin.OWNER_NOTE, "occurrences": (), "note_url": "https://notion.test/page#block"}
+    return Card(**{**card().model_dump(), **described, "same_as": same_as})
+
+
+def test_the_file_is_of_version_three():
+    assert (CARDS_VERSION, [verification.value for verification in Verification]) == (
+        3,
+        ["unchecked", "confirmed", "corrected", "disputed", "not_applicable"],
+    )
+
+
+@pytest.mark.parametrize("verification", [Verification.CORRECTED, Verification.DISPUTED])
+@pytest.mark.parametrize("note", [None, "", "  "])
+def test_a_corrected_or_disputed_card_says_in_one_line_what_was_wrong(verification, note):
+    judged = {**card().model_dump(), "verification": verification}
+
+    with pytest.raises(ValidationError, match="verification_note"):
+        Card(**{**judged, "verification_note": note})
+
+    assert Card(**{**judged, "verification_note": "A map is unordered."}).verification_note == "A map is unordered."
+
+
+@pytest.mark.parametrize("verification", [Verification.CONFIRMED, Verification.CORRECTED, Verification.DISPUTED])
+def test_a_card_checked_against_sources_names_the_day_of_the_check(verification):
+    judged = {**card().model_dump(), "verification": verification, "verification_note": "A map is unordered."}
+
+    with pytest.raises(ValidationError, match="verified_on"):
+        Card(**{**judged, "verified_on": None})
+
+    assert Card(**judged).verified_on == date(2026, 12, 26)
+
+
+@pytest.mark.parametrize("verification", [Verification.UNCHECKED, Verification.NOT_APPLICABLE])
+def test_a_card_that_was_not_checked_names_no_day(verification):
+    waiting = {**card().model_dump(), "verification": verification, "verified_on": None}
+
+    with pytest.raises(ValidationError, match="verified_on"):
+        Card(**{**waiting, "verified_on": date(2026, 12, 26)})
+
+    assert Card(**waiting).verified_on is None
+
+
+def test_only_a_note_of_the_owner_points_at_the_same_question():
+    with pytest.raises(ValidationError, match="same_as"):
+        Card(**{**card().model_dump(), "same_as": "q-0002"})
+
+    assert note_card("q-0002", "q-0001").same_as == "q-0001"
+    assert note_card("q-0002", None).same_as is None
+
+
+def test_the_same_question_is_an_interview_card_of_the_file(tmp_path):
+    path = tmp_path / "cards.json"
+
+    save_cards(path, (card(), note_card("q-0002", "q-0001")), (), OUTLINE, GENERATED_AT)
+
+    assert load_cards(path).cards[1].same_as == "q-0001"
+    with pytest.raises(ValidationError, match="same_as q-0009 is not a card from interviews"):
+        save_cards(path, (card(), note_card("q-0002", "q-0009")), (), OUTLINE, GENERATED_AT)
+    with pytest.raises(ValidationError, match="same_as q-0003 is not a card from interviews"):
+        save_cards(path, (card(), note_card("q-0002", "q-0003"), note_card("q-0003", None)), (), OUTLINE, GENERATED_AT)
