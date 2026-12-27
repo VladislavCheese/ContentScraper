@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -306,7 +307,9 @@ RUNNERS = {
 }
 
 
-def process(entry: CatalogEntry, stages: Stages, registry: Registry, store: Store, start: Step | None) -> Processed:
+def process(
+    entry: CatalogEntry, stages: Stages, registry: Registry, store: Store, start: Step | None, through: Step | None = None
+) -> Processed:
     source = stages.source.name
     registry.add_catalog([entry], _now())
     row = registry.find(source, entry.external_id)
@@ -332,7 +335,8 @@ def process(entry: CatalogEntry, stages: Stages, registry: Registry, store: Stor
         forced = steps[max(steps.index(start), 1) :]
         registry.forget_steps(entry, forced)
     states = {record.step: record.state for record in registry.find(source, entry.external_id).steps}
-    for step in steps[1:]:
+    last = steps.index(through) if through in steps else len(steps) - 1
+    for step in steps[1 : last + 1]:
         state = states.get(step)
         if state in FINISHED_STATES:
             continue
@@ -357,12 +361,17 @@ def process(entry: CatalogEntry, stages: Stages, registry: Registry, store: Stor
 
 
 def process_all(
-    entries: Iterable[CatalogEntry], stages: Stages, registry: Registry, store: Store, start: Step | None
+    entries: Iterable[CatalogEntry],
+    stages: Stages,
+    registry: Registry,
+    store: Store,
+    start: Step | None,
+    through: Step | None = None,
 ) -> Batch:
     processed, failed, closed = [], [], []
     for entry in entries:
         try:
-            processed.append(process(entry, stages, registry, store, start))
+            processed.append(process(entry, stages, registry, store, start, through))
         except StepFailed as failure:
             failed.append(failure)
         except NoAccess:
@@ -397,3 +406,44 @@ def made_by_another(rows: list[RegistryRow], store: Store, step: Step, current: 
 
 def last_record(row: RegistryRow, step: Step) -> StepRecord | None:
     return next((record for record in row.steps if record.step is step), None)
+
+
+def take_experience_notes(
+    rows: list[RegistryRow], extractor: ExperienceExtractor, registry: Registry, store: Store, workers: int
+) -> tuple[int, dict[str, str]]:
+    waiting = [
+        row
+        for row in rows
+        if row.classification is not None
+        and Step.EXPERIENCE in route(row.classification)
+        and _done(row, Step.TRANSCRIBE)
+        and not store.has_experience_notes(row.entry.source, row.entry.external_id)
+    ]
+    taken = 0
+    failed: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        asked = {
+            pool.submit(
+                extractor.extract,
+                row.entry,
+                row.classification.stage,
+                store.load_transcripts(row.entry.source, row.entry.external_id),
+                recorded_questions(store, row.entry.source, row.entry.external_id),
+            ): row.entry
+            for row in waiting
+        }
+        for future in as_completed(asked):
+            entry = asked[future]
+            try:
+                notes = future.result()
+            except Exception as error:
+                failed[entry.external_id] = _short(error)
+                registry.record_step(entry, Step.EXPERIENCE, StepState.FAILED, failed[entry.external_id], _now())
+                logger.warning("%s: experience failed: %s", entry.external_id, failed[entry.external_id])
+                continue
+            store.save_experience_notes(entry.source, entry.external_id, notes)
+            store.save_maker(entry.source, entry.external_id, Step.EXPERIENCE, extractor.maker, _now())
+            registry.record_step(entry, Step.EXPERIENCE, StepState.DONE, f"{len(notes)} notes", _now())
+            logger.info("%s: experience done (%s notes)", entry.external_id, len(notes))
+            taken += 1
+    return taken, failed

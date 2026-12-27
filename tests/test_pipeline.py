@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from content_scraper.ingest import NotOnRoute, Progress, StepFailed, process_all, progress
+from content_scraper.ingest import NotOnRoute, Progress, StepFailed, process_all, progress, take_experience_notes
 from content_scraper.models import (
     CatalogEntry,
     Classification,
@@ -318,3 +318,31 @@ def test_answers_and_notes_kept_from_an_earlier_run_are_not_asked_for_again(regi
 
     assert recorder.calls == ["fetch", "classify", "assets", "transcribe"]
     assert progress(registry.find("fake", POST_ID))[0] is Progress.DONE
+
+
+def test_a_run_can_stop_after_a_named_step_and_go_on_later(registry, store):
+    recorder = Recorder()
+
+    process(ENTRY, _stages(recorder), registry, store, None, through=Step.ASSETS)
+    assert recorder.calls == ["fetch", "classify", "assets"]
+    assert progress(registry.find("fake", POST_ID)) == (Progress.PENDING, "next step: transcribe")
+
+    process(ENTRY, _stages(recorder), registry, store, None)
+    assert recorder.calls == ALL_STEPS
+
+
+def test_experience_notes_are_taken_for_transcribed_interviews_that_lack_them(registry, store):
+    recorder = Recorder()
+    stages = _stages(recorder)
+    process(ENTRY, stages, registry, store, None, through=Step.TRANSCRIBE)
+    talk = CatalogEntry("fake", "22222222-2222-4222-8222-222222222222", "Talk", date(2026, 7, 11), (), "https://example/2", "member")
+    recorder.kind = _kind(Kind.LECTURE)
+    process(talk, stages, registry, store, None)
+    recorder.calls.clear()
+
+    assert take_experience_notes(registry.select(), stages.experience, registry, store, 2) == (1, {})
+    assert take_experience_notes(registry.select(), stages.experience, registry, store, 2) == (0, {})
+
+    assert recorder.calls == ["experience"]
+    assert store.load_experience_notes("fake", POST_ID) == ()
+    assert not store.has_experience_notes("fake", talk.external_id)

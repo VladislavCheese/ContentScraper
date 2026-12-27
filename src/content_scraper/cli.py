@@ -56,6 +56,7 @@ from content_scraper.ingest import (
     made_by_another,
     process_all,
     progress,
+    take_experience_notes,
     unfinished,
 )
 from content_scraper.models import Classification, ClassifiedBy, Kind, Maker, Stage, Step
@@ -84,7 +85,8 @@ WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 USER_AGENT = "content-scraper"
 PAUSE_BETWEEN_POSTS_SECONDS = 1.0
 CLASSIFY_EFFORT = "medium"
-INGEST_COMMANDS = ("list", "run", "sync", "classify", "soft", "stats", "catalog", "fetch")
+INGEST_COMMANDS = ("list", "run", "sync", "classify", "experience", "soft", "stats", "catalog", "fetch")
+EXPERIENCE_WORKERS = 4
 
 
 class MissingToken(Exception):
@@ -264,7 +266,7 @@ def run_posts(store: Store, registry: Registry, args: argparse.Namespace) -> int
             entries = [row.entry for row in registry.select() if unfinished(row)]
         else:
             entries = [stages.source.entry_for_url(url) for url in args.url]
-        batch = process_all(entries, stages, registry, store, start)
+        batch = process_all(entries, stages, registry, store, start, args.through)
     print_batch(batch)
     return 1 if batch.failed or batch.closed else 0
 
@@ -534,6 +536,16 @@ def ingest_command(store: Store, registry: Registry, args: argparse.Namespace) -
             return sync(store, registry, args)
         if args.command == "classify":
             return classify_posts(store, registry, args)
+        if args.command == "experience":
+            claude = shutil.which(CLAUDE_EXECUTABLE)
+            if claude is None:
+                raise MissingToken(f"{CLAUDE_EXECUTABLE} is not installed: the experience notes are taken through it")
+            extractor = ExperienceNotes(model_asker(claude, SOFT_EFFORT, SOFT_TIMEOUT_SECONDS), DEFAULT_MODEL)
+            taken, failed = take_experience_notes(registry.select(), extractor, registry, store, args.workers)
+            print(f"experience notes: taken for {taken} posts, failed for {len(failed)}")
+            for post_id, reason in failed.items():
+                print(f"  {post_id}: {reason}")
+            return 1 if failed else 0
         if args.command == "soft":
             print(f"published: {publish_soft_skills(store, registry)} questions")
             return 0
@@ -587,6 +599,9 @@ def _parser() -> argparse.ArgumentParser:
     syncing = commands.add_parser("sync")
     syncing.add_argument("--whisper-model", default=WHISPER_MODEL)
 
+    experience = commands.add_parser("experience")
+    experience.add_argument("--workers", type=int, default=EXPERIENCE_WORKERS)
+
     classifying = commands.add_parser("classify")
     classifying.add_argument("--post")
     classifying.add_argument("--kind", type=Kind, choices=list(Kind))
@@ -617,6 +632,7 @@ def _parser() -> argparse.ArgumentParser:
     running.add_argument("--whisper-model", default=WHISPER_MODEL)
     running.add_argument("--from", dest="start", type=Step, choices=list(Step))
     running.add_argument("--pending", action="store_true")
+    running.add_argument("--through", type=Step, choices=list(Step))
     return parser
 
 
