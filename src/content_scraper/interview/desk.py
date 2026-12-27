@@ -10,9 +10,11 @@ from content_scraper.cards import CARDS_FILE, Card, CardFile, CardKind, fingerpr
 from content_scraper.interview.assessment import NoSuchQuestion, assess, render_reference, render_report
 from content_scraper.interview.classroom import Classroom
 from content_scraper.interview.engine import Interview, ModelFailed, StaleSession, answered, last_question
+from content_scraper.interview.hearing import hint_after_a_question
+from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.plan import LANGUAGES, InterviewKind, Plan
 from content_scraper.interview.records import Assessment, Interviewer, Listening, Out, SessionState
-from content_scraper.interview.selection import NoCards, Picker, topics_on_offer
+from content_scraper.interview.selection import NoCards, Picker, question_of, topics_on_offer
 from content_scraper.interview.storage import SessionStore
 from content_scraper.study import STUDY_DIRECTORY, owner_story, record_external_result
 from content_scraper.study.engine import REWRITE_STORY_COMMAND, SKIP_COMMAND
@@ -64,6 +66,11 @@ def _successors(file: CardFile) -> dict[str, str]:
     return {retired.id: retired.successor for retired in file.retired}
 
 
+def _question_asked_under(file: CardFile) -> dict[str, str]:
+    today = {card.id: question_of(card) for card in file.cards}
+    return today | {old_id: today[successor] for old_id, successor in _successors(file).items()}
+
+
 def _by_id_asked_under(file: CardFile) -> dict[str, Card]:
     cards = _by_id(file)
     return cards | {old_id: cards[successor] for old_id, successor in _successors(file).items()}
@@ -106,7 +113,10 @@ class Desk:
     def listening(self) -> Listening | None:
         if self._interview is None:
             return self._classroom.listening()
-        return Listening(self._interview.state.plan.language, self._interview.listening_to())
+        state = self._interview.state
+        asked = self._cards[state.asked[-1].card_id]
+        frame = PHRASES[state.plan.language].answer_mentions
+        return Listening(state.plan.language, hint_after_a_question(self._interview.listening_to(), asked, frame))
 
     def voice_on(self) -> bool:
         return self._setting("voice") == "on"
@@ -155,7 +165,7 @@ class Desk:
         return _by_id(self._load_file())
 
     def _to_bring_back(self, file: CardFile) -> frozenset[str]:
-        return self._store.cards_to_bring_back(_successors(file))
+        return self._store.questions_to_bring_back(_question_asked_under(file))
 
     def _setting(self, name: str) -> str:
         stored = self._store.setting(name)
@@ -372,11 +382,11 @@ class Desk:
         except NoCards:
             yield Out(f"В базе нет карточек под эти настройки ({self._settings_line()}). Поменяй вид, язык или темы.")
             return
+        yield Out(f"Интервью: {self._settings_line()}. Подходящих карточек: {picker.available()}.")
         interview, reply = Interview.begin(self._new_session_id(), plan, cards, picker, self._model, self._clock)
         self._interview = interview
         self._cards = cards
         self._store.save_state(interview.state)
-        yield Out(f"Интервью: {self._settings_line()}. Подходящих карточек: {picker.available()}.")
         yield Out(reply.text, spoken_in=plan.language)
 
     def _skip(self, argument: str) -> Iterator[Out]:

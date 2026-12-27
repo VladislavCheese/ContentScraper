@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
+from content_scraper.interview.hearing import names_hint, names_to_recognise
 from content_scraper.interview.records import Listening, Out
 from content_scraper.interview.storage import SessionStore
 from content_scraper.study import BadTopicChoice, report, texts, topic_choices
@@ -26,7 +27,6 @@ ACTIVE_SETTING = "study"
 SHOWN_SETTING = "study_step"
 SEVERAL_SUBTOPICS_SEPARATOR = ";"
 SEVERAL_TOPICS_SEPARATOR = ","
-HINTS_SEPARATOR = ", "
 TOPIC_BUTTONS = 20
 KEEP_STORY = "дальше"
 STEP_CHOICES = {
@@ -85,7 +85,7 @@ class Classroom:
         if not self.active():
             return None
         shown = self._shown()
-        return Listening(language=shown.language, hint=HINTS_SEPARATOR.join(shown.speech_hints) or None)
+        return Listening(language=shown.language, hint=names_hint(shown.speech_hints))
 
     def choose(self, argument: str) -> list[Out]:
         engine = self._open()
@@ -248,7 +248,9 @@ class Classroom:
         if turn.waiting is None:
             self._leave()
         elif turn.asks:
-            shown = _Shown(asks=turn.asks, language=turn.language, speech_hints=turn.speech_hints)
+            asked = [card for card in self._engine.cards if card.id == turn.card_id]
+            names = (*turn.speech_hints, *(name for card in asked for name in names_to_recognise(card)))
+            shown = _Shown(asks=turn.asks, language=turn.language, speech_hints=names)
             self._store.set_setting(SHOWN_SETTING, shown.model_dump_json())
             self._store.set_setting(ACTIVE_SETTING, "on")
         yield from self._asked(turn.messages, turn.waiting)

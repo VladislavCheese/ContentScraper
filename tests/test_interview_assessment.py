@@ -1,6 +1,7 @@
 import random
 
 import pytest
+from pydantic import ValidationError
 from test_interview_support import (
     MAP_ANSWER,
     MAP_MISTAKE,
@@ -12,17 +13,18 @@ from test_interview_support import (
     map_card,
     moving_on,
     plan,
+    put_well,
     told_well,
     verdict_on,
 )
 
-from content_scraper.cards import CardKind, Term
+from content_scraper.cards import CardKind, Origin, Term, Verification
 from content_scraper.interview.assessment import NoSuchQuestion, assess, grade, overall_verdict, render_reference, render_report
 from content_scraper.interview.claude import assess_request_text
 from content_scraper.interview.engine import Interview, ModelBrokeContract
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.plan import InterviewKind
-from content_scraper.interview.records import AssessReply, Delivery, Grade, KeyPointResult, QuestionResult, SpokenLength, Verdict
+from content_scraper.interview.records import AssessReply, Grade, ItemVerdict, KeyPointResult, QuestionResult, SpokenLength, StoryDelivery, Verdict
 from content_scraper.interview.selection import Picker
 
 STORY = card(
@@ -162,8 +164,8 @@ def test_a_behavioural_answer_gets_a_remark_on_how_it_was_told():
     state, cards, model = finished_session(
         (STORY,), [moving_on(next_question=None)], ["We argued about a migration and I ran an experiment."], InterviewKind.BEHAVIOURAL
     )
-    told = Delivery(
-        story_expected=True, situation=True, task=False, action=True, result=False, concrete_result=False, length=SpokenLength.SHORT, remark="Name the numbers."
+    told = StoryDelivery(
+        form="story", situation=True, task=False, action=True, result=False, concrete_result=False, length=SpokenLength.SHORT, remark="Name the numbers."
     )
     model.will_assess(
         AssessReply(items=(verdict_on(1, [True, True, False], delivery=told),), summary="Too thin.")
@@ -279,6 +281,33 @@ def test_the_reference_answer_is_shown_per_question_with_what_was_recognised():
         render_reference(assessment, cards, 3)
 
 
+def test_the_reference_of_a_corrected_card_says_what_was_corrected_and_against_which_sources():
+    state, cards, model = finished_session((map_card(),), [moving_on(next_question=None)], ["It is a hash table."])
+    model.will_assess(AssessReply(items=(verdict_on(1, [True, False, False]),), summary="Thin."))
+    assessment = assess(state, cards, model, {})
+    correction = {
+        "verification": Verification.CORRECTED,
+        "verification_note": "Buckets hold eight entries, not sixteen.",
+        "sources": ("https://go.dev/src/runtime/map.go",),
+    }
+    from_interview = {"q-map": map_card(**correction)}
+    from_a_note = {
+        "q-map": map_card(origin=Origin.OWNER_NOTE, occurrences=(), note_url="https://example.test/notes/map", **correction)
+    }
+
+    reference = render_reference(assessment, from_interview, 1)
+
+    assert (
+        f"{MAP_ANSWER}\n\n{EN.corrected['interview']}\nWhat was corrected: Buckets hold eight entries, not sixteen.\nChecked on: 2026-12-26"
+        in reference
+    )
+    assert reference.endswith("Primary sources:\nhttps://go.dev/src/runtime/map.go")
+    assert EN.corrected["owner_note"] in render_reference(assessment, from_a_note, 1)
+    assert "against primary sources, see what changed: /answer 1" in render_report(assessment, from_interview)
+    assert "corrected" not in render_reference(assessment, cards, 1)
+    assert "corrected" not in render_report(assessment, cards)
+
+
 def test_a_card_that_changed_or_left_the_base_is_said_so_in_the_reference():
     state, cards, model = two_questions()
     model.will_assess(
@@ -292,18 +321,46 @@ def test_a_card_that_changed_or_left_the_base_is_said_so_in_the_reference():
     assert EN.card_gone in render_reference(assessment, rewritten, 2)
 
 
-def test_an_answer_that_is_not_a_story_is_not_measured_against_the_story_structure():
-    reason = card(
-        "q-leaving",
-        kind=CardKind.BEHAVIOURAL,
-        topic="Reasons for changing jobs",
-        question="Why are you leaving?",
-        key_points=("forward-looking reason", "no complaints about the employer"),
-    )
-    state, cards, model = finished_session((reason,), [moving_on(next_question=None)], ["I want more scale."], InterviewKind.BEHAVIOURAL)
-    told = told_well().model_copy(update={"story_expected": False, "remark": "Concise."})
+LEAVING = card(
+    "q-leaving",
+    kind=CardKind.BEHAVIOURAL,
+    topic="Reasons for changing jobs",
+    question="Why are you leaving?",
+    key_points=("forward-looking reason", "no complaints about the employer"),
+)
+
+
+def report_on_leaving(told, language="en") -> str:
+    asked = LEAVING.model_copy(update={"language": language})
+    by_id = {asked.id: asked}
+    chosen_plan = plan(InterviewKind.BEHAVIOURAL, questions=1, language=language)
+    model = ScriptedInterviewer([moving_on(next_question=None)])
+    interview, _ = Interview.begin("session-1", chosen_plan, by_id, Picker((asked,), chosen_plan, (), random.Random(2)), model, Clock())
+    interview.hear("I want more scale.")
     model.will_assess(AssessReply(items=(verdict_on(1, [True, True], delivery=told),), summary="Fine."))
+    return render_report(assess(interview.state, by_id, model, {}), by_id)
 
-    report = render_report(assess(state, cards, model, {}), cards)
 
-    assert "Delivery: length is fine. Concise." in report
+def test_an_answer_about_motives_is_judged_by_directness_reasons_and_specifics_and_not_as_a_story():
+    vague = put_well().model_copy(update={"direct": False, "concrete": False, "length": SpokenLength.LONG, "remark": "Start with the reason."})
+
+    assert "Delivery: direct, with reasons and specifics; length is fine." in report_on_leaving(put_well())
+    assert "Delivery: the answer lacks: a direct answer to the question, specifics; too long. Start with the reason." in report_on_leaving(vague)
+    assert "Подача: в ответе не хватает: прямого ответа на вопрос, конкретики; слишком длинно." in report_on_leaving(vague, "ru")
+    assert "Подача: отвечено прямо, с причинами и конкретикой; длина в норме." in report_on_leaving(put_well(), "ru")
+    assert all(part not in report_on_leaving(vague) for part in ("situation", "the story lacks", "concrete result"))
+
+
+def test_a_delivery_that_mixes_the_two_forms_does_not_pass_as_a_reply():
+    with pytest.raises(ValidationError):
+        ItemVerdict.model_validate(
+            {
+                "number": 1,
+                "key_points": [True],
+                "bonus_points": [],
+                "fell_into_common_mistake": False,
+                "remark": "",
+                "story_difference": None,
+                "delivery": {"form": "stance", "situation": True, "task": True, "action": True, "result": True, "concrete_result": True, "length": "fine", "remark": ""},
+            }
+        )

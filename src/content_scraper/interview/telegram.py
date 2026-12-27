@@ -1,7 +1,9 @@
 import logging
 import tempfile
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -16,6 +18,11 @@ OWNER_VARIABLE = "TELEGRAM_OWNER_ID"
 POLL_SECONDS = 50
 POLL_GRACE_SECONDS = 15
 RETRY_SECONDS = 5.0
+ACTIVITY_SECONDS = 4.0
+CAME_WHILE_BUSY = (
+    "Это сообщение пришло, пока я готовил ответ на предыдущее, поэтому оно не засчитано. "
+    "Если это ответ на то, что сейчас на экране, пришли его ещё раз."
+)
 MESSAGE_CHARS = 4000
 FENCE = "```"
 
@@ -85,6 +92,26 @@ def message_parts(text: str) -> list[str]:
     return parts
 
 
+@contextmanager
+def every(seconds: float, action: Callable[[], None]) -> Iterator[None]:
+    done = threading.Event()
+
+    def repeat() -> None:
+        while not done.wait(seconds):
+            try:
+                action()
+            except (httpx.TransportError, TelegramError):
+                return
+
+    worker = threading.Thread(target=repeat, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        done.set()
+        worker.join()
+
+
 class TelegramApi:
     def __init__(self, http: httpx.Client, base_url: str, token: str):
         self._http = http
@@ -101,12 +128,18 @@ class TelegramApi:
             raise TelegramError(f"{method}: HTTP {response.status_code}: {payload.get('description')}")
         return payload["result"]
 
+    def me(self) -> dict:
+        return self._call("getMe")
+
     def updates(self, offset: int) -> list[dict]:
         return self._call(
             "getUpdates",
             timeout=POLL_SECONDS + POLL_GRACE_SECONDS,
             json={"offset": offset, "timeout": POLL_SECONDS, "allowed_updates": ["message"]},
         )
+
+    def arrived_by_now(self, offset: int) -> list[dict]:
+        return self._call("getUpdates", json={"offset": offset, "timeout": 0, "allowed_updates": ["message"]})
 
     def send_text(self, chat_id: int, text: str, choices: tuple[str, ...]) -> None:
         markup = (
@@ -140,6 +173,7 @@ class Bot:
         ear: Ear,
         voice: Voice,
         pause: Callable[[float], None] = time.sleep,
+        activity_seconds: float = ACTIVITY_SECONDS,
     ):
         self._api = api
         self._owner_id = owner_id
@@ -147,6 +181,7 @@ class Bot:
         self._ear = ear
         self._voice = voice
         self._pause = pause
+        self._activity_seconds = activity_seconds
         self._offset = 0
         self._chat_id: int | None = None
         desk.notices_to(self._notice)
@@ -161,31 +196,43 @@ class Bot:
                 self._pause(RETRY_SECONDS)
 
     def poll(self) -> None:
-        for update in self._api.updates(self._offset):
-            self._offset = update["update_id"] + 1
-            self._handle(update)
+        updates = self._api.updates(self._offset)
+        replied = False
+        while updates:
+            for update in updates:
+                self._offset = update["update_id"] + 1
+                replied = self._handle(update, sent_before_the_last_reply=replied) or replied
+            updates = self._api.arrived_by_now(self._offset) if replied else []
 
-    def _handle(self, update: dict) -> None:
+    def _handle(self, update: dict, sent_before_the_last_reply: bool) -> bool:
         message = update.get("message")
         if message is None or message.get("from", {}).get("id") != self._owner_id:
-            return
+            return False
         chat_id = message["chat"]["id"]
         self._chat_id = chat_id
+        if sent_before_the_last_reply and not message.get("text", "").startswith("/"):
+            self._api.send_text(chat_id, CAME_WHILE_BUSY, ())
+            return True
         try:
-            started = time.monotonic()
-            said = self._said(message, chat_id)
-            if said is None:
-                return
-            heard = time.monotonic()
             self._api.show_activity(chat_id, "typing")
-            for out in self._desk.handle(said, spoken="voice" in message):
-                self._send(chat_id, out)
-            logger.info("turn: speech %.1f s, reply %.1f s", heard - started, time.monotonic() - heard)
+            with every(self._activity_seconds, lambda: self._api.show_activity(chat_id, "typing")):
+                self._turn(message, chat_id)
         except (httpx.TransportError, TelegramError):
             raise
         except Exception as error:
             logger.exception("a turn failed")
             self._api.send_text(chat_id, f"Не получилось: {type(error).__name__}. Ход не засчитан, повтори сообщение.", ())
+        return True
+
+    def _turn(self, message: dict, chat_id: int) -> None:
+        started = time.monotonic()
+        said = self._said(message, chat_id)
+        if said is None:
+            return
+        heard = time.monotonic()
+        for out in self._desk.handle(said, spoken="voice" in message):
+            self._send(chat_id, out)
+        logger.info("turn: speech %.1f s, reply %.1f s", heard - started, time.monotonic() - heard)
 
     def _said(self, message: dict, chat_id: int) -> str | None:
         if "text" in message:

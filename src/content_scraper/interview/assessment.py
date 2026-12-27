@@ -1,6 +1,6 @@
 from collections.abc import Mapping, Sequence
 
-from content_scraper.cards import Card, fingerprint
+from content_scraper.cards import Card, Verification, fingerprint
 from content_scraper.interview.engine import ModelBrokeContract, answered, answered_aloud
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.records import (
@@ -8,7 +8,6 @@ from content_scraper.interview.records import (
     AssessItem,
     AssessRequest,
     Assessment,
-    Delivery,
     Grade,
     Interviewer,
     ItemVerdict,
@@ -16,6 +15,8 @@ from content_scraper.interview.records import (
     Move,
     QuestionResult,
     SessionState,
+    StanceDelivery,
+    StoryDelivery,
     Verdict,
 )
 from content_scraper.interview.selection import PERSONAL_KINDS
@@ -160,14 +161,16 @@ def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer, o
     )
 
 
-def _delivery_line(delivery: Delivery, language: str) -> str:
+def _delivery_line(delivery: StoryDelivery | StanceDelivery, language: str) -> str:
     phrases = PHRASES[language]
-    parts = []
-    if delivery.story_expected:
+    if isinstance(delivery, StoryDelivery):
         missing = [name for part, name in phrases.structure_parts.items() if not getattr(delivery, part)]
-        parts.append(f"{phrases.structure_missing}: {', '.join(missing)}" if missing else phrases.structure_complete)
+        parts = [f"{phrases.structure_missing}: {', '.join(missing)}" if missing else phrases.structure_complete]
         if not delivery.concrete_result:
             parts.append(phrases.no_concrete_result)
+    else:
+        missing = [name for part, name in phrases.stance_parts.items() if not getattr(delivery, part)]
+        parts = [f"{phrases.stance_missing}: {', '.join(missing)}" if missing else phrases.stance_complete]
     parts.append(phrases.lengths[delivery.length])
     line = f"{phrases.delivery}: {'; '.join(parts)}."
     return f"{line} {delivery.remark.strip()}" if delivery.remark.strip() else line
@@ -206,6 +209,8 @@ def render_report(assessment: Assessment, cards: Mapping[str, Card]) -> str:
             lines.append(_delivery_line(result.delivery, assessment.language))
         if result.story_difference is not None:
             lines.append(f"{phrases.story_difference}: {result.story_difference}")
+        if result.grade is not Grade.SKIPPED and _corrected(cards.get(result.card_id)):
+            lines.append(f"{phrases.reference_corrected} {result.position + 1}")
     lines.append("")
     to_study = [result for result in assessment.results if result.card_id in assessment.study]
     if to_study:
@@ -215,6 +220,10 @@ def render_report(assessment: Assessment, cards: Mapping[str, Card]) -> str:
         lines.append(phrases.nothing_to_study)
     lines.append(phrases.reference_hint)
     return "\n".join(lines)
+
+
+def _corrected(card: Card | None) -> bool:
+    return card is not None and card.verification is Verification.CORRECTED
 
 
 def render_reference(assessment: Assessment, cards: Mapping[str, Card], number: int) -> str:
@@ -232,10 +241,18 @@ def render_reference(assessment: Assessment, cards: Mapping[str, Card], number: 
     if fingerprint(card) != result.fingerprint:
         lines.append(phrases.card_changed)
     lines.extend([f"{phrases.reference_title}:", card.answer])
+    if _corrected(card):
+        lines.extend(
+            [
+                "",
+                phrases.corrected[card.origin],
+                f"{phrases.what_was_corrected}: {card.verification_note}",
+                f"{phrases.checked_on}: {card.verified_on:{phrases.date_format}}",
+            ]
+        )
     if card.terms:
         lines.append("")
         lines.extend(f"{term.name}: {term.explanation}" for term in card.terms)
     if card.sources:
-        lines.append("")
-        lines.extend(card.sources)
+        lines.extend(["", f"{phrases.sources_title}:", *card.sources])
     return "\n".join(lines)

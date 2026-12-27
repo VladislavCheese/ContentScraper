@@ -32,6 +32,10 @@ def _same(left: str, right: str) -> bool:
     return left.strip().casefold() == right.strip().casefold()
 
 
+def question_of(card: Card) -> str:
+    return card.id if card.same_as is None else card.same_as
+
+
 def asked_at_a_recruiter_stage(card: Card) -> bool:
     return any(occurrence.stage in RECRUITER_STAGES for occurrence in card.occurrences)
 
@@ -70,10 +74,10 @@ def usable(card: Card, plan: Plan) -> bool:
     return plan.subtopic is None or _same(card.subtopic, plan.subtopic)
 
 
-def weight(card: Card, failed_before: Collection[str]) -> int:
+def weight(card: Card, questions_failed_before: Collection[str]) -> int:
     own_note = NOTE_WEIGHT if card.origin is Origin.OWNER_NOTE else 0
     asked_for = own_note + WEIGHT_PER_INTERVIEW * len(card.occurrences)
-    return asked_for * FAILED_BOOST if card.id in failed_before else asked_for
+    return asked_for * FAILED_BOOST if question_of(card) in questions_failed_before else asked_for
 
 
 def topics_on_offer(cards: Sequence[Card], plan: Plan) -> list[tuple[str, int]]:
@@ -82,13 +86,14 @@ def topics_on_offer(cards: Sequence[Card], plan: Plan) -> list[tuple[str, int]]:
 
 
 class Picker:
-    def __init__(self, cards: Sequence[Card], plan: Plan, failed_before: Collection[str], rng: random.Random):
+    def __init__(self, cards: Sequence[Card], plan: Plan, questions_failed_before: Collection[str], rng: random.Random):
         unknown = [topic for topic in plan.topics if not any(_same(card.topic, topic) for card in cards)]
         if unknown:
             raise NoCards(f"the base has no topic named {', '.join(unknown)}")
         self._plan = plan
         self._pool = [card for card in cards if usable(card, plan)]
-        self._failed_before = frozenset(failed_before)
+        self._question_of = {card.id: question_of(card) for card in cards}
+        self._failed_before = frozenset(questions_failed_before)
         self._rng = rng
         if not self._pool:
             raise NoCards(f"the base has no {plan.language} cards for a {plan.kind} interview with these topics")
@@ -100,7 +105,8 @@ class Picker:
         slot = _slot(self._plan, position)
         if slot is None:
             return None
-        remaining = [card for card in self._pool if card.id not in asked]
+        asked_questions = {self._question_of[card_id] for card_id in asked}
+        remaining = [card for card in self._pool if question_of(card) not in asked_questions]
         fitting = [card for card in remaining if card.kind in slot]
         if not fitting and self._plan.kind is InterviewKind.MIXED:
             fitting = [card for card in remaining if card.kind in TECHNICAL_KINDS]

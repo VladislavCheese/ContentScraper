@@ -178,11 +178,11 @@ class SessionStore:
     def results(self) -> dict[str, tuple[CardResult, ...]]:
         return _results_by_card(self._connection)
 
-    def cards_to_bring_back(self, successors: Mapping[str, str]) -> frozenset[str]:
+    def questions_to_bring_back(self, question_of: Mapping[str, str]) -> frozenset[str]:
         last_grade: dict[str, str] = {}
         for card_id, grade in self._connection.execute("SELECT card_id, grade FROM results ORDER BY asked_at, session_id, position"):
-            last_grade[successors.get(card_id, card_id)] = grade
-        return frozenset(card_id for card_id, grade in last_grade.items() if grade != Grade.PASSED)
+            last_grade[question_of.get(card_id, card_id)] = grade
+        return frozenset(question for question, grade in last_grade.items() if grade != Grade.PASSED)
 
     def setting(self, name: str) -> str | None:
         row = self._connection.execute("SELECT value FROM settings WHERE name = ?", (name,)).fetchone()

@@ -56,6 +56,15 @@ def test_a_disputed_card_is_never_asked():
     assert set(drawn_first(cards, plan())) == {"sound"}
 
 
+def test_a_card_with_nothing_to_check_against_sources_is_asked_like_any_other():
+    cards = (card("sound"), card("own-story", verification=Verification.NOT_APPLICABLE), card("unchecked", verification=Verification.UNCHECKED))
+
+    drawn = drawn_first(cards, plan())
+
+    assert set(drawn) == {"sound", "own-story", "unchecked"}
+    assert 0.8 * drawn["sound"] < drawn["own-story"] < 1.2 * drawn["sound"]
+
+
 def test_a_question_asked_at_more_interviews_comes_up_more_often():
     cards = (card("rare", asked_times=1), card("frequent", asked_times=5))
 
@@ -86,6 +95,26 @@ def test_a_question_met_at_an_interview_outweighs_a_note_of_the_owner():
     assert [weight(each, {"owner-note", "met-twice"}) for each in cards] == [3, 3, 18]
     assert 2.5 * drawn["owner-note"] < drawn["met-once"] < 3.5 * drawn["owner-note"]
     assert 5 * drawn["owner-note"] < drawn["met-twice"] < 7 * drawn["owner-note"]
+
+
+def test_a_note_and_the_interview_card_with_the_same_question_are_never_both_asked_in_one_session():
+    cards = (card("met"), note("note-of-met", same_as="met"), note("second-note-of-met", same_as="met"), card("other"))
+
+    for seed in range(30):
+        picker = Picker(cards, plan(questions=4), (), random.Random(seed))
+        asked = []
+        while (picked := picker.next(len(asked), asked)) is not None:
+            asked.append(picked.id)
+
+        assert len(asked) == 2
+        assert "other" in asked
+        assert len({"met", "note-of-met", "second-note-of-met"} & set(asked)) == 1
+
+
+def test_a_failed_answer_to_either_twin_brings_the_question_back_under_both():
+    cards = (card("met"), note("note-of-met", same_as="met"), card("other"), note("lone-note"))
+
+    assert [weight(each, {"met"}) for each in cards] == [9, 3, 3, 1]
 
 
 def test_a_topic_that_has_only_notes_of_the_owner_makes_an_interview():

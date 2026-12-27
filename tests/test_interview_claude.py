@@ -297,3 +297,18 @@ def test_a_cli_that_is_not_there_is_a_model_failure(tmp_path):
 def test_the_plan_names_the_languages_the_prompts_know():
     with pytest.raises(ValueError, match="expected one of ru, en"):
         plan(language="de")
+
+
+def test_the_delivery_form_is_chosen_from_the_card_and_each_form_has_its_own_marks():
+    null, story, stance = ASSESS_SCHEMA["properties"]["items"]["items"]["properties"]["delivery"]["anyOf"]
+
+    assert null == {"type": "null"}
+    assert story["properties"]["form"]["enum"] == ["story"]
+    assert story["required"] == ["form", "situation", "task", "action", "result", "concrete_result", "length", "remark"]
+    assert stance["properties"]["form"]["enum"] == ["stance"]
+    assert stance["required"] == ["form", "direct", "reasons", "concrete", "length", "remark"]
+    assert story["additionalProperties"] is False and stance["additionalProperties"] is False
+    for prompt in (ASSESS_PROMPT, SPOKEN_ASSESS_PROMPT):
+        assert "choose it from the card alone, its question and key points, before you read the answer" in prompt
+        assert "stance when the question asks about motives, preferences, plans, habits or opinions" in prompt
+        assert "A stance is never measured against those parts." in prompt

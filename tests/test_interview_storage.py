@@ -147,7 +147,7 @@ def test_a_card_comes_back_until_its_latest_answer_is_accepted(tmp_path):
         store.save_state(saved)
         store.save_assessment(saved, assessment(f"session-{number}", grades))
 
-    assert store.cards_to_bring_back({}) == {"q-slice", "q-chan"}
+    assert store.questions_to_bring_back({}) == {"q-slice", "q-chan"}
 
 
 def test_an_answer_to_a_retired_card_counts_for_its_successor(tmp_path):
@@ -163,7 +163,23 @@ def test_an_answer_to_a_retired_card_counts_for_its_successor(tmp_path):
 
     successors = {"q-old-map": "q-map", "q-old-slice": "q-slice", "q-old-chan": "q-chan"}
 
-    assert store.cards_to_bring_back(successors) == {"q-slice", "q-chan"}
+    assert store.questions_to_bring_back(successors) == {"q-slice", "q-chan"}
+
+
+def test_the_latest_answer_to_either_of_two_cards_with_one_question_decides_for_the_question(tmp_path):
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    history = [
+        {"q-map": Grade.FAILED, "note-slice": Grade.PASSED},
+        {"note-map": Grade.PASSED, "q-slice": Grade.FAILED},
+    ]
+    for number, grades in enumerate(history, start=1):
+        saved = state(f"session-{number}", minutes_later=60 * number)
+        store.save_state(saved)
+        store.save_assessment(saved, assessment(f"session-{number}", grades))
+
+    question_of = {"q-map": "q-map", "note-map": "q-map", "q-slice": "q-slice", "note-slice": "q-slice"}
+
+    assert store.questions_to_bring_back(question_of) == {"q-slice"}
 
 
 def test_the_answers_of_a_debriefed_session_wait_for_the_study_schedule_until_the_session_is_marked(tmp_path):

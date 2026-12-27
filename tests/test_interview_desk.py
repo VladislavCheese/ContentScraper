@@ -164,6 +164,47 @@ def test_a_past_answer_to_a_retired_card_counts_and_is_reported_under_its_succes
     assert weights.seen == {"q-maps": 9, "q-goroutine": 3}
 
 
+def note_of(card_id: str, **fields):
+    return card(card_id, origin=Origin.OWNER_NOTE, occurrences=(), note_url=f"https://example.test/notes/{card_id}", **fields)
+
+
+def test_a_failed_answer_to_an_interview_card_brings_back_the_note_with_the_same_question_in_another_language(tmp_path):
+    model = ScriptedInterviewer(
+        [moving_on(next_question=None)],
+        AssessReply(items=(verdict_on(1, [False, False, False]),), summary="Missed it."),
+    )
+    twin = note_of("note-map", language="ru", same_as="q-map")
+    other = note_of("note-other", language="ru")
+    cards = (map_card(), twin, other)
+    desk = desk_over(tmp_path, cards, model)
+    english_interview(desk, questions=1)
+    run(desk, "I do not remember.")
+    weights = WeightsSeen(5)
+
+    later = desk_over(tmp_path, cards, ScriptedInterviewer(), rng=weights)
+    run(later, "/language ru", "/length 1", "/begin")
+
+    assert weights.seen == {"note-map": 3, "note-other": 1}
+
+
+def test_a_retired_card_whose_successor_is_a_twin_note_counts_for_the_interview_card_too(tmp_path):
+    model = ScriptedInterviewer(
+        [moving_on(next_question=None)],
+        AssessReply(items=(verdict_on(1, [False, False]),), summary="Missed it."),
+    )
+    old_note = note_of("note-old")
+    desk = desk_over(tmp_path, (old_note,), model)
+    english_interview(desk, questions=1)
+    run(desk, "I do not remember.")
+    cards = (map_card(), note_of("note-map", same_as="q-map"), GOROUTINE)
+    weights = WeightsSeen(5)
+
+    later = desk_over(tmp_path, cards, ScriptedInterviewer(), retired=(Retired(id="note-old", successor="note-map"),), rng=weights)
+    english_interview(later, questions=1)
+
+    assert weights.seen == {"q-map": 9, "note-map": 3, "q-goroutine": 3}
+
+
 def test_a_note_of_the_owner_is_asked_in_a_technical_interview_on_its_topic(tmp_path):
     notes = tuple(
         card(f"note-{number}", origin=Origin.OWNER_NOTE, occurrences=(), note_url=f"https://example.test/notes/{number}", topic="Java", language="ru")
@@ -304,3 +345,29 @@ def test_a_topic_is_found_by_its_whole_name_or_by_a_part_only_one_topic_has(tmp_
         "Настройки: техническое по темам; темы: Kafka / брокеры / Event-driven, Golang tooling;"
     )
     assert run(desk, "/topics o") == ["Не нашёл одну тему для этого вида и языка по словам: o. Список: /topics"]
+
+
+def test_the_owner_is_told_what_is_coming_before_the_wait_for_the_model(tmp_path):
+    shown_when_the_model_was_asked: dict[str, list[str]] = {}
+    shown: list[str] = []
+
+    def phrase(question: str) -> str:
+        shown_when_the_model_was_asked["first question"] = list(shown)
+        return f"Tell me, {question}"
+
+    def assessment(request):
+        shown_when_the_model_was_asked["debrief"] = list(shown)
+        return everything_covered(request)
+
+    model = ScriptedInterviewer([moving_on(next_question=None)], assessment, phrase=phrase)
+    desk = desk_over(tmp_path, (map_card(),), model)
+    run(desk, "/language en", "/length 1")
+
+    for message in ("/begin", "A hash table."):
+        for out in desk.handle(message):
+            shown.append(out.text)
+
+    assert shown_when_the_model_was_asked["first question"] == [
+        "Интервью: техническое по темам; темы: все; вопросов: 1; язык: en; голос: off. Подходящих карточек: 1."
+    ]
+    assert shown_when_the_model_was_asked["debrief"][-2:] == [EN.closing, "Готовлю разбор, это около минуты."]

@@ -1,9 +1,9 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Annotated, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from content_scraper.cards import CardKind
 from content_scraper.interview.plan import InterviewKind, Plan
@@ -132,8 +132,8 @@ class SpokenLength(StrEnum):
     LONG = "long"
 
 
-class Delivery(_Frozen):
-    story_expected: bool
+class StoryDelivery(_Frozen):
+    form: Literal["story"]
     situation: bool
     task: bool
     action: bool
@@ -141,6 +141,18 @@ class Delivery(_Frozen):
     concrete_result: bool
     length: SpokenLength
     remark: str
+
+
+class StanceDelivery(_Frozen):
+    form: Literal["stance"]
+    direct: bool
+    reasons: bool
+    concrete: bool
+    length: SpokenLength
+    remark: str
+
+
+Delivery = Annotated[StoryDelivery | StanceDelivery, Field(discriminator="form")]
 
 
 class ItemVerdict(_Frozen):

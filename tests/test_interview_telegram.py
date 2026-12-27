@@ -25,6 +25,7 @@ from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.speech import SpeechError
 from content_scraper.study.texts import ASK_TO_RETELL, WRITING_LESSON
 from content_scraper.interview.telegram import (
+    CAME_WHILE_BUSY,
     FENCE,
     MESSAGE_CHARS,
     OWNER_VARIABLE,
@@ -46,6 +47,7 @@ EN = PHRASES["en"]
 class FakeTelegram:
     def __init__(self):
         self.batches: list[list[dict]] = []
+        self.meanwhile: list[list[dict]] = []
         self.calls: list[tuple[str, dict]] = []
         self.voices: list[bytes] = []
         self.failing: set[str] = set()
@@ -60,11 +62,24 @@ class FakeTelegram:
         self._server.server_close()
 
     def will_deliver(self, *messages: dict) -> None:
+        self.batches.append(self._numbered(messages))
+
+    def will_deliver_while_the_bot_is_busy(self, *messages: dict) -> None:
+        self.meanwhile.append(self._numbered(messages))
+
+    def _numbered(self, messages: tuple[dict, ...]) -> list[dict]:
         batch = []
         for message in messages:
             self._update_id += 1
             batch.append({"update_id": self._update_id, "message": message})
-        self.batches.append(batch)
+        return batch
+
+    def polls(self) -> list[dict]:
+        return [payload for payload in self.sent("getUpdates") if payload["timeout"] > 0]
+
+    @staticmethod
+    def _next(queue: list[list[dict]]) -> list[dict]:
+        return queue.pop(0) if queue else []
 
     def sent(self, method: str = "sendMessage") -> list[dict]:
         return [payload for called, payload in self.calls if called == method]
@@ -107,7 +122,7 @@ class FakeTelegram:
                     payload = json.loads(body)
                 fake.calls.append((method, payload))
                 results = {
-                    "getUpdates": lambda: fake.batches.pop(0) if fake.batches else [],
+                    "getUpdates": lambda: fake._next(fake.batches if payload["timeout"] > 0 else fake.meanwhile),
                     "getFile": lambda: {"file_id": payload["file_id"], "file_path": "voice/file_7.oga"},
                 }
                 result = results.get(method, lambda: True)()
@@ -180,7 +195,7 @@ def test_the_owner_runs_an_interview_by_text_over_long_polling(telegram, tmp_pat
     for _ in range(4):
         setup.bot.poll()
 
-    assert [payload["offset"] for payload in telegram.sent("getUpdates")] == [0, 103, 104, 105]
+    assert [payload["offset"] for payload in telegram.polls()] == [0, 103, 104, 105]
     said = telegram.texts()
     assert said[3] == f"{EN.opening} Tell me, How is a map implemented in Go?"
     assert said[4] == EN.closing
@@ -213,7 +228,8 @@ def test_a_voice_message_is_downloaded_recognised_in_the_interview_language_and_
     setup.bot.poll()
     setup.bot.poll()
 
-    assert setup.ear.recordings == [(VOICE_BYTES, "en", "Tell me, How is a map implemented in Go?")]
+    assert setup.ear.recordings == [(VOICE_BYTES, "en", "Tell me, How is a map implemented in Go? The answer mentions: load factor.")]
+    assert all("load factor" not in said for said in telegram.texts()[:4])
     assert [exchange.spoken for exchange in model.turn_requests[0].exchanges] == [False, True]
     assert telegram.sent("getFile") == [{"file_id": "voice-7"}]
     assert EN.closing in telegram.texts()
@@ -254,10 +270,11 @@ def test_a_voice_reply_that_cannot_be_made_leaves_the_text_reply(telegram, tmp_p
 def test_a_voice_message_outside_an_interview_or_without_words_is_explained(telegram, tmp_path):
     setup = Setup(telegram, tmp_path, one_question_interview(), ear=FakeEar(heard="  "))
     telegram.will_deliver(voice_from(OWNER))
-    telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/begin"), voice_from(OWNER))
+    telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/begin"))
+    telegram.will_deliver(voice_from(OWNER))
     telegram.will_deliver({"message_id": 4, "from": {"id": OWNER}, "chat": {"id": OWNER}, "sticker": {"file_id": "sticker"}})
 
-    for _ in range(3):
+    for _ in range(4):
         setup.bot.poll()
 
     said = telegram.texts()
@@ -477,3 +494,59 @@ def test_local_study_mode_takes_its_topics_and_daily_limit_from_the_command_line
 
     assert study_commands(parser_like) == ["/learn 1, 3", "/daily 5"]
     assert study_commands(nothing_named) == []
+
+
+def test_a_message_sent_while_the_bot_was_still_answering_is_not_taken_for_an_answer(telegram, tmp_path):
+    model = ScriptedInterviewer([moving_on(next_question=None)], everything_covered)
+    setup = Setup(telegram, tmp_path, model)
+    telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/length 1"), text_from(OWNER, "/begin"), text_from(OWNER, "Are you there?"))
+    telegram.will_deliver_while_the_bot_is_busy(voice_from(OWNER), text_from(STRANGER, "/begin"))
+    telegram.will_deliver_while_the_bot_is_busy(text_from(OWNER, "/voice on"))
+
+    setup.bot.poll()
+
+    said = telegram.texts()
+    assert said[3:] == [f"{EN.opening} Tell me, How is a map implemented in Go?", CAME_WHILE_BUSY, CAME_WHILE_BUSY, said[-1]]
+    assert said[-1].startswith("Настройки:") and "голос: on" in said[-1]
+    assert model.turn_requests == [] and setup.ear.recordings == []
+    assert setup.desk.listening() is not None
+
+    telegram.will_deliver(text_from(OWNER, "It is a hash table."))
+    setup.bot.poll()
+
+    assert len(model.turn_requests) == 1
+    assert [payload["offset"] for payload in telegram.polls()] == [0, 108]
+
+
+class EarThatTakesItsTime(FakeEar):
+    def __init__(self, telegram: FakeTelegram, shown_meanwhile: int):
+        super().__init__()
+        self._telegram = telegram
+        self._shown_meanwhile = shown_meanwhile
+        self.shown_before: int | None = None
+
+    def hear(self, recording: Path, language: str, hint: str | None) -> str:
+        self.shown_before = len(self._telegram.sent("sendChatAction"))
+        never = threading.Event()
+        for _ in range(2000):
+            if len(self._telegram.sent("sendChatAction")) >= self.shown_before + self._shown_meanwhile:
+                break
+            never.wait(0.005)
+        return super().hear(recording, language, hint)
+
+
+def test_the_owner_sees_that_the_bot_is_busy_from_the_first_second_and_for_as_long_as_a_step_takes(telegram, tmp_path):
+    ear = EarThatTakesItsTime(telegram, shown_meanwhile=3)
+    setup = Setup(telegram, tmp_path, one_question_interview(), ear=ear)
+    bot = Bot(TelegramApi(setup.http, telegram.base_url, TOKEN), OWNER, setup.desk, ear, setup.voice, setup.pauses.append, activity_seconds=0.01)
+    telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/length 1"), text_from(OWNER, "/begin"))
+    telegram.will_deliver(voice_from(OWNER))
+
+    bot.poll()
+    before_the_answer = len(telegram.sent("sendChatAction"))
+    bot.poll()
+
+    assert ear.shown_before == before_the_answer + 1
+    assert len(telegram.sent("sendChatAction")) >= before_the_answer + 4
+    assert {payload["action"] for payload in telegram.sent("sendChatAction")} == {"typing"}
+    assert EN.closing in telegram.texts()

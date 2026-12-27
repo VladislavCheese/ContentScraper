@@ -22,10 +22,11 @@ from content_scraper.interview.records import (
     AssessReply,
     AssessRequest,
     Decision,
-    Delivery,
     Intent,
     ItemVerdict,
     SpokenLength,
+    StanceDelivery,
+    StoryDelivery,
     TurnReply,
     TurnRequest,
 )
@@ -122,8 +123,12 @@ def following_up(
     )
 
 
-def told_well() -> Delivery:
-    return Delivery(story_expected=True, situation=True, task=True, action=True, result=True, concrete_result=True, length=SpokenLength.FINE, remark="")
+def told_well() -> StoryDelivery:
+    return StoryDelivery(form="story", situation=True, task=True, action=True, result=True, concrete_result=True, length=SpokenLength.FINE, remark="")
+
+
+def put_well() -> StanceDelivery:
+    return StanceDelivery(form="stance", direct=True, reasons=True, concrete=True, length=SpokenLength.FINE, remark="")
 
 
 def verdict_on(
@@ -132,7 +137,7 @@ def verdict_on(
     *,
     mistake: bool = False,
     remark: str = "",
-    delivery: Delivery | None = None,
+    delivery: StoryDelivery | StanceDelivery | None = None,
     bonus: Sequence[bool] = (),
     story_difference: str | None = None,
 ) -> ItemVerdict:

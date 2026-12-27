@@ -23,16 +23,26 @@ class Phrases:
     structure_missing: str
     structure_complete: str
     no_concrete_result: str
+    stance_parts: dict[str, str]
+    stance_missing: str
+    stance_complete: str
     lengths: dict[str, str]
     study: str
     nothing_to_study: str
     reference_hint: str
     reference_title: str
+    reference_corrected: str
+    corrected: dict[str, str]
+    what_was_corrected: str
+    checked_on: str
+    date_format: str
+    sources_title: str
     card_changed: str
     card_gone: str
     question_title: str
     your_answer: str
     no_answer_given: str
+    answer_mentions: str
 
 
 PHRASES = {
@@ -57,16 +67,29 @@ PHRASES = {
         structure_missing="в рассказе не хватает",
         structure_complete="ситуация, задача, действия и результат на месте",
         no_concrete_result="нет конкретного результата",
+        stance_parts={"direct": "прямого ответа на вопрос", "reasons": "своих причин", "concrete": "конкретики"},
+        stance_missing="в ответе не хватает",
+        stance_complete="отвечено прямо, с причинами и конкретикой",
         lengths={"short": "слишком коротко", "fine": "длина в норме", "long": "слишком длинно"},
         study="Повторить",
         nothing_to_study="Повторять нечего: все ответы засчитаны.",
         reference_hint="Эталонный ответ на вопрос: /answer и его номер.",
         reference_title="Эталонный ответ",
+        reference_corrected="Эталон этой карточки исправлен по первоисточникам, что именно: /answer",
+        corrected={
+            "interview": "Ответ исправлен по первоисточникам: на интервью он звучал иначе.",
+            "owner_note": "Ответ исправлен по первоисточникам: в твоей заметке было иначе.",
+        },
+        what_was_corrected="Что исправлено",
+        checked_on="Проверено",
+        date_format="%d.%m.%Y",
+        sources_title="Первоисточники",
         card_changed="Карточка изменилась после интервью, ниже её текущий текст.",
         card_gone="Этой карточки в базе больше нет.",
         question_title="Вопрос",
         your_answer="Твой ответ, как он распознан",
         no_answer_given="Ответа не было.",
+        answer_mentions="В ответе встречаются: {}.",
     ),
     "en": Phrases(
         opening="Hello. Let's get started.",
@@ -89,15 +112,28 @@ PHRASES = {
         structure_missing="the story lacks",
         structure_complete="situation, task, action and result are all there",
         no_concrete_result="no concrete result",
+        stance_parts={"direct": "a direct answer to the question", "reasons": "reasons of your own", "concrete": "specifics"},
+        stance_missing="the answer lacks",
+        stance_complete="direct, with reasons and specifics",
         lengths={"short": "too short", "fine": "length is fine", "long": "too long"},
         study="To study",
         nothing_to_study="Nothing to study: every answer was accepted.",
         reference_hint="Reference answer to a question: /answer and its number.",
         reference_title="Reference answer",
+        reference_corrected="The reference answer of this card was corrected against primary sources, see what changed: /answer",
+        corrected={
+            "interview": "The answer was corrected against primary sources: at the interview it was given differently.",
+            "owner_note": "The answer was corrected against primary sources: your note said otherwise.",
+        },
+        what_was_corrected="What was corrected",
+        checked_on="Checked on",
+        date_format="%Y-%m-%d",
+        sources_title="Primary sources",
         card_changed="The card has changed since the interview, its current text is below.",
         card_gone="This card is no longer in the base.",
         question_title="Question",
         your_answer="Your answer as it was recognised",
         no_answer_given="No answer was given.",
+        answer_mentions="The answer mentions: {}.",
     ),
 }

@@ -19,6 +19,7 @@ from content_scraper.interview.claude import ASSESS_EFFORT, ASSESS_MODEL, TURN_E
 from content_scraper.interview.desk import Desk
 from content_scraper.interview.engine import ModelFailed
 from content_scraper.interview.plan import LANGUAGES, InterviewKind
+from content_scraper.interview.selfcheck import Surroundings, check, real_surroundings
 from content_scraper.interview.speech import Ear, SpeechError, Voice
 from content_scraper.interview.storage import SessionStore
 from content_scraper.interview.telegram import API_BASE, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
@@ -164,6 +165,15 @@ def converse(
             )
 
 
+def run_check(data_directory: Path, surroundings: Surroundings, show: Callable[[str], None]) -> int:
+    problems, all_fine = check(data_directory, surroundings)
+    for problem in problems:
+        show(problem)
+    if not problems:
+        show(all_fine)
+    return 1 if problems else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m content_scraper.interview")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -173,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--assess-effort", choices=EFFORTS, default=ASSESS_EFFORT)
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("bot")
+    modes.add_parser("check")
     local = modes.add_parser("local")
     local.add_argument("--kind", choices=[kind.value for kind in InterviewKind], required=True)
     local.add_argument("--language", choices=LANGUAGES, required=True)
@@ -189,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     os.environ.setdefault(HUB_OFFLINE_VARIABLE, "1")
     try:
+        if args.mode == "check":
+            return run_check(args.data_dir, real_surroundings(dict(os.environ)), print)
         if args.mode == "bot":
             run_bot(args)
         else:

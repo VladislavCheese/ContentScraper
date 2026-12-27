@@ -106,10 +106,17 @@ fell_into_common_mistake: true only when the card names a common mistake and the
 
 remark: one or two sentences to the candidate on what to fix in this answer: what was missing, and anything they said on the subject that is factually wrong. An empty string when there is nothing to fix.
 
-delivery: for a question marked behavioural or experience, how the answer was told; null for every other question.
-- story_expected: true when the question asks for an episode from experience, false when it asks for a reason, a preference or an opinion;
-- situation, task, action, result: whether the story has each of these parts; all true when no story is expected;
-- concrete_result: whether it names a concrete outcome, best of all a measurable one; true when no story is expected;
+delivery: for a question marked behavioural or experience, how the answer was told; null for every other question. First choose the form, and choose it from the card alone, its question and key points, before you read the answer:
+- story when the question asks what happened: an episode, a conflict, a mistake, a decision or a piece of work from the candidate's past, as in "tell me about a time", "have you ever", "describe a situation". A question that asks for an episode and for what it taught is a story too.
+- stance when the question asks about motives, preferences, plans, habits or opinions, or what the candidate would do: why they are leaving, what they expect from the next role, how they learn, how they usually work.
+A story is judged by its parts:
+- situation, task, action, result: whether the story has each of them;
+- concrete_result: whether it names a concrete outcome, best of all a measurable one.
+A stance is never measured against those parts. It is judged by three things:
+- direct: the first sentences answer the question that was asked, without a detour;
+- reasons: the candidate says why, with reasons of their own and not with general truths;
+- concrete: something specific backs it: a fact, an example, a number, a named technology or practice.
+Both forms also get:
 - length: short when the answer would take under half a minute to say (about 60 words), long when over two and a half minutes (about 350 words), otherwise fine;
 - remark: one sentence on the delivery, or an empty string.
 
@@ -124,6 +131,22 @@ Write remarks, story_difference and the summary in the language of the interview
 )
 
 _STRING_OR_NULL = {"type": ["string", "null"]}
+
+
+def _delivery_schema(form: str, judged: tuple[str, ...]) -> dict:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["form", *judged, "length", "remark"],
+        "properties": {
+            "form": {"type": "string", "enum": [form]},
+            **{part: {"type": "boolean"} for part in judged},
+            "length": {"type": "string", "enum": [length.value for length in SpokenLength]},
+            "remark": {"type": "string"},
+        },
+    }
+
+
 PHRASE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -157,21 +180,8 @@ ASSESS_SCHEMA = {
                     "delivery": {
                         "anyOf": [
                             {"type": "null"},
-                            {
-                                "type": "object",
-                                "additionalProperties": False,
-                                "required": ["story_expected", "situation", "task", "action", "result", "concrete_result", "length", "remark"],
-                                "properties": {
-                                    "story_expected": {"type": "boolean"},
-                                    "situation": {"type": "boolean"},
-                                    "task": {"type": "boolean"},
-                                    "action": {"type": "boolean"},
-                                    "result": {"type": "boolean"},
-                                    "concrete_result": {"type": "boolean"},
-                                    "length": {"type": "string", "enum": [length.value for length in SpokenLength]},
-                                    "remark": {"type": "string"},
-                                },
-                            },
+                            _delivery_schema("story", ("situation", "task", "action", "result", "concrete_result")),
+                            _delivery_schema("stance", ("direct", "reasons", "concrete")),
                         ]
                     },
                 },
