@@ -1,207 +1,26 @@
-import re
-from datetime import UTC, date, datetime
+from datetime import date
 
 import pytest
-
-from content_scraper.cards import CardKind, Outcome, Verification, load_cards
-from content_scraper.models import (
-    CatalogEntry,
-    FetchedPost,
-    Note,
-    RegistryRow,
-    SoftAnswer,
-    Status,
-    Transcript,
-    TranscriptSegment,
+from test_card_support import (
+    CHANNEL,
+    CONFLICT,
+    CONFLICT_AGAIN,
+    LATER,
+    MAP_EN,
+    MAP_RU,
+    NIL_MAP,
+    SAME,
+    Base,
+    FakeModel,
+    note,
+    soft,
 )
-from content_scraper.pipeline import build_cards
+
+from content_scraper.cards import CardKind, Outcome, Retired, Stage, Verification, load_cards
 from content_scraper.stages import card_prompts as prompts
-from content_scraper.stages.cards import CardBuilder, interview_outcome, language_of, title_outcome
+from content_scraper.stages.cards import interview_outcome, language_of, title_outcome
 from content_scraper.stages.extract import ExtractError
 from content_scraper.store import Store
-
-NOW = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
-LATER = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
-SOURCE = "fake"
-MAP_RU = "Как устроена map в Go?"
-MAP_EN = "How is a map implemented in Go?"
-NIL_MAP = "What happens when you write to a nil map?"
-CONFLICT = "How do you handle a conflict?"
-CONFLICT_AGAIN = "Tell me about a conflict with a colleague."
-SAME = {MAP_RU: "map", MAP_EN: "map", CONFLICT: "conflict", CONFLICT_AGAIN: "conflict"}
-
-
-class FakeModel:
-    def __init__(self):
-        self.calls: list[tuple[str, str]] = []
-        self.same = dict(SAME)
-        self.facts: dict[str, dict] = {}
-        self.follow_ups: dict[str, list[str]] = {}
-        self.said: dict[str, tuple[str | None, str | None]] = {}
-        self.mistake_without_correction = False
-        self.answers_one_card_of_a_batch = False
-        self.fail_on: str | None = None
-
-    def asked(self, prompt: str) -> list[str]:
-        return [request for name, request in self.calls if name == prompt]
-
-    def __call__(self, system_prompt: str, schema: dict, request: str, label: str) -> object:
-        name = {
-            prompts.FACTS_PROMPT: "facts",
-            prompts.DETAILS_PROMPT: "details",
-            prompts.GROUPS_PROMPT: "groups",
-            prompts.SINGLE_PROMPT: "single",
-            prompts.MERGED_PROMPT: "merged",
-            prompts.BEHAVIOURAL_PROMPT: "behavioural",
-        }[system_prompt]
-        if name == self.fail_on:
-            raise ExtractError(f"{label}: the model is down")
-        self.calls.append((name, request))
-        return getattr(self, f"_{name}")(request)
-
-    def _facts(self, request: str) -> dict:
-        posts = []
-        for number, title in re.findall(r'<post number="(\d+)">\nTitle: (.*)\n', request):
-            told = {"company": None, "stage": "technical", "outcome": "unknown", "candidate": "author"}
-            posts.append({"number": int(number), **told, **self.facts.get(title, {})})
-        return {"posts": posts}
-
-    def _details(self, request: str) -> dict:
-        technical = re.search(r"<technical_questions>\n(.*?)\n?</technical_questions>", request, re.S).group(1)
-        return {
-            "technical": [
-                {"number": int(number), "follow_ups": self.follow_ups.get(question, [])}
-                for number, question in re.findall(r"^(\d+)\. (.*)$", technical, re.M)
-            ],
-            "behavioural": [
-                {
-                    "number": int(number),
-                    "found": True,
-                    "answer": self.said.get(question, (f"I said something about: {question}", None))[0],
-                    "missing": self.said.get(question, (None, None))[1],
-                    "follow_ups": self.follow_ups.get(question, []),
-                }
-                for number, question in re.findall(r'<question number="(\d+)">\nQuestion: (.*)\n', request)
-            ],
-        }
-
-    def _groups(self, request: str) -> dict:
-        numbers_by_meaning: dict[str, list[int]] = {}
-        for number, question in re.findall(r"^(\d+)\. (?:\[.*?\] )?(.*)$", request, re.M):
-            numbers_by_meaning.setdefault(self.same.get(question, question), []).append(int(number))
-        return {"groups": [numbers for numbers in numbers_by_meaning.values() if len(numbers) > 1]}
-
-    def _technical_fields(self, section: str) -> dict:
-        offered = re.search(r"<follow_ups>\n(.*?)\n</follow_ups>", section, re.S)
-        has_correction = "\nCorrection: " in section
-        return {
-            "kind": "theory",
-            "subtopic": "Map" if "Topic: Go" in section else None,
-            "key_points": ["first point", "second point", "third point"],
-            "follow_ups": list(range(1, len(offered.group(1).splitlines()) + 1)) if offered else [],
-            "common_mistake": "A wrong belief." if has_correction or self.mistake_without_correction else None,
-            "terms": [{"name": "bucket", "explanation": "A group of slots."}],
-        }
-
-    def _single(self, request: str) -> dict:
-        cards = [
-            {"number": int(number), **self._technical_fields(section)}
-            for number, section in re.findall(r'<card number="(\d+)">\n(.*?)\n</card>', request, re.S)
-        ]
-        return {"cards": cards[:1] if self.answers_one_card_of_a_batch else cards}
-
-    def _merged(self, request: str) -> dict:
-        cards = []
-        for number, section in re.findall(r'<card number="(\d+)">\n(.*?)\n</card>', request, re.S):
-            language = re.search(r"Language of the card: (\w+)", section).group(1)
-            cards.append(
-                {
-                    "number": int(number),
-                    "question": f"Merged question in {language}?",
-                    "answer": "One answer for all the notes.",
-                    "contradiction": "The notes disagree on the bucket size." if "DISAGREES" in section else None,
-                    **self._technical_fields(section),
-                }
-            )
-        return {"cards": cards}
-
-    def _behavioural(self, request: str) -> dict:
-        cards = []
-        for number, section in re.findall(r'<card number="(\d+)">\n(.*?)\n</card>', request, re.S):
-            eligible = re.findall(r'<answer number="(\d+)" candidate="\w+" eligible="yes">', section)
-            cards.append(
-                {
-                    "number": int(number),
-                    "question": re.search(r"Question: (.*)", section).group(1),
-                    "base": int(eligible[-1]) if eligible else None,
-                    "subtopic": "Conflict and disagreement",
-                    "key_points": ["names one real case", "says what they did", "gives the outcome"],
-                    "follow_ups": [],
-                    "common_mistake": "No result." if "\nMissing: " in section else None,
-                }
-            )
-        return {"cards": cards}
-
-
-class Base:
-    def __init__(self, store: Store):
-        self.store = store
-        self.rows: list[RegistryRow] = []
-
-    def interview(
-        self,
-        slug: str,
-        day: str,
-        *,
-        title: str | None = None,
-        notes: tuple[Note, ...] = (),
-        soft: tuple[SoftAnswer, ...] = (),
-        text: str = "A post.",
-    ) -> None:
-        entry = CatalogEntry(
-            source=SOURCE,
-            external_id=slug,
-            title=title or f"Interview {slug}",
-            published_on=date.fromisoformat(day),
-            tags=("интервью",),
-            url=f"https://example.test/posts/{slug}",
-            access_level="member",
-        )
-        self.store.save_post(
-            SOURCE,
-            FetchedPost(
-                external_id=slug,
-                title=entry.title,
-                has_access=True,
-                text=text,
-                media=(),
-                signed_query="",
-                skipped_block_types=(),
-            ),
-        )
-        self.store.save_transcripts(
-            SOURCE, slug, (Transcript(media_id="v", language="en", segments=(TranscriptSegment(0.0, 1.0, "speech"),)),)
-        )
-        if notes:
-            self.store.save_notes(SOURCE, slug, notes)
-        if soft:
-            self.store.save_soft_answers(SOURCE, slug, soft)
-        self.rows = [row for row in self.rows if row.entry.external_id != slug]
-        self.rows.append(RegistryRow(entry=entry, status=Status.PUBLISHED, media_count=1, text_chars=len(text)))
-
-    def build(self, model: FakeModel, *, regroup: bool = False, now: datetime = NOW):
-        return build_cards(self.rows, CardBuilder(model, self.store, workers=1), self.store, regroup, now)
-
-    def cards(self):
-        return {card.question: card for card in load_cards(self.store.cards_path).cards}
-
-
-def note(question: str, topic: str = "Go", answer: str = "The answer.", correction: str | None = None) -> Note:
-    return Note(topic=topic, question=question, answer=answer, correction=correction)
-
-
-def soft(question: str) -> SoftAnswer:
-    return SoftAnswer(question=question, answer="A recorded answer.", advice=None)
 
 
 @pytest.fixture
@@ -223,6 +42,7 @@ def test_one_note_becomes_a_card_that_keeps_its_question_and_answer(base, model)
     assert (card.id, card.question, card.answer) == ("q-0001", NIL_MAP, "It panics.")
     assert (card.kind, card.topic, card.subtopic, card.language) == (CardKind.THEORY, "Go", "Map", "en")
     assert card.key_points == ("first point", "second point", "third point")
+    assert card.bonus_points == ("a detail for a strong answer",)
     assert card.terms[0].name == "bucket"
     assert (card.verification, card.sources, card.common_mistake) == (Verification.UNCHECKED, (), None)
     assert [occurrence.post_id for occurrence in card.occurrences] == ["alpha"]
@@ -274,14 +94,14 @@ def test_a_new_interview_keeps_the_existing_ids_and_asks_only_about_what_is_new(
     before = {card.id: card for card in load_cards(base.store.cards_path).cards}
     model.calls.clear()
 
-    base.interview("beta", "2026-04-10", notes=(note(MAP_EN), note("What is a channel in Go?")))
+    base.interview("beta", "2026-04-10", notes=(note(MAP_EN), note(CHANNEL)))
     run = base.build(model)
 
     after = {card.id: card for card in load_cards(base.store.cards_path).cards}
     assert run.new_ids == ("q-0003",)
     assert after["q-0002"] == before["q-0002"]
     assert [occurrence.post_id for occurrence in after["q-0001"].occurrences] == ["alpha", "beta"]
-    assert after["q-0003"].question == "What is a channel in Go?"
+    assert after["q-0003"].question == CHANNEL
     (facts_request,) = model.asked("facts")
     assert "Interview beta" in facts_request and "Interview alpha" not in facts_request
     (single_request,) = model.asked("single")
@@ -345,7 +165,7 @@ def test_the_interview_facts_reach_every_occurrence(base, model):
     base.build(model)
 
     (occurrence,) = base.cards()[NIL_MAP].occurrences
-    assert (occurrence.company, occurrence.stage, occurrence.outcome) == ("Exness", "system design", Outcome.REJECTED)
+    assert (occurrence.company, occurrence.stage, occurrence.outcome) == ("Exness", Stage.SYSTEM_DESIGN, Outcome.REJECTED)
     assert occurrence.asked_on == date(2026, 3, 10)
     assert occurrence.url == "https://example.test/posts/alpha"
 
@@ -379,7 +199,7 @@ def test_a_common_mistake_needs_a_correction_and_the_accepted_cards_are_not_aske
     base.interview(
         "alpha",
         "2026-03-10",
-        notes=(note(NIL_MAP, correction="Said that the write returns an error."), note("What is a channel in Go?")),
+        notes=(note(NIL_MAP, correction="Said that the write returns an error."), note(CHANNEL)),
     )
     model.mistake_without_correction = True
 
@@ -394,11 +214,11 @@ def test_a_common_mistake_needs_a_correction_and_the_accepted_cards_are_not_aske
     assert NIL_MAP not in single_request
     cards = base.cards()
     assert cards[NIL_MAP].common_mistake == "A wrong belief."
-    assert cards["What is a channel in Go?"].common_mistake is None
+    assert cards[CHANNEL].common_mistake is None
 
 
 def test_a_batch_answered_in_part_keeps_what_was_answered(base, model):
-    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note("What is a channel in Go?")))
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL)))
     model.answers_one_card_of_a_batch = True
 
     with pytest.raises(ExtractError, match="no entry in the model reply"):
@@ -409,7 +229,7 @@ def test_a_batch_answered_in_part_keeps_what_was_answered(base, model):
     base.build(model)
 
     (single_request,) = model.asked("single")
-    assert NIL_MAP not in single_request and "What is a channel in Go?" in single_request
+    assert NIL_MAP not in single_request and CHANNEL in single_request
     assert len(load_cards(base.store.cards_path).cards) == 2
 
 
@@ -425,11 +245,11 @@ def test_an_interrupted_run_resumes_without_paying_twice(base, model):
     model.fail_on = None
     base.build(model)
 
-    assert [name for name, _ in model.calls[finished:]] == ["merged"]
+    assert [name for name, _ in model.calls[finished:]] == ["merged", "duplicates"]
     assert {card.id for card in load_cards(base.store.cards_path).cards} == {"q-0001", "q-0002"}
 
 
-def test_a_behavioural_card_carries_one_candidate_answer_word_for_word(base, model):
+def test_a_behavioural_card_carries_the_retelling_of_one_candidate_unchanged(base, model):
     model.facts["Club call"] = {"candidate": "several"}
     model.said[CONFLICT] = ("Situation: a real case of the author.", "No figures in the result.")
     model.said[CONFLICT_AGAIN] = ("Situation: a longer case of another person.", None)
@@ -442,6 +262,7 @@ def test_a_behavioural_card_carries_one_candidate_answer_word_for_word(base, mod
     assert card.kind is CardKind.BEHAVIOURAL
     assert (card.topic, card.subtopic, card.language) == (prompts.BEHAVIOURAL_TOPIC, "Conflict and disagreement", "en")
     assert card.answer == "Situation: a real case of the author."
+    assert (card.answer_post_id, card.answer_by_author) == ("alpha", True)
     assert card.common_mistake == "No result."
     assert card.terms == ()
     assert [occurrence.post_id for occurrence in card.occurrences] == ["alpha", "club"]
@@ -459,6 +280,7 @@ def test_a_behavioural_question_nobody_answered_gets_no_invented_answer(base, mo
 
     (card,) = load_cards(base.store.cards_path).cards
     assert card.answer == prompts.NO_ANSWER_GIVEN
+    assert (card.answer_post_id, card.answer_by_author) == (None, None)
     assert card.key_points == ("names one real case", "says what they did", "gives the outcome")
 
 
@@ -470,6 +292,182 @@ def test_behavioural_and_technical_questions_never_share_a_card(base, model):
 
     assert len(load_cards(base.store.cards_path).cards) == 2
     assert model.asked("groups") == []
+
+
+def test_a_card_separates_what_an_answer_must_contain_from_what_makes_it_strong(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),))
+    model.fields[NIL_MAP] = {"key_points": ["one", "two", "three", "four", "five"], "bonus_points": []}
+
+    with pytest.raises(ExtractError, match="5 key points"):
+        base.build(model)
+
+    model.fields[NIL_MAP] = {"key_points": ["it panics", "a read returns the zero value"], "bonus_points": ["It  Panics"]}
+    with pytest.raises(ExtractError, match="listed twice"):
+        base.build(model)
+
+    model.fields[NIL_MAP] = {"key_points": ["it panics"], "bonus_points": []}
+    with pytest.raises(ExtractError, match="1 key points"):
+        base.build(model)
+
+    model.fields[NIL_MAP] = {"key_points": ["it panics", "a read is fine"], "bonus_points": ["1", "2", "3", "4", "5"]}
+    with pytest.raises(ExtractError, match="5 bonus points"):
+        base.build(model)
+
+
+@pytest.mark.parametrize(("candidate", "by_author"), [("author", True), ("other", False), ("several", False), ("unknown", None)])
+def test_a_card_from_one_interview_says_whose_answer_it_rests_on(base, model, candidate, by_author):
+    model.facts["Interview alpha"] = {"candidate": candidate}
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),))
+
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert (card.answer_post_id, card.answer_by_author) == ("alpha", by_author)
+
+
+def test_an_answer_written_from_several_interviews_names_no_single_post(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(MAP_RU),))
+    base.interview("beta", "2026-04-10", notes=(note(MAP_EN),))
+
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert (card.answer_post_id, card.answer_by_author) == (None, None)
+
+
+def test_an_answer_written_from_several_notes_stays_as_short_as_one_note(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(MAP_RU),))
+    base.interview("beta", "2026-04-10", notes=(note(MAP_EN),))
+    wordy = " ".join(["word"] * (prompts.ANSWER_WORDS_LIMIT + 1))
+    model.fields[MAP_RU] = {"answer": wordy}
+
+    with pytest.raises(ExtractError, match="151 words"):
+        base.build(model)
+
+    model.fields[MAP_RU] = {"answer": f"Short.\n\n```go\n{wordy}\n```"}
+    base.build(model)
+    model.fields[MAP_RU] = {"answer": wordy, "kind": "code"}
+    base.build(model)
+
+    assert len(load_cards(base.store.cards_path).cards) == 1
+
+
+def test_every_card_has_a_subtopic_and_a_topic_without_a_list_is_refused(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP, topic="Rust"),))
+
+    with pytest.raises(ExtractError, match="'Rust' has no list of subtopics"):
+        base.build(model)
+
+    assert all(prompts.SUBTOPICS[topic] for topic in prompts.SUBTOPICS)
+
+
+def test_one_term_has_one_explanation_on_every_card_of_a_language(base, model):
+    model.fields[NIL_MAP] = {"terms": [{"name": "Bucket", "explanation": "Eight slots that share the low bits of the hash."}]}
+    model.fields[CHANNEL] = {"terms": [{"name": "bucket", "explanation": "A group of slots."}]}
+    model.fields[MAP_RU] = {"terms": [{"name": "bucket", "explanation": "Группа из восьми ячеек."}]}
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL), note(MAP_RU)))
+
+    base.build(model)
+
+    cards = base.cards()
+    assert cards[NIL_MAP].terms == cards[CHANNEL].terms
+    assert cards[CHANNEL].terms[0].explanation == "Eight slots that share the low bits of the hash."
+    assert cards[MAP_RU].terms[0].explanation == "Группа из восьми ячеек."
+
+
+def test_cards_of_one_subtopic_found_to_be_one_question_are_merged_under_the_older_id(base, model):
+    model.same = {}
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(MAP_RU)))
+    base.interview("beta", "2026-04-10", notes=(note(MAP_EN),))
+    base.build(model)
+    assert set(base.by_id()) == {"q-0001", "q-0002", "q-0003"}
+
+    model.same_cards = {MAP_RU: "map", MAP_EN: "map"}
+    base.interview("gamma", "2026-05-10", notes=(note(CHANNEL),))
+    run = base.build(model)
+
+    cards = base.by_id()
+    assert set(cards) == {"q-0001", "q-0002", "q-0004"}
+    assert [occurrence.post_id for occurrence in cards["q-0002"].occurrences] == ["alpha", "beta"]
+    assert cards["q-0002"].question == "Merged question in en?"
+    assert (run.new_ids, run.retired_ids) == (("q-0004",), ("q-0003",))
+    assert load_cards(base.store.cards_path).retired == (Retired(id="q-0003", successor="q-0002"),)
+
+    asked = len(model.calls)
+    again = base.build(model, now=LATER)
+    assert len(model.calls) == asked
+    assert (again.retired_ids, again.file_rewritten) == ((), False)
+
+
+def test_a_card_that_vanished_is_not_listed_as_retired_in_the_file(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL)))
+    base.build(model)
+
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),))
+    run = base.build(model)
+
+    assert run.retired_ids == ("q-0002",)
+    assert load_cards(base.store.cards_path).retired == ()
+    assert base.store.load_card_ledger().retired == {"q-0002": None}
+
+
+def test_a_file_of_the_previous_contract_is_written_anew(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),))
+    base.store.cards_path.parent.mkdir(parents=True, exist_ok=True)
+    base.store.cards_path.write_text('{"version": 1, "generated_at": "2026-12-27T00:00:00Z", "cards": []}', encoding="utf-8")
+
+    run = base.build(model)
+
+    assert run.file_rewritten
+    assert len(load_cards(base.store.cards_path).cards) == 1
+
+
+def test_the_file_carries_the_order_of_subtopics_from_the_configuration(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),))
+
+    base.build(model)
+
+    outline = {item.topic: item.subtopics for item in load_cards(base.store.cards_path).outline}
+    assert outline == prompts.SUBTOPICS
+    go = outline["Go"]
+    assert go.index("Типы, структуры и интерфейсы") < go.index("Горутины и планировщик") < go.index("Каналы")
+    assert go.index("Каналы") < go.index("Профилирование и производительность")
+    databases = outline["Базы данных / PostgreSQL / NoSQL"]
+    assert databases.index("Транзакции и блокировки") < databases.index("Шардирование и репликация")
+
+
+def test_a_behavioural_answer_that_misses_a_must_have_says_so_in_the_common_mistake(base, model):
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),))
+    model.fields[CONFLICT] = {"unmet": [3]}
+
+    with pytest.raises(ExtractError, match=r"misses key points \[3\]"):
+        base.build(model)
+
+    model.fields[CONFLICT] = {"unmet": [4], "common_mistake": "No outcome."}
+    with pytest.raises(ExtractError, match="not among its 3"):
+        base.build(model)
+
+    model.fields[CONFLICT] = {"unmet": [3], "common_mistake": "The story has no outcome."}
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert card.common_mistake == "The story has no outcome."
+    assert card.bonus_points == ("gives a figure",)
+
+
+def test_a_retelling_that_repeats_the_transcript_is_refused(base, model):
+    spoken = "well i went to my manager and told him that the deadline was not realistic at all"
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),), speech=spoken)
+    model.said[CONFLICT] = ("Action: I went to my manager and told him that the deadline was not realistic.", None)
+
+    with pytest.raises(ExtractError, match="repeats 10 words of the transcript in a row"):
+        base.build(model)
+
+    model.said[CONFLICT] = ("Action: I raised the unrealistic deadline with my manager.", None)
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert card.answer == "Action: I raised the unrealistic deadline with my manager."
 
 
 @pytest.mark.parametrize(

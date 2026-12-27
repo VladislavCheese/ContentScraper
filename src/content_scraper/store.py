@@ -4,13 +4,23 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from content_scraper.cards import CARDS_FILE, Card, load_cards, save_cards
+from content_scraper.cards import (
+    CARDS_FILE,
+    CARDS_VERSION,
+    Card,
+    CardFile,
+    Retired,
+    TopicOutline,
+    load_cards,
+    save_cards,
+)
 from content_scraper.models import FetchedPost, Note, SoftAnswer, SoftQuestion, Transcript, TranscriptSegment
 from content_scraper.stages.card_ids import EMPTY_LEDGER, Ledger
 
 SOFT_QUESTIONS_FILE = "soft_questions.json"
 CARD_LEDGER_FILE = "cards_ledger.json"
 CARD_REPLIES_DIR = "cards_cache"
+OWNER_PAGES_DIR = "owner_notes"
 CARD_LEDGER_VERSION = 1
 
 
@@ -83,15 +93,36 @@ class Store:
     def cards_path(self) -> Path:
         return self._root / CARDS_FILE
 
-    def stored_cards(self) -> tuple[Card, ...] | None:
+    def stored_card_file(self) -> CardFile | None:
         if not self.cards_path.exists():
             return None
-        return load_cards(self.cards_path).cards
+        if json.loads(self.cards_path.read_text(encoding="utf-8"))["version"] != CARDS_VERSION:
+            return None
+        return load_cards(self.cards_path)
 
-    def save_cards(self, cards: tuple[Card, ...], generated_at: datetime) -> None:
+    def save_cards(
+        self,
+        cards: tuple[Card, ...],
+        retired: tuple[Retired, ...],
+        outline: tuple[TopicOutline, ...],
+        generated_at: datetime,
+    ) -> None:
         unfinished = self.cards_path.with_suffix(".unfinished")
-        save_cards(unfinished, cards, generated_at)
+        save_cards(unfinished, cards, retired, outline, generated_at)
         os.replace(unfinished, self.cards_path)
+
+    def load_owner_page(self, page_id: str) -> dict | None:
+        path = self._root / OWNER_PAGES_DIR / f"{page_id}.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def save_owner_page(self, page_id: str, snapshot: dict) -> None:
+        path = self._root / OWNER_PAGES_DIR / f"{page_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        unfinished = path.with_suffix(".unfinished")
+        unfinished.write_text(json.dumps(snapshot, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(unfinished, path)
 
     def load_card_ledger(self) -> Ledger:
         path = self._root / CARD_LEDGER_FILE

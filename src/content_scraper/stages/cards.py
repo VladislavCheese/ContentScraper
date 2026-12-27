@@ -1,22 +1,47 @@
 import hashlib
 import json
 import logging
+import re
 import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
-from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Term, Verification
+from content_scraper.cards import (
+    MAX_BONUS_POINTS,
+    MAX_KEY_POINTS,
+    MIN_KEY_POINTS,
+    Card,
+    CardKind,
+    Occurrence,
+    Origin,
+    Outcome,
+    Stage,
+    Term,
+    Verification,
+)
 from content_scraper.models import CatalogEntry, Note, SoftAnswer, Transcript
 from content_scraper.stages import card_prompts as prompts
 from content_scraper.stages.extract import ExtractError, _overlapping_parts, _question_key, _transcript_lines
+from content_scraper.stages.owner_notes import (
+    OwnerBlock,
+    OwnerPage,
+    OwnerSection,
+    has_content,
+    headings,
+    note_url,
+    rendered,
+    sections,
+)
 
 TECHNICAL_POOL = "tech"
 BEHAVIOURAL_POOL = "soft"
+OWNER_POOL = "own"
+OWNER_QUESTION_POOL = "ownq"
 RUSSIAN = "ru"
 ENGLISH = "en"
 KEY_DIGEST_CHARS = 12
@@ -24,6 +49,15 @@ FACTS_BATCH = 80
 SINGLE_BATCH = 8
 MERGED_BATCH = 5
 BEHAVIOURAL_BATCH = 6
+OWNER_BATCH = 6
+OWNER_BATCH_CHARS = 14_000
+AUTHOR = "author"
+UNKNOWN_CANDIDATE = "unknown"
+WORD = re.compile(r"\w+")
+FENCED_CODE = re.compile(r"```.*?```", re.DOTALL)
+WORDED_KINDS = (CardKind.THEORY, CardKind.EXPERIENCE)
+QUESTION_MARK = "?"
+QUESTION_END = " \t-–—:?"
 DETAILS_PART_CHARS = 150_000
 DETAILS_OVERLAP_CHARS = 6_000
 CANDIDATE_RANK = {"author": 0, "unknown": 1, "other": 2, "several": 2}
@@ -60,7 +94,7 @@ class AskedSoft:
 @dataclass(frozen=True)
 class InterviewFacts:
     company: str | None
-    stage: str | None
+    stage: Stage | None
     outcome: Outcome
     candidate: str
 
@@ -96,6 +130,7 @@ class GroupItem:
 class TechnicalDraft:
     card_id: str
     notes: tuple[AskedNote, ...]
+    candidates: tuple[str, ...]
     follow_ups: tuple[str, ...]
     occurrences: tuple[Occurrence, ...]
 
@@ -119,6 +154,28 @@ class BehaviouralDraft:
 class TechnicalCards:
     cards: tuple[Card, ...]
     contradictions: dict[str, str]
+
+
+@dataclass(frozen=True)
+class OwnerNote:
+    keys: tuple[str, ...]
+    page_id: str
+    url: str
+    kind: CardKind
+    topic: str
+    subtopic: str
+    language: str
+    question: str
+    answer: str
+    key_points: tuple[str, ...]
+    bonus_points: tuple[str, ...]
+    terms: tuple[Term, ...]
+
+
+@dataclass(frozen=True)
+class OwnerNotes:
+    notes: tuple[OwnerNote, ...]
+    skipped_blocks: dict[str, int]
 
 
 class _Strict(BaseModel):
@@ -175,8 +232,9 @@ class _TermReply(_Strict):
 
 class _SingleReply(_Strict):
     kind: Literal["theory", "code", "design", "experience"]
-    subtopic: str | None
+    subtopic: str
     key_points: list[str]
+    bonus_points: list[str]
     follow_ups: list[int]
     common_mistake: str | None
     terms: list[_TermReply]
@@ -191,10 +249,28 @@ class _MergedReply(_SingleReply):
 class _BehaviouralReply(_Strict):
     question: str
     base: int | None
-    subtopic: str | None
+    unmet: list[int]
+    subtopic: str
     key_points: list[str]
+    bonus_points: list[str]
     follow_ups: list[int]
     common_mistake: str | None
+
+
+class _OwnerNoteReply(_Strict):
+    question_block: int
+    answer_from: int
+    answer_to: int
+    question: str
+    kind: Literal["theory", "code", "design", "experience", "behavioural"]
+    subtopic: str
+    key_points: list[str]
+    bonus_points: list[str]
+    terms: list[_TermReply]
+
+
+class _OwnerSectionReply(_Strict):
+    notes: list[_OwnerNoteReply]
 
 
 def note_key(pool: str, post_id: str, question: str) -> str:
@@ -248,6 +324,60 @@ def card_language(languages_by_post: dict[str, str]) -> str:
     return RUSSIAN if counts[RUSSIAN] > counts[ENGLISH] else ENGLISH
 
 
+def by_author(candidate: str) -> bool | None:
+    if candidate == UNKNOWN_CANDIDATE:
+        return None
+    return candidate == AUTHOR
+
+
+def topic_subtopics(pages: Sequence[OwnerPage]) -> dict[str, tuple[str, ...]]:
+    known = dict(prompts.SUBTOPICS)
+    for page in pages:
+        if page.title == page.topic and page.topic not in known:
+            own = tuple(heading for heading in headings(page) if heading not in prompts.OWNER_SERVICE_HEADINGS)
+            if own:
+                known[page.topic] = own
+    return known
+
+
+def with_one_explanation_per_term(cards: Sequence[Card]) -> tuple[Card, ...]:
+    first: dict[tuple[str, str], Term] = {}
+    for card in sorted(cards, key=lambda card: card.id):
+        for term in card.terms:
+            first.setdefault((card.language, term.name.casefold()), term)
+    return tuple(
+        card.model_copy(update={"terms": tuple(first[card.language, term.name.casefold()] for term in card.terms)})
+        for card in cards
+    )
+
+
+def owner_cards(notes: Sequence[OwnerNote], identifiers: Sequence[str]) -> tuple[Card, ...]:
+    return tuple(
+        Card(
+            id=card_id,
+            origin=Origin.OWNER_NOTE,
+            kind=note.kind,
+            topic=note.topic,
+            subtopic=note.subtopic,
+            language=note.language,
+            question=note.question,
+            answer=note.answer,
+            answer_post_id=None,
+            answer_by_author=None,
+            key_points=note.key_points,
+            bonus_points=note.bonus_points,
+            follow_ups=(),
+            common_mistake=None,
+            terms=note.terms,
+            verification=Verification.UNCHECKED,
+            sources=(),
+            occurrences=(),
+            note_url=note.url,
+        )
+        for note, card_id in zip(notes, identifiers, strict=True)
+    )
+
+
 class CardBuilder:
     def __init__(self, ask: Ask, cache: ReplyCache, *, workers: int):
         self._ask = ask
@@ -277,7 +407,7 @@ class CardBuilder:
         return {
             post_id: InterviewFacts(
                 company=reply.company,
-                stage=reply.stage,
+                stage=None if reply.stage is None else Stage(reply.stage),
                 outcome=interview_outcome(titles[post_id], Outcome(reply.outcome)),
                 candidate=reply.candidate,
             )
@@ -331,7 +461,7 @@ class CardBuilder:
                 units = self._merged_by_model(units, by_key, position, "groups across topics")
         return sorted(units, key=lambda unit: position[unit[0]])
 
-    def technical(self, drafts: Sequence[TechnicalDraft]) -> TechnicalCards:
+    def technical(self, drafts: Sequence[TechnicalDraft], subtopics_by_topic: Mapping[str, tuple[str, ...]]) -> TechnicalCards:
         by_id = {draft.card_id: draft for draft in drafts}
         topics = {draft.card_id: _majority([asked.note.topic for asked in draft.notes]) for draft in drafts}
         languages = {
@@ -344,7 +474,7 @@ class CardBuilder:
         }
         replies: dict[str, _SingleReply] = {}
         for topic in dict.fromkeys(topics.values()):
-            subtopics = prompts.SUBTOPICS.get(topic, ())
+            subtopics = _subtopics(subtopics_by_topic, topic)
             of_topic = [draft for draft in drafts if topics[draft.card_id] == topic]
             for several, model, prompt, schema, batch_size in (
                 (False, _SingleReply, prompts.SINGLE_PROMPT, prompts.single_schema(subtopics), SINGLE_BATCH),
@@ -377,10 +507,12 @@ class CardBuilder:
             reply = replies[card_id]
             if isinstance(reply, _MergedReply):
                 question, answer = reply.question, reply.answer
+                answer_post_id, answer_by_author = None, None
                 if reply.contradiction is not None:
                     contradictions[card_id] = reply.contradiction
             else:
                 question, answer = draft.notes[0].note.question, draft.notes[0].note.answer
+                answer_post_id, answer_by_author = draft.notes[0].post_id, by_author(draft.candidates[0])
             cards.append(
                 Card(
                     id=card_id,
@@ -391,7 +523,10 @@ class CardBuilder:
                     language=languages[card_id],
                     question=question,
                     answer=answer,
+                    answer_post_id=answer_post_id,
+                    answer_by_author=answer_by_author,
                     key_points=tuple(reply.key_points),
+                    bonus_points=tuple(reply.bonus_points),
                     follow_ups=tuple(draft.follow_ups[number - 1] for number in reply.follow_ups),
                     common_mistake=reply.common_mistake,
                     terms=tuple(Term(name=term.name, explanation=term.explanation) for term in reply.terms),
@@ -421,7 +556,7 @@ class CardBuilder:
         cards = []
         for draft in drafts:
             reply = replies[draft.card_id]
-            answer = prompts.NO_ANSWER_GIVEN if reply.base is None else draft.answers[reply.base - 1].given.answer
+            base = None if reply.base is None else draft.answers[reply.base - 1]
             cards.append(
                 Card(
                     id=draft.card_id,
@@ -431,8 +566,11 @@ class CardBuilder:
                     subtopic=reply.subtopic,
                     language=ENGLISH,
                     question=reply.question,
-                    answer=answer,
+                    answer=prompts.NO_ANSWER_GIVEN if base is None else base.given.answer,
+                    answer_post_id=None if base is None else base.asked.post_id,
+                    answer_by_author=None if base is None else by_author(base.candidate),
                     key_points=tuple(reply.key_points),
+                    bonus_points=tuple(reply.bonus_points),
                     follow_ups=tuple(draft.follow_ups[number - 1] for number in reply.follow_ups),
                     common_mistake=reply.common_mistake,
                     terms=(),
@@ -444,6 +582,90 @@ class CardBuilder:
             )
         return tuple(cards)
 
+    def owner_notes(self, pages: Sequence[OwnerPage], subtopics_by_topic: Mapping[str, tuple[str, ...]]) -> OwnerNotes:
+        of_page = {page.page_id: sections(page) for page in pages}
+        by_key = {section.key: section for found in of_page.values() for section in found}
+        replies: dict[str, _OwnerSectionReply] = {}
+        for topic in dict.fromkeys(section.topic for section in by_key.values()):
+            subtopics = _subtopics(subtopics_by_topic, topic)
+            replies.update(
+                self._answered(
+                    prompt=prompts.OWNER_PROMPT,
+                    schema=prompts.owner_schema(subtopics),
+                    list_name="sections",
+                    tag="section",
+                    model=_OwnerSectionReply,
+                    sections={key: _owner_section(section) for key, section in by_key.items() if section.topic == topic},
+                    batch_size=OWNER_BATCH,
+                    batch_chars=OWNER_BATCH_CHARS,
+                    label=f"owner notes of {topic}",
+                    preface=_subtopics_preface(topic, subtopics),
+                    check=lambda key, reply, subtopics=subtopics: _check_owner(by_key[key], reply, subtopics),
+                )
+            )
+        notes: list[OwnerNote] = []
+        skipped: dict[str, int] = {}
+        for page in pages:
+            used: set[str] = set()
+            skipped[page.page_id] = 0
+            for section in of_page[page.page_id]:
+                worded = _worded(section.blocks)
+                taken: set[int] = set()
+                for reply in sorted(replies[section.key].notes, key=lambda reply: reply.question_block):
+                    question_key = note_key(OWNER_QUESTION_POOL, page.page_id, reply.question)
+                    asked = worded[reply.question_block - 1]
+                    answer = _owner_answer(worded, reply)
+                    notes.append(
+                        OwnerNote(
+                            keys=(f"{OWNER_POOL}:{asked.id}", *(() if question_key in used else (question_key,))),
+                            page_id=page.page_id,
+                            url=note_url(page.page_id, asked.id),
+                            kind=CardKind(reply.kind),
+                            topic=section.topic,
+                            subtopic=reply.subtopic,
+                            language=language_of(f"{reply.question} {answer}"),
+                            question=reply.question,
+                            answer=answer,
+                            key_points=tuple(reply.key_points),
+                            bonus_points=tuple(reply.bonus_points),
+                            terms=tuple(Term(name=term.name, explanation=term.explanation) for term in reply.terms),
+                        )
+                    )
+                    used.add(question_key)
+                    taken.update(range(reply.question_block, reply.answer_to + 1))
+                skipped[page.page_id] += sum(
+                    1 for number, block in enumerate(worded, start=1) if number not in taken and has_content(block)
+                )
+        return OwnerNotes(notes=tuple(notes), skipped_blocks=skipped)
+
+    def duplicates(self, cards: Sequence[Card]) -> list[tuple[str, ...]]:
+        buckets: dict[tuple[str, str], list[Card]] = {}
+        for card in sorted(cards, key=lambda card: card.id):
+            buckets.setdefault((card.topic, card.subtopic), []).append(card)
+        compared = [
+            (place, bucket)
+            for place, bucket in buckets.items()
+            if len(bucket) > 1 and any(card.origin is Origin.INTERVIEW for card in bucket)
+        ]
+        jobs = [
+            (lambda place=place, bucket=bucket: self._same_cards(bucket, f"duplicates in {place[0]}, {place[1]}"))
+            for place, bucket in compared
+        ]
+        return [group for groups in self._in_parallel(jobs) for group in groups]
+
+    def _same_cards(self, bucket: Sequence[Card], label: str) -> list[tuple[str, ...]]:
+        request = _duplicates_request(bucket)
+        key = _cache_key(prompts.DUPLICATES_PROMPT, prompts.GROUPS_SCHEMA, request)
+        cached = self._cache.cached_reply(key)
+        if cached is not None:
+            reply = _validated(_GroupsReply, cached, label)
+        else:
+            asked = self._asked(prompts.DUPLICATES_PROMPT, prompts.GROUPS_SCHEMA, request, label)
+            reply = _validated(_GroupsReply, asked, label)
+            _check_groups(reply, len(bucket), label)
+            self._cache.save_reply(key, reply.model_dump())
+        return [tuple(bucket[number - 1].id for number in group) for group in reply.groups]
+
     def _details_job(self, recording: Recording, request: str, label: str) -> Callable[[], _DetailsReply]:
         def job() -> _DetailsReply:
             key = _cache_key(prompts.DETAILS_PROMPT, prompts.DETAILS_SCHEMA, request)
@@ -453,6 +675,7 @@ class CardBuilder:
             reply = _validated(_DetailsReply, self._asked(prompts.DETAILS_PROMPT, prompts.DETAILS_SCHEMA, request, label), label)
             _check_numbers([item.number for item in reply.technical], len(recording.notes), label)
             _check_numbers([item.number for item in reply.behavioural], len(recording.soft), label)
+            _check_retold(recording, reply, label)
             self._cache.save_reply(key, reply.model_dump())
             return reply
 
@@ -482,11 +705,7 @@ class CardBuilder:
             reply = _validated(_GroupsReply, cached, label)
         else:
             reply = _validated(_GroupsReply, self._asked(prompts.GROUPS_PROMPT, prompts.GROUPS_SCHEMA, request, label), label)
-            numbers = [number for group in reply.groups for number in group]
-            if any(len(group) < 2 for group in reply.groups) or len(numbers) != len(set(numbers)):
-                raise ExtractError(f"{label}: a group needs two or more numbers and a number belongs to one group")
-            if any(not 1 <= number <= len(units) for number in numbers):
-                raise ExtractError(f"{label}: the model returned a number that is not in the list")
+            _check_groups(reply, len(units), label)
             self._cache.save_reply(key, reply.model_dump())
         grouped = {number for group in reply.groups for number in group}
         merged = [
@@ -517,10 +736,20 @@ class CardBuilder:
         label: str,
         preface: str,
         check: Callable[[str, Item], None],
+        batch_chars: int | None = None,
     ) -> dict[str, Item]:
         answered = self._known(prompt, schema, sections, model)
-        waiting = [key for key in sections if key not in answered]
-        batches = [waiting[start : start + batch_size] for start in range(0, len(waiting), batch_size)]
+        batches: list[list[str]] = []
+        filled = 0
+        for key in sections:
+            if key in answered:
+                continue
+            too_long = batch_chars is not None and filled + len(sections[key]) > batch_chars
+            if not batches or len(batches[-1]) == batch_size or too_long:
+                batches.append([])
+                filled = 0
+            batches[-1].append(key)
+            filled += len(sections[key])
         problems: list[str] = []
 
         def ask_batch(number: int, batch: list[str]) -> dict[str, Item]:
@@ -600,6 +829,30 @@ def _check_numbers(numbers: list[object], expected: int, label: str) -> None:
         raise ExtractError(f"{label}: expected the numbers 1 to {expected} once each, got {numbers}")
 
 
+def _check_groups(reply: _GroupsReply, listed: int, label: str) -> None:
+    numbers = [number for group in reply.groups for number in group]
+    if any(len(group) < 2 for group in reply.groups) or len(numbers) != len(set(numbers)):
+        raise ExtractError(f"{label}: a group needs two or more numbers and a number belongs to one group")
+    if any(not 1 <= number <= listed for number in numbers):
+        raise ExtractError(f"{label}: the model returned a number that is not in the list")
+
+
+def _words(text: str) -> list[str]:
+    return WORD.findall(text.casefold())
+
+
+def _check_retold(recording: Recording, reply: _DetailsReply, label: str) -> None:
+    run = prompts.MAX_SHARED_WORDS + 1
+    spoken = _words(" ".join(_transcript_lines(recording.transcripts)))
+    said = {tuple(spoken[start : start + run]) for start in range(len(spoken) - run + 1)}
+    for item in reply.behavioural:
+        retold = _words(item.answer or "")
+        if any(tuple(retold[start : start + run]) in said for start in range(len(retold) - run + 1)):
+            raise ExtractError(
+                f"{label}: the answer to behavioural question {item.number} repeats {run} words of the transcript in a row"
+            )
+
+
 def _check_facts(post_id: str, reply: _FactsReply) -> None:
     if reply.company is not None and language_of(reply.company) == RUSSIAN:
         raise ExtractError(f"post {post_id}: the company name {reply.company!r} is not in Latin letters")
@@ -607,18 +860,28 @@ def _check_facts(post_id: str, reply: _FactsReply) -> None:
         raise ExtractError(f"post {post_id}: unknown stage {reply.stage!r}")
 
 
+def _check_points(card_id: str, subtopic: str, key_points: list[str], bonus_points: list[str], subtopics: tuple[str, ...]) -> None:
+    if subtopic not in subtopics:
+        raise ExtractError(f"card {card_id}: unknown subtopic {subtopic!r}")
+    if not MIN_KEY_POINTS <= len(key_points) <= MAX_KEY_POINTS:
+        raise ExtractError(f"card {card_id}: {len(key_points)} key points")
+    if len(bonus_points) > MAX_BONUS_POINTS:
+        raise ExtractError(f"card {card_id}: {len(bonus_points)} bonus points")
+    statements = [_one_line(point).casefold() for point in (*key_points, *bonus_points)]
+    if len(set(statements)) != len(statements):
+        raise ExtractError(f"card {card_id}: a statement is listed twice among the key and bonus points")
+
+
 def _check_shared(
     card_id: str,
-    subtopic: str | None,
+    subtopic: str,
     key_points: list[str],
+    bonus_points: list[str],
     follow_ups: list[int],
     offered: int,
     subtopics: tuple[str, ...],
 ) -> None:
-    if subtopic is not None and subtopic not in subtopics:
-        raise ExtractError(f"card {card_id}: unknown subtopic {subtopic!r}")
-    if not prompts.MIN_KEY_POINTS <= len(key_points) <= prompts.MAX_KEY_POINTS:
-        raise ExtractError(f"card {card_id}: {len(key_points)} key points")
+    _check_points(card_id, subtopic, key_points, bonus_points, subtopics)
     if len(follow_ups) > prompts.MAX_FOLLOW_UPS or len(set(follow_ups)) != len(follow_ups):
         raise ExtractError(f"card {card_id}: too many or repeated follow-ups {follow_ups}")
     if any(not 1 <= number <= offered for number in follow_ups):
@@ -626,18 +889,66 @@ def _check_shared(
 
 
 def _check_technical(draft: TechnicalDraft, reply: _SingleReply, subtopics: tuple[str, ...]) -> None:
-    _check_shared(draft.card_id, reply.subtopic, reply.key_points, reply.follow_ups, len(draft.follow_ups), subtopics)
+    _check_shared(
+        draft.card_id, reply.subtopic, reply.key_points, reply.bonus_points, reply.follow_ups, len(draft.follow_ups), subtopics
+    )
     if len(reply.terms) > prompts.MAX_TERMS:
         raise ExtractError(f"card {draft.card_id}: {len(reply.terms)} terms")
     if reply.common_mistake is not None and all(asked.note.correction is None for asked in draft.notes):
         raise ExtractError(f"card {draft.card_id}: a common mistake without a correction to rest on")
+    if isinstance(reply, _MergedReply) and CardKind(reply.kind) in WORDED_KINDS:
+        words = len(_words(FENCED_CODE.sub("", reply.answer)))
+        if words > prompts.ANSWER_WORDS_LIMIT:
+            raise ExtractError(f"card {draft.card_id}: the answer written from several notes has {words} words")
 
 
 def _check_behavioural(draft: BehaviouralDraft, reply: _BehaviouralReply, subtopics: tuple[str, ...]) -> None:
-    _check_shared(draft.card_id, reply.subtopic, reply.key_points, reply.follow_ups, len(draft.follow_ups), subtopics)
+    _check_shared(
+        draft.card_id, reply.subtopic, reply.key_points, reply.bonus_points, reply.follow_ups, len(draft.follow_ups), subtopics
+    )
     eligible = _eligible(draft.answers)
     if (reply.base is None and eligible) or (reply.base is not None and reply.base not in eligible):
         raise ExtractError(f"card {draft.card_id}: base {reply.base} is not among the eligible answers {sorted(eligible)}")
+    if len(set(reply.unmet)) != len(reply.unmet) or any(not 1 <= number <= len(reply.key_points) for number in reply.unmet):
+        raise ExtractError(f"card {draft.card_id}: unmet key points {reply.unmet} are not among its {len(reply.key_points)}")
+    if reply.unmet and (reply.base is None or reply.common_mistake is None):
+        raise ExtractError(f"card {draft.card_id}: the answer misses key points {reply.unmet} and no common mistake says so")
+
+
+def _check_owner(section: OwnerSection, reply: _OwnerSectionReply, subtopics: tuple[str, ...]) -> None:
+    worded = _worded(section.blocks)
+    reached = 0
+    for note in sorted(reply.notes, key=lambda note: note.question_block):
+        place = f"section {section.key}, note at block {note.question_block}"
+        if not reached < note.question_block <= note.answer_from <= note.answer_to <= len(worded):
+            raise ExtractError(f"{place}: blocks {note.answer_from}-{note.answer_to} do not follow the notes before it")
+        reached = note.answer_to
+        _check_points(place, note.subtopic, note.key_points, note.bonus_points, subtopics)
+        if len(note.terms) > prompts.MAX_TERMS:
+            raise ExtractError(f"{place}: {len(note.terms)} terms")
+        if not _owner_answer(worded, note):
+            raise ExtractError(f"{place}: the note has no answer")
+
+
+def _subtopics(subtopics_by_topic: Mapping[str, tuple[str, ...]], topic: str) -> tuple[str, ...]:
+    if topic not in subtopics_by_topic:
+        raise ExtractError(f"the topic {topic!r} has no list of subtopics: add one to card_prompts.SUBTOPICS")
+    return subtopics_by_topic[topic]
+
+
+def _worded(blocks: Sequence[OwnerBlock]) -> list[OwnerBlock]:
+    return [block for block in blocks if rendered((block,))]
+
+
+def _owner_answer(worded: Sequence[OwnerBlock], note: _OwnerNoteReply) -> str:
+    asked = worded[note.question_block - 1]
+    after = worded[max(note.answer_from, note.question_block + 1) - 1 : note.answer_to]
+    if note.answer_from > note.question_block:
+        return rendered(after)
+    own_line = _one_line(asked.text)
+    question = _one_line(note.question).rstrip(QUESTION_MARK).rstrip()
+    said_after_question = own_line[len(question) :].lstrip(QUESTION_END) if own_line.startswith(question) else ""
+    return "\n\n".join(part for part in (said_after_question, rendered(asked.children), rendered(after)) if part)
 
 
 def _eligible(answers: Sequence[CandidateAnswer]) -> set[int]:
@@ -707,9 +1018,31 @@ def _groups_request(items: Sequence[GroupItem]) -> str:
 
 
 def _subtopics_preface(topic: str, subtopics: tuple[str, ...]) -> str:
-    if not subtopics:
-        return f"The topic «{topic}» has no subtopics: subtopic is null."
     return f"Subtopics of the topic «{topic}»:\n" + "\n".join(f"- {subtopic}" for subtopic in subtopics)
+
+
+def _duplicates_request(cards: Sequence[Card]) -> str:
+    listed = "\n\n".join(
+        f'<card number="{number}">\nQuestion: {_one_line(card.question)}\nMust-have points:\n'
+        + "\n".join(f"- {_one_line(point)}" for point in card.key_points)
+        + "\n</card>"
+        for number, card in enumerate(cards, start=1)
+    )
+    return f"<cards>\n{listed}\n</cards>\n\nReturn the groups of the same question."
+
+
+def _owner_section(section: OwnerSection) -> str:
+    blocks = "\n".join(
+        f'<block number="{number}" kind="{_block_kind(block)}">\n{rendered((block,))}\n</block>'
+        for number, block in enumerate(_worded(section.blocks), start=1)
+    )
+    return f"Page: {section.page_title}\nTopic: {section.topic}\n{blocks}"
+
+
+def _block_kind(block: OwnerBlock) -> str:
+    if block.bold:
+        return "bold line"
+    return block.kind.replace("_", " ")
 
 
 def _follow_ups_section(follow_ups: Sequence[str]) -> list[str]:

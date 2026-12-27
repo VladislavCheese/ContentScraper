@@ -16,8 +16,10 @@ from content_scraper.models import Status
 from content_scraper.pipeline import CardsRun, NoAccess, Stages, build_cards, process, soft_questions
 from content_scraper.registry import Registry
 from content_scraper.sources.krasavchik import Krasavchik, UnknownPost
+from content_scraper.stages.card_prompts import BEHAVIOURAL_TOPIC
 from content_scraper.stages.cards import CardBuilder
 from content_scraper.stages.extract import DEFAULT_MODEL, ClaudeCodeExtractor, ExtractError, claude_code_output
+from content_scraper.stages.owner_notes import OwnerNotesReader
 from content_scraper.stages.publish_notion import NotionPublisher
 from content_scraper.stages.publish_soft import SoftSkillsPublisher
 from content_scraper.stages.soft import SoftSkills
@@ -168,9 +170,23 @@ def build_card_base(store: Store, registry: Registry, regroup: bool, workers: in
             label=label,
         )
 
+    environment = dict(os.environ)
+    with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True) as http:
+        reader = OwnerNotesReader(
+            http,
+            required(environment, NOTION_TOKEN_VARIABLE),
+            required(environment, NOTION_ROOT_VARIABLE),
+            required(environment, NOTION_SOFT_VARIABLE),
+            BEHAVIOURAL_TOPIC,
+            store,
+        )
+        owner_pages = reader.pages()
+    logging.getLogger(__name__).info(
+        "owner notes: %s pages, %s read anew, %s requests", len(owner_pages), reader.pages_read_anew, reader.requests
+    )
     builder = CardBuilder(ask, store, workers=workers)
     rows = registry.select(since=None, tag=None, statuses=WITH_TRANSCRIPT)
-    return build_cards(rows, builder, store, regroup, datetime.now(UTC)), builder.model_calls
+    return build_cards(rows, builder, store, regroup, datetime.now(UTC), owner_pages), builder.model_calls
 
 
 def _token(anonymous: bool) -> str | None:
@@ -240,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "cards":
             logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+            logging.getLogger("httpx").setLevel(logging.WARNING)
             try:
                 run, model_calls = build_card_base(store, registry, args.regroup, args.workers)
             except ExtractError as problem:
@@ -250,6 +267,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"cards: {run.cards}, new ids: {len(run.new_ids)}, retired ids: {len(run.retired_ids)}, "
                 f"model calls: {model_calls}, {store.cards_path} {written}"
             )
+            print(
+                f"owner notes: {sum(run.owner_cards.values())} cards, {sum(run.skipped_blocks.values())} blocks skipped, "
+                f"{len(run.pairs)} pairs with interview cards"
+            )
+            for title, skipped in run.skipped_blocks.items():
+                print(f"  {title}: {run.owner_cards.get(title, 0)} cards, {skipped} blocks skipped")
             for identifier, contradiction in run.contradictions.items():
                 print(f"contradiction in {identifier}: {contradiction}")
             return 0
