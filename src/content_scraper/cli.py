@@ -46,7 +46,23 @@ from content_scraper.stages.soft import SoftSkills
 from content_scraper.stages.transcribe import MlxWhisper, WhisperTranscriber
 from content_scraper.stages.verify import CardVerifier, report_lines
 from content_scraper.store import Store
-from content_scraper.ingest import StepFailed, fetch
+from content_scraper.ingest import (
+    Batch,
+    NotOnRoute,
+    Progress,
+    StepFailed,
+    classify_unsorted,
+    fetch,
+    made_by_another,
+    process_all,
+    progress,
+    unfinished,
+)
+from content_scraper.models import Classification, ClassifiedBy, Kind, Maker, Stage, Step
+from content_scraper.sources.boosty import TokenRejected
+from content_scraper.stages.assets import AssetCollector
+from content_scraper.stages.classify import ClassifyError, PostClassifier
+from content_scraper.stages.experience import ExperienceNotes
 
 TOKEN_VARIABLE = "BOOSTY_ACCESS_TOKEN"
 COOKIE_VARIABLE = "BOOSTY_AUTH_COOKIE"
@@ -67,6 +83,8 @@ CLAUDE_EXECUTABLE = "claude"
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 USER_AGENT = "content-scraper"
 PAUSE_BETWEEN_POSTS_SECONDS = 1.0
+CLASSIFY_EFFORT = "medium"
+INGEST_COMMANDS = ("list", "run", "sync", "classify", "soft", "stats", "catalog", "fetch")
 
 
 class MissingToken(Exception):
@@ -126,30 +144,212 @@ def required(environment: dict[str, str], variable: str) -> str:
     return value
 
 
-def run_post(url: str, store: Store, registry: Registry, whisper_model: str, again: bool) -> int:
+def model_asker(claude: str, effort: str, timeout_seconds: float):
+    def ask(system_prompt: str, schema: dict, request: str, label: str) -> object:
+        return claude_code_output(
+            executable=claude,
+            model=DEFAULT_MODEL,
+            effort=effort,
+            timeout_seconds=timeout_seconds,
+            system_prompt=system_prompt,
+            schema=schema,
+            request=request,
+            label=label,
+        )
+
+    return ask
+
+
+def ingest_stages(http: httpx.Client, store: Store, whisper_model: str) -> Stages:
     environment = dict(os.environ)
     claude = shutil.which(CLAUDE_EXECUTABLE)
     if claude is None:
-        raise MissingToken(f"{CLAUDE_EXECUTABLE} is not installed: the extract step runs through it")
-    with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True) as http:
-        source = Krasavchik(http, boosty_token(environment))
-        entry = source.entry_for_url(url)
-        stages = Stages(
-            source=source,
-            transcriber=WhisperTranscriber(
-                http,
-                store.media_dir(source.name, entry.external_id).parent,
-                MlxWhisper(language=None, initial_prompt=None),
-                whisper_model,
-            ),
-            extractor=ClaudeCodeExtractor(claude, DEFAULT_MODEL),
-            publisher=NotionPublisher(
-                http,
-                required(environment, NOTION_TOKEN_VARIABLE),
-                required(environment, NOTION_ROOT_VARIABLE),
-            ),
+        raise MissingToken(f"{CLAUDE_EXECUTABLE} is not installed: the extraction steps run through it")
+    source = Krasavchik(http, boosty_token(environment))
+    return Stages(
+        source=source,
+        classifier=PostClassifier(
+            model_asker(claude, CLASSIFY_EFFORT, SOFT_TIMEOUT_SECONDS),
+            store.classification_reply,
+            store.save_classification_reply,
+        ),
+        collector=AssetCollector(
+            http, store.media_dir(source.name, "x").parent, store.attachments_dir(source.name, "x").parent
+        ),
+        transcriber=WhisperTranscriber(
+            http,
+            store.media_dir(source.name, "x").parent,
+            MlxWhisper(language=None, initial_prompt=None),
+            whisper_model,
+        ),
+        extractor=ClaudeCodeExtractor(claude, DEFAULT_MODEL),
+        publisher=NotionPublisher(
+            http,
+            required(environment, NOTION_TOKEN_VARIABLE),
+            required(environment, NOTION_ROOT_VARIABLE),
+        ),
+        soft=SoftSkills(model_asker(claude, SOFT_EFFORT, SOFT_TIMEOUT_SECONDS), DEFAULT_MODEL),
+        experience=ExperienceNotes(model_asker(claude, SOFT_EFFORT, SOFT_TIMEOUT_SECONDS), DEFAULT_MODEL),
+    )
+
+
+def kind_label(classification: Classification | None) -> str:
+    if classification is None:
+        return "-"
+    if classification.stage is None:
+        return classification.kind.value
+    return f"{classification.kind.value}/{classification.stage.value}"
+
+
+def print_listing(store: Store, registry: Registry, args: argparse.Namespace) -> int:
+    rows = registry.select(
+        since=args.since,
+        tag=args.tag,
+        statuses=(args.status,) if args.status else (),
+        kinds=(args.kind,) if args.kind else (),
+    )
+    if args.made_by_another is not None:
+        another, unknown = made_by_another(rows, store, args.made_by_another, current_makers()[args.made_by_another])
+        rows = [*another, *unknown]
+        print(f"{args.made_by_another.value}: {len(another)} made by another model or prompt, {len(unknown)} with no record of it")
+    for row in rows:
+        state, told = progress(row)
+        if args.state is not None and state is not args.state:
+            continue
+        entry = row.entry
+        print(
+            entry.published_on.isoformat(),
+            kind_label(row.classification),
+            state.value,
+            told,
+            entry.access_level,
+            entry.external_id,
+            entry.title,
+            ", ".join(entry.tags),
+            sep="\t",
         )
-        return process(entry, stages, registry, store, again)
+    return 0
+
+
+def current_makers() -> dict[Step, Maker]:
+    return {
+        Step.TRANSCRIBE: Maker(model=WHISPER_MODEL, prompt=None),
+        Step.NOTES: ClaudeCodeExtractor(CLAUDE_EXECUTABLE, DEFAULT_MODEL).maker,
+        Step.SOFT: SoftSkills(None, DEFAULT_MODEL).maker,
+        Step.EXPERIENCE: ExperienceNotes(None, DEFAULT_MODEL).maker,
+    }
+
+
+def print_batch(batch: Batch) -> None:
+    worked = [item for item in batch.processed if item.steps]
+    print(f"processed: {len(worked)}")
+    for item in worked:
+        steps = ", ".join(
+            f"{step.value} {outcome.state.value}" + (f" ({outcome.reason})" if outcome.reason else "")
+            for step, outcome in item.steps
+        )
+        print(f"  {kind_label(item.classification)}\t{item.entry.title}\t{steps}")
+    print(f"failed: {len(batch.failed)}")
+    for failure in batch.failed:
+        print(f"  {failure.entry.title}\t{failure.step.value}: {failure.reason}")
+    for entry in batch.closed:
+        print(f"closed by the level «{entry.access_level}»: {entry.title}")
+
+
+def run_posts(store: Store, registry: Registry, args: argparse.Namespace) -> int:
+    start = Step.FETCH if args.again else args.start
+    with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True) as http:
+        stages = ingest_stages(http, store, args.whisper_model)
+        if args.pending:
+            entries = [row.entry for row in registry.select() if unfinished(row)]
+        else:
+            entries = [stages.source.entry_for_url(url) for url in args.url]
+        batch = process_all(entries, stages, registry, store, start)
+    print_batch(batch)
+    return 1 if batch.failed or batch.closed else 0
+
+
+def classify_posts(store: Store, registry: Registry, args: argparse.Namespace) -> int:
+    if args.post is not None:
+        row = next((row for row in registry.select() if row.entry.external_id.startswith(args.post)), None)
+        if row is None or args.kind is None:
+            raise MissingToken("classify --post needs the id of a known post and --kind")
+        registry.set_classification(row.entry, Classification(args.kind, args.stage, "set by the owner", ClassifiedBy.OWNER))
+        print(f"{row.entry.title}: {kind_label(registry.find(row.entry.source, row.entry.external_id).classification)}")
+        return 0
+    claude = shutil.which(CLAUDE_EXECUTABLE)
+    if claude is None:
+        raise MissingToken(f"{CLAUDE_EXECUTABLE} is not installed: the classification runs through it")
+    classifier = PostClassifier(
+        model_asker(claude, CLASSIFY_EFFORT, SOFT_TIMEOUT_SECONDS), store.classification_reply, store.save_classification_reply
+    )
+    found = classify_unsorted(registry.select(), classifier, registry, store)
+    print(f"classified: {len(found)}, model calls: {classifier.model_calls}")
+    print_kinds(registry)
+    return 0
+
+
+def print_kinds(registry: Registry) -> None:
+    counts: dict[str, int] = {}
+    for row in registry.select():
+        if row.classification is not None:
+            counts[kind_label(row.classification)] = counts.get(kind_label(row.classification), 0) + 1
+    for label, total in sorted(counts.items()):
+        print(f"  {label}\t{total}")
+
+
+def sync(store: Store, registry: Registry, args: argparse.Namespace) -> int:
+    with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True) as http:
+        stages = ingest_stages(http, store, args.whisper_model)
+        added, total = sync_catalog(stages.source, registry, datetime.now())
+        new_ids = {row.entry.external_id for row in registry.select(statuses=(Status.DISCOVERED,))}
+        fetched = fetch_posts(stages.source, registry, store, None, None, None, False, PAUSE_BETWEEN_POSTS_SECONDS)
+        classify_unsorted(registry.select(), stages.classifier, registry, store)
+        waiting = [
+            row.entry
+            for row in registry.select(statuses=(Status.FETCHED, *WITH_TRANSCRIPT))
+            if unfinished(row)
+        ]
+        batch = process_all(waiting, stages, registry, store, None)
+    rows = registry.select()
+    print(f"catalog: {total} entries, {added} new")
+    print(
+        f"fetched: {fetched[Status.FETCHED]}, closed by subscription level: {fetched[Status.NO_ACCESS]}, "
+        f"could not be fetched: {fetched[Status.DISCOVERED]}"
+    )
+    new_kinds: dict[str, int] = {}
+    for row in rows:
+        if row.entry.external_id in new_ids and row.classification is not None:
+            new_kinds[kind_label(row.classification)] = new_kinds.get(kind_label(row.classification), 0) + 1
+    print("new posts by kind: " + (", ".join(f"{label} {count}" for label, count in sorted(new_kinds.items())) or "none"))
+    print_batch(batch)
+    kept: dict[str, int] = {}
+    for row in rows:
+        if progress(row)[0] is Progress.DONE and row.classification.kind not in (Kind.INTERVIEW, Kind.MOCK):
+            kept[row.classification.kind.value] = kept.get(row.classification.kind.value, 0) + 1
+    print("kept without taking questions (no route for the kind): " + (", ".join(f"{k} {n}" for k, n in sorted(kept.items())) or "none"))
+    still_failed = [row for row in rows if progress(row)[0] is Progress.FAILED]
+    print(f"still failed: {len(still_failed)}")
+    for row in still_failed:
+        print(f"  {row.entry.title}\t{progress(row)[1]}")
+    print("needs the owner's decision:")
+    for row in rows:
+        if row.status in (Status.FETCHED, *WITH_TRANSCRIPT):
+            videos = store.load_post(row.entry.source, row.entry.external_id).external_videos
+            if videos:
+                state = "not transcribed" if progress(row)[0] is Progress.WAITING else "the rest of the post is processed"
+                print(f"  video on another site ({state}): {kind_label(row.classification)}\t{row.entry.title}\t{', '.join(videos)}")
+    closed: dict[str, list[str]] = {}
+    for row in rows:
+        if row.status is Status.NO_ACCESS:
+            closed.setdefault(row.entry.access_level, []).append(row.entry.title)
+    for level, titles in sorted(closed.items()):
+        print(f"  closed by the subscription level «{level}»: {len(titles)} posts")
+        for row in rows:
+            if row.status is Status.NO_ACCESS and row.entry.access_level == level and row.entry.external_id in new_ids:
+                print(f"    new: {row.entry.title}")
+    print("next step: content-scraper base")
+    return 1 if batch.failed else 0
 
 
 def publish_soft_skills(store: Store, registry: Registry) -> int:
@@ -314,6 +514,54 @@ def _token(anonymous: bool) -> str | None:
     return boosty_token(dict(os.environ))
 
 
+def ingest_command(store: Store, registry: Registry, args: argparse.Namespace) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        store.bring_posts_to_second_format()
+        if args.command == "list":
+            return print_listing(store, registry, args)
+        if args.command == "stats":
+            for status, total in sorted(registry.counts_by_status().items()):
+                print(status, total, sep="\t")
+            print_kinds(registry)
+            return 0
+        if args.command == "run":
+            if bool(args.url) == args.pending:
+                raise MissingToken("run needs either links to posts or --pending")
+            return run_posts(store, registry, args)
+        if args.command == "sync":
+            return sync(store, registry, args)
+        if args.command == "classify":
+            return classify_posts(store, registry, args)
+        if args.command == "soft":
+            print(f"published: {publish_soft_skills(store, registry)} questions")
+            return 0
+        with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=30, follow_redirects=True) as http:
+            if args.command == "catalog":
+                added, total = sync_catalog(Krasavchik(http, None), registry, datetime.now())
+                print(f"catalog: {total} entries, {added} new")
+                return 0
+            outcome = fetch_posts(
+                Krasavchik(http, _token(args.anonymous)),
+                registry,
+                store,
+                since=args.since,
+                tag=args.tag,
+                limit=args.limit,
+                retry_no_access=args.retry_no_access,
+                pause_seconds=PAUSE_BETWEEN_POSTS_SECONDS,
+            )
+            print(
+                f"fetched: {outcome[Status.FETCHED]}, no access: {outcome[Status.NO_ACCESS]}, "
+                f"could not be fetched: {outcome[Status.DISCOVERED]}"
+            )
+            return 0
+    except (MissingToken, UnknownPost, TokenRejected, NotOnRoute, ExtractError, ClassifyError) as problem:
+        print(problem, file=sys.stderr)
+        return 2
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="content-scraper")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -325,6 +573,9 @@ def _parser() -> argparse.ArgumentParser:
     listing.add_argument("--since", type=date.fromisoformat)
     listing.add_argument("--tag")
     listing.add_argument("--status", type=Status, choices=list(Status))
+    listing.add_argument("--kind", type=Kind, choices=list(Kind))
+    listing.add_argument("--state", type=Progress, choices=list(Progress))
+    listing.add_argument("--made-by-another", type=Step, choices=list(current_makers()))
 
     fetching = commands.add_parser("fetch")
     fetching.add_argument("--since", type=date.fromisoformat)
@@ -332,6 +583,14 @@ def _parser() -> argparse.ArgumentParser:
     fetching.add_argument("--limit", type=int)
     fetching.add_argument("--anonymous", action="store_true")
     fetching.add_argument("--retry-no-access", action="store_true")
+
+    syncing = commands.add_parser("sync")
+    syncing.add_argument("--whisper-model", default=WHISPER_MODEL)
+
+    classifying = commands.add_parser("classify")
+    classifying.add_argument("--post")
+    classifying.add_argument("--kind", type=Kind, choices=list(Kind))
+    classifying.add_argument("--stage", type=Stage, choices=list(Stage))
 
     commands.add_parser("stats")
     commands.add_parser("soft")
@@ -353,9 +612,11 @@ def _parser() -> argparse.ArgumentParser:
     whole.add_argument("--workers", type=int, default=VERIFY_WORKERS)
 
     running = commands.add_parser("run")
-    running.add_argument("url")
+    running.add_argument("url", nargs="*")
     running.add_argument("--again", action="store_true")
     running.add_argument("--whisper-model", default=WHISPER_MODEL)
+    running.add_argument("--from", dest="start", type=Step, choices=list(Step))
+    running.add_argument("--pending", action="store_true")
     return parser
 
 
@@ -364,27 +625,8 @@ def main(argv: list[str] | None = None) -> int:
     store = Store(args.data_dir)
     registry = Registry(store.registry_path)
     try:
-        if args.command == "list":
-            statuses = (args.status,) if args.status else ()
-            for row in registry.select(since=args.since, tag=args.tag, statuses=statuses):
-                entry = row.entry
-                print(
-                    entry.published_on.isoformat(),
-                    row.status,
-                    entry.access_level,
-                    entry.external_id,
-                    entry.title,
-                    ", ".join(entry.tags),
-                    sep="\t",
-                )
-            return 0
-        if args.command == "run":
-            notes = run_post(args.url, store, registry, args.whisper_model, args.again)
-            print(f"published: {notes} notes")
-            return 0
-        if args.command == "soft":
-            print(f"published: {publish_soft_skills(store, registry)} questions")
-            return 0
+        if args.command in INGEST_COMMANDS:
+            return ingest_command(store, registry, args)
         if args.command == "cards":
             logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
             logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -420,28 +662,6 @@ def main(argv: list[str] | None = None) -> int:
             except ExtractError as problem:
                 print(problem, file=sys.stderr)
                 return 1
-        if args.command == "stats":
-            for status, total in sorted(registry.counts_by_status().items()):
-                print(status, total, sep="\t")
-            return 0
-        with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=30, follow_redirects=True) as http:
-            if args.command == "catalog":
-                added, total = sync_catalog(Krasavchik(http, None), registry, datetime.now())
-                print(f"catalog: {total} entries, {added} new")
-                return 0
-            source = Krasavchik(http, _token(args.anonymous))
-            outcome = fetch_posts(
-                source,
-                registry,
-                store,
-                since=args.since,
-                tag=args.tag,
-                limit=args.limit,
-                retry_no_access=args.retry_no_access,
-                pause_seconds=PAUSE_BETWEEN_POSTS_SECONDS,
-            )
-            print(f"fetched: {outcome[Status.FETCHED]}, no access: {outcome[Status.NO_ACCESS]}")
-            return 0
     except (MissingToken, UnknownPost, NoAccess) as problem:
         print(problem, file=sys.stderr)
         return 2
