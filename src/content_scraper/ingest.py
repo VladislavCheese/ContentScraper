@@ -385,6 +385,8 @@ def classify_unsorted(rows: list[RegistryRow], classifier: Classifier, registry:
         for row in rows
         if progress(row)[0] is Progress.UNSORTED
     ]
+    if not unsorted:
+        return {}
     found = classifier.classify(unsorted)
     for entry, _ in unsorted:
         registry.set_classification(entry, found[entry.external_id])
