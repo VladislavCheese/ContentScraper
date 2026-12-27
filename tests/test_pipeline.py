@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from content_scraper.ingest import StepFailed
+from content_scraper.ingest import NotOnRoute, Progress, StepFailed, process_all, progress
 from content_scraper.models import (
     CatalogEntry,
     Classification,
@@ -14,11 +14,13 @@ from content_scraper.models import (
     Stage,
     Status,
     Step,
+    StepState,
     Transcript,
     TranscriptSegment,
 )
 from content_scraper.pipeline import NoAccess, Stages, process
 from content_scraper.registry import Registry
+from content_scraper.stages.transcribe import DownloadFailed
 from content_scraper.store import Store
 
 POST_ID = "11111111-1111-4111-8111-111111111111"
@@ -47,16 +49,20 @@ class Recorder:
 
     def fetch(self, entry: CatalogEntry) -> FetchedPost:
         self.calls.append("fetch")
+        self.links_are_current = True
         return FetchedPost(
             external_id=entry.external_id,
             title=entry.title,
             has_access=self._has_access,
             text="post body" if self._has_access else "",
-            media=({"type": "ok_video", "id": "v1"},) if self._has_access else (),
+            media=self.media if self._has_access else (),
             signed_query="?sig=1",
             skipped_block_types=(),
+            external_videos=self.external_videos,
         )
 
+    media: tuple[dict, ...] = ({"type": "ok_video", "id": "v1"},)
+    external_videos: tuple[str, ...] = ()
     maker = Maker(model="fake-model", prompt="fake-prompt")
     kind = Classification(Kind.INTERVIEW, Stage.TECHNICAL, "a fake", ClassifiedBy.MODEL)
     links_are_current = True
@@ -177,3 +183,138 @@ def test_again_repeats_every_step_for_a_published_post(registry, store):
     process(ENTRY, _stages(recorder), registry, store, Step.FETCH)
 
     assert recorder.calls == [step for step in ALL_STEPS if step != "classify"]
+
+
+def _kind(kind: Kind, stage: Stage | None = None) -> Classification:
+    return Classification(kind, stage, "a fake", ClassifiedBy.MODEL)
+
+
+def test_a_lecture_is_kept_and_never_reaches_the_interview_steps(registry, store):
+    recorder = Recorder()
+    recorder.kind = _kind(Kind.LECTURE)
+
+    process(ENTRY, _stages(recorder), registry, store, None)
+
+    assert recorder.calls == ["fetch", "classify", "assets"]
+    assert not store.has_transcripts("fake", POST_ID)
+    assert not store.has_notes("fake", POST_ID)
+    state, told = progress(registry.find("fake", POST_ID))
+    assert state is Progress.DONE
+    assert told == "kept as is: no questions are taken from a post of kind lecture"
+
+
+def test_a_recruiter_screening_skips_the_hard_skills_steps_and_reads_as_finished(registry, store):
+    recorder = Recorder()
+    recorder.kind = _kind(Kind.INTERVIEW, Stage.RECRUITER)
+
+    process(ENTRY, _stages(recorder), registry, store, None)
+
+    assert recorder.calls == ["fetch", "classify", "assets", "transcribe", "soft", "experience"]
+    row = registry.find("fake", POST_ID)
+    assert row.status == Status.TRANSCRIBED
+    assert progress(row)[0] is Progress.DONE
+
+
+def test_a_stored_post_with_expired_links_is_fetched_again_before_the_download(registry, store):
+    recorder = Recorder()
+    process(ENTRY, _stages(recorder), registry, store, None)
+    recorder.calls.clear()
+    recorder.links_are_current = False
+
+    process(ENTRY, _stages(recorder), registry, store, Step.TRANSCRIBE)
+
+    assert recorder.calls[:2] == ["fetch", "transcribe"]
+
+
+def test_a_download_refused_as_expired_is_repeated_once_with_a_fresh_copy(registry, store):
+    recorder = Recorder()
+    refusals = [DownloadFailed("v1", 403)]
+    transcribe = recorder.transcribe
+
+    def refuse_once(post):
+        if refusals:
+            raise refusals.pop()
+        return transcribe(post)
+
+    recorder.transcribe = refuse_once
+
+    process(ENTRY, _stages(recorder), registry, store, None)
+
+    assert recorder.calls.count("fetch") == 2
+    assert registry.find("fake", POST_ID).status == Status.PUBLISHED
+
+
+def test_a_download_refused_for_another_reason_is_a_failed_step_with_its_reason(registry, store):
+    recorder = Recorder()
+
+    def refuse(post):
+        raise DownloadFailed("v1", 500)
+
+    recorder.transcribe = refuse
+
+    with pytest.raises(StepFailed):
+        process(ENTRY, _stages(recorder), registry, store, None)
+
+    row = registry.find("fake", POST_ID)
+    assert recorder.calls.count("fetch") == 1
+    assert (row.steps[-1].step, row.steps[-1].state, row.steps[-1].reason) == (Step.TRANSCRIBE, StepState.FAILED, "media v1: HTTP 500")
+    assert progress(row)[0] is Progress.FAILED
+
+
+def test_notes_are_taken_again_without_a_download_or_a_transcription(registry, store):
+    recorder = Recorder()
+    process(ENTRY, _stages(recorder), registry, store, None)
+    recorder.calls.clear()
+
+    process(ENTRY, _stages(recorder), registry, store, Step.NOTES)
+
+    assert recorder.calls == ["extract", "publish", "soft", "experience"]
+    assert store.load_makers("fake", POST_ID)[Step.NOTES] == recorder.maker
+
+
+def test_a_step_that_is_not_on_the_route_of_the_kind_is_refused(registry, store):
+    recorder = Recorder()
+    recorder.kind = _kind(Kind.LECTURE)
+    process(ENTRY, _stages(recorder), registry, store, None)
+
+    with pytest.raises(NotOnRoute):
+        process(ENTRY, _stages(recorder), registry, store, Step.NOTES)
+
+
+def test_an_interview_whose_recording_is_on_another_site_waits_for_the_owner(registry, store):
+    recorder = Recorder()
+    recorder.media = ()
+    recorder.external_videos = ("https://video.example/watch?v=1",)
+
+    process(ENTRY, _stages(recorder), registry, store, None)
+    process(ENTRY, _stages(recorder), registry, store, None)
+
+    assert recorder.calls == ["fetch", "classify", "assets"]
+    state, told = progress(registry.find("fake", POST_ID))
+    assert state is Progress.WAITING
+    assert "video.example" in told
+
+
+def test_a_batch_goes_on_after_a_failed_post_and_reports_both(registry, store):
+    recorder = Recorder(publish_fails=True)
+    other = CatalogEntry("fake", "22222222-2222-4222-8222-222222222222", "Talk", date(2026, 7, 11), (), "https://example/2", "member")
+    kinds = {POST_ID: _kind(Kind.INTERVIEW, Stage.TECHNICAL), other.external_id: _kind(Kind.LECTURE)}
+    recorder.classify = lambda posts: {entry.external_id: kinds[entry.external_id] for entry, _ in posts}
+
+    batch = process_all([ENTRY, other], _stages(recorder), registry, store, None)
+
+    assert [(failure.entry, failure.step) for failure in batch.failed] == [(ENTRY, Step.PUBLISH)]
+    assert [item.entry for item in batch.processed] == [other]
+    assert progress(registry.find("fake", other.external_id))[0] is Progress.DONE
+
+
+def test_answers_and_notes_kept_from_an_earlier_run_are_not_asked_for_again(registry, store):
+    recorder = Recorder()
+    recorder.kind = _kind(Kind.INTERVIEW, Stage.RECRUITER)
+    store.save_soft_answers("fake", POST_ID, ())
+    store.save_experience_notes("fake", POST_ID, ())
+
+    process(ENTRY, _stages(recorder), registry, store, None)
+
+    assert recorder.calls == ["fetch", "classify", "assets", "transcribe"]
+    assert progress(registry.find("fake", POST_ID))[0] is Progress.DONE

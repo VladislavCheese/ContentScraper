@@ -231,12 +231,17 @@ def _collect(entry, classification, stages, registry, store, forced) -> StepOutc
 
 def _transcribe(entry, classification, stages, registry, store, forced) -> StepOutcome:
     source = stages.source.name
-    post = _usable_post(entry, stages, registry, store)
-    recordings = [block for block in post.media if not is_attachment(block)]
-    if not recordings and post.external_videos:
-        hosts = ", ".join(dict.fromkeys(urlsplit(url).hostname or url for url in post.external_videos))
+
+    def recognized(post: FetchedPost) -> tuple | None:
+        if post.external_videos and all(is_attachment(block) for block in post.media):
+            return None
+        return stages.transcriber.transcribe(post)
+
+    transcripts = _with_valid_links(entry, stages, registry, store, recognized)
+    if transcripts is None:
+        videos = store.load_post(source, entry.external_id).external_videos
+        hosts = ", ".join(dict.fromkeys(urlsplit(url).hostname or url for url in videos))
         return StepOutcome(StepState.WAITING, f"the recording is on another site ({hosts}) and is not downloaded")
-    transcripts = _with_valid_links(entry, stages, registry, store, stages.transcriber.transcribe)
     store.save_transcripts(source, entry.external_id, transcripts)
     store.save_maker(source, entry.external_id, Step.TRANSCRIBE, stages.transcriber.maker, _now())
     return StepOutcome(StepState.DONE, f"{len(transcripts)} recordings")
