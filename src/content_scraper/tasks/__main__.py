@@ -17,13 +17,15 @@ from content_scraper.tasks.frames import BoostyStills
 from content_scraper.tasks.inventory import INVENTORY_FILE, inventory_lines, save_inventory, take_inventory
 from content_scraper.tasks.ledger import LEDGER_FILE, Ledger
 from content_scraper.tasks.links import CardIndex
-from content_scraper.tasks.model import ClaudeCode, Remembered
+from content_scraper.tasks.model import ClaudeCode, Persistent, Remembered
 from content_scraper.tasks.pipeline import Builder, planned
 from content_scraper.tasks.recordings import CATALOG_FILE, load_catalog, snapshot_catalog
 from content_scraper.tasks.render import clock
 
 CLAUDE_EXECUTABLE = "claude"
-MODEL_TIMEOUT_SECONDS = 3000.0
+MODEL_TIMEOUT_SECONDS = 1500.0
+MODEL_ATTEMPTS = 3
+MODEL_PAUSE_SECONDS = 20.0
 DEFAULT_WORKERS = 4
 TASKS_DIRECTORY = "tasks"
 CACHE_DIRECTORY = "cache"
@@ -64,7 +66,8 @@ def main(arguments: list[str]) -> int:
         return shown(home, load_tasks(home / TASKS_FILE), chosen.task, chosen.steering, chosen.solution)
     if chosen.command == "validate":
         return validated(home, load_tasks(home / TASKS_FILE), chosen.render)
-    model = Remembered(ClaudeCode(CLAUDE_EXECUTABLE, chosen.model, MODEL_TIMEOUT_SECONDS), chosen.model, home / CACHE_DIRECTORY)
+    asked = Persistent(ClaudeCode(CLAUDE_EXECUTABLE, chosen.model, MODEL_TIMEOUT_SECONDS), MODEL_ATTEMPTS, MODEL_PAUSE_SECONDS)
+    model = Remembered(asked, chosen.model, home / CACHE_DIRECTORY)
     catalog = load_catalog(home / CATALOG_FILE)
     if chosen.command == "inventory":
         found = take_inventory(model, chosen.data, catalog, tuple(chosen.posts), chosen.workers)

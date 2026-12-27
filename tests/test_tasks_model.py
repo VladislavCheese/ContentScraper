@@ -1,6 +1,6 @@
 import pytest
 
-from content_scraper.tasks.model import ModelError, Question, Remembered, frames_run_output
+from content_scraper.tasks.model import ModelError, Persistent, Question, Remembered, failure_of, frames_run_output
 from test_tasks_support import ScriptedModel
 
 
@@ -104,3 +104,34 @@ def test_a_failed_question_is_not_remembered(tmp_path):
     with pytest.raises(ModelError):
         remembered.answer(question())
     assert list(tmp_path.rglob("*.json")) == []
+
+
+class Flaky:
+    def __init__(self, failures: int):
+        self.failures = failures
+        self.calls = 0
+
+    def answer(self, asked: Question) -> object:
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise ModelError(f"the connection dropped on call {self.calls}")
+        return {"answer": self.calls}
+
+
+def test_a_dropped_call_is_repeated():
+    flaky = Flaky(failures=2)
+
+    assert Persistent(flaky, attempts=3, pause_seconds=0).answer(question()) == {"answer": 3}
+
+
+def test_a_call_that_keeps_failing_fails_after_the_last_attempt():
+    flaky = Flaky(failures=5)
+
+    with pytest.raises(ModelError, match="dropped on call 3"):
+        Persistent(flaky, attempts=3, pause_seconds=0).answer(question())
+    assert flaky.calls == 3
+
+
+def test_the_reason_of_a_failed_run_is_taken_from_its_result():
+    assert failure_of([finished(subtype="error_during_execution")]) == "subtype 'error_during_execution': text"
+    assert failure_of([read("1", "/frames/t00010.jpg")]) == ""

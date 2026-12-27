@@ -158,6 +158,22 @@ def frames_run_output(events: Sequence[object], must_open: Sequence[str], label:
     return result["structured_output"]
 
 
+class Persistent:
+    def __init__(self, model: Model, attempts: int, pause_seconds: float):
+        self._model = model
+        self._attempts = attempts
+        self._pause_seconds = pause_seconds
+
+    def answer(self, question: Question) -> object:
+        for attempt in range(1, self._attempts):
+            try:
+                return self._model.answer(question)
+            except ModelError as error:
+                logger.warning("attempt %d of %d failed: %s", attempt, self._attempts, error)
+                time.sleep(self._pause_seconds)
+        return self._model.answer(question)
+
+
 class Remembered:
     def __init__(self, model: Model, model_name: str, directory: Path):
         self._model = model
