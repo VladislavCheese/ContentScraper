@@ -8,8 +8,10 @@ from content_scraper.interview.records import (
     AssessReply,
     AssessRequest,
     Decision,
+    Delivery,
     Exchange,
     Intent,
+    ItemVerdict,
     Role,
     SpokenLength,
     TurnReply,
@@ -96,11 +98,11 @@ For each question you get the card of the candidate's knowledge base (the questi
 - an answer that covers the key points passes even when it is worded or structured differently from the reference answer;
 - a correct statement that goes beyond the card is never a reason to mark down, and nothing the card does not contain is demanded.
 
-Return for each question, under its number:
+Return for each question, under its number in questions:
 
-key_points: one true or false per key point, in the order given.
+key_points: true or false under the number of each key point, every number once.
 
-bonus_points: one true or false per bonus point, in the order given; an empty list when the card has none. Bonus points are extras: mention the covered ones as strengths and never treat a missed one as a gap, neither in the remark nor in the summary.
+bonus_points: true or false under the number of each bonus point, every number once; an empty object when the card has none. Bonus points are extras: mention the covered ones as strengths and never treat a missed one as a gap, neither in the remark nor in the summary.
 
 fell_into_common_mistake: true only when the card names a common mistake and the candidate actually made it; false otherwise.
 
@@ -159,37 +161,89 @@ CLARIFY_SCHEMA = {
     "required": ["reply"],
     "properties": {"reply": {"type": "string"}},
 }
-ASSESS_SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["items", "summary"],
-    "properties": {
-        "items": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["number", "key_points", "bonus_points", "fell_into_common_mistake", "remark", "delivery", "story_difference"],
-                "properties": {
-                    "number": {"type": "integer"},
-                    "key_points": {"type": "array", "items": {"type": "boolean"}},
-                    "bonus_points": {"type": "array", "items": {"type": "boolean"}},
-                    "story_difference": _STRING_OR_NULL,
-                    "fell_into_common_mistake": {"type": "boolean"},
-                    "remark": {"type": "string"},
-                    "delivery": {
-                        "anyOf": [
-                            {"type": "null"},
-                            _delivery_schema("story", ("situation", "task", "action", "result", "concrete_result")),
-                            _delivery_schema("stance", ("direct", "reasons", "concrete")),
-                        ]
-                    },
-                },
-            },
+def _marks_schema(points: Sequence[str]) -> dict:
+    numbers = [str(number) for number in range(len(points))]
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": numbers,
+        "properties": {number: {"type": "boolean"} for number in numbers},
+    }
+
+
+def _verdict_schema(item: AssessItem) -> dict:
+    told = {
+        "anyOf": [
+            _delivery_schema("story", ("situation", "task", "action", "result", "concrete_result")),
+            _delivery_schema("stance", ("direct", "reasons", "concrete")),
+        ]
+    }
+    properties = {
+        "key_points": _marks_schema(item.key_points),
+        "bonus_points": _marks_schema(item.bonus_points),
+        "fell_into_common_mistake": {"type": "boolean"} if item.common_mistake is not None else {"type": "boolean", "enum": [False]},
+        "remark": {"type": "string"},
+        "delivery": told if item.kind in PERSONAL_KINDS else {"type": "null"},
+        "story_difference": {"type": "string"} if item.owner_story is not None else {"type": "null"},
+    }
+    return {"type": "object", "additionalProperties": False, "required": list(properties), "properties": properties}
+
+
+def assess_schema(request: AssessRequest) -> dict:
+    questions = {str(item.number): _verdict_schema(item) for item in request.items}
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["questions", "summary"],
+        "properties": {
+            "questions": {"type": "object", "additionalProperties": False, "required": list(questions), "properties": questions},
+            "summary": {"type": "string"},
         },
-        "summary": {"type": "string"},
-    },
-}
+    }
+
+
+class _KeyedVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key_points: dict[str, bool]
+    bonus_points: dict[str, bool]
+    fell_into_common_mistake: bool
+    remark: str
+    delivery: Delivery | None
+    story_difference: str | None
+
+
+class _KeyedAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    questions: dict[str, _KeyedVerdict]
+    summary: str
+
+
+def _in_card_order(marks: dict[str, bool], points: Sequence[str], what: str) -> tuple[bool, ...]:
+    numbers = [str(number) for number in range(len(points))]
+    if sorted(marks) != numbers:
+        raise ModelBrokeContract(f"{what} {sorted(marks)}, the card has {numbers}")
+    return tuple(marks[number] for number in numbers)
+
+
+def _by_position(keyed: _KeyedAssessment, request: AssessRequest) -> AssessReply:
+    asked_for = [str(item.number) for item in request.items]
+    if list(keyed.questions) != asked_for:
+        raise ModelBrokeContract(f"verdicts for questions {list(keyed.questions)}, asked for {asked_for}")
+    return AssessReply(
+        items=tuple(
+            ItemVerdict(
+                number=item.number,
+                key_points=_in_card_order(verdict.key_points, item.key_points, f"question {item.number}: marks for key points"),
+                bonus_points=_in_card_order(verdict.bonus_points, item.bonus_points, f"question {item.number}: marks for bonus points"),
+                fell_into_common_mistake=verdict.fell_into_common_mistake,
+                remark=verdict.remark,
+                delivery=verdict.delivery,
+                story_difference=verdict.story_difference,
+            )
+            for item, verdict in zip(request.items, keyed.questions.values())
+        ),
+        summary=keyed.summary,
+    )
 
 
 class _Phrased(BaseModel):
@@ -204,16 +258,18 @@ class _Clarified(BaseModel):
 
 def turn_schema(request: TurnRequest) -> dict:
     decisions = [decision.value for decision in Decision] if request.may_follow_up else [Decision.MOVE_ON.value]
+    offered = [prepared.number for prepared in request.prepared_follow_ups] if request.may_follow_up else []
+    nothing = {"type": "null"}
     return {
         "type": "object",
         "additionalProperties": False,
         "required": ["intent", "covered", "decision", "follow_up", "prepared_follow_up", "next_question"],
         "properties": {
             "intent": {"type": "string", "enum": [intent.value for intent in Intent]},
-            "covered": {"type": "array", "items": {"type": "integer"}},
+            "covered": {"type": "array", "items": {"type": "integer", "enum": list(range(len(request.key_points)))}},
             "decision": {"type": "string", "enum": decisions},
-            "follow_up": _STRING_OR_NULL,
-            "prepared_follow_up": {"type": ["integer", "null"]},
+            "follow_up": _STRING_OR_NULL if request.may_follow_up else nothing,
+            "prepared_follow_up": {"anyOf": [nothing, {"type": "integer", "enum": offered}]} if offered else nothing,
             "next_question": {"type": "null"} if request.next_question is None else {"type": "string"},
         },
     }
@@ -237,6 +293,12 @@ def _numbered(texts: Sequence[str]) -> list[str]:
     return [f"{number}. {text}" for number, text in enumerate(texts)]
 
 
+def _refusal(reason: str | None) -> list[str]:
+    if reason is None:
+        return []
+    return ["", f"Your previous reply was not accepted: {reason}. Reply again to the same request so that it fits exactly."]
+
+
 def turn_request_text(request: TurnRequest) -> str:
     lines = [
         f"Language of the interview: {LANGUAGE_NAMES[request.language]}",
@@ -254,6 +316,7 @@ def turn_request_text(request: TurnRequest) -> str:
         "",
         "Conversation on this question:",
         *_conversation(request.exchanges),
+        *_refusal(request.rejected_because),
     ]
     return "\n".join(lines)
 
@@ -286,6 +349,7 @@ def assess_request_text(request: AssessRequest) -> str:
     ]
     for item in request.items:
         lines.extend(_assess_item_text(item))
+    lines.extend(_refusal(request.rejected_because))
     return "\n".join(lines)
 
 
@@ -319,17 +383,18 @@ class ClaudeCodeInterviewer:
 
     def assess(self, request: AssessRequest) -> AssessReply:
         aloud = any(_said_aloud(item.exchanges) for item in request.items)
-        return _asked(
-            AssessReply,
+        keyed = _asked(
+            _KeyedAssessment,
             executable=self._executable,
             model=self._assess_model,
             effort=self._assess_effort,
             timeout_seconds=ASSESS_TIMEOUT_SECONDS,
             system_prompt=SPOKEN_ASSESS_PROMPT if aloud else ASSESS_PROMPT,
-            schema=ASSESS_SCHEMA,
+            schema=assess_schema(request),
             request=assess_request_text(request),
             label="interview debrief",
         )
+        return _by_position(keyed, request)
 
     def _quick[Shape: BaseModel](self, shape: type[Shape], prompt: str, schema: dict, request: str, label: str) -> Shape:
         return _asked(

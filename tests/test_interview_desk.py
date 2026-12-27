@@ -1,5 +1,6 @@
 import random
 
+import pytest
 from test_interview_support import (
     MAP_ANSWER,
     STARTED_AT,
@@ -18,7 +19,7 @@ from test_interview_support import (
 from content_scraper.cards import CardKind, Origin, Retired, Verification, save_cards
 from content_scraper.interview import card_results, database_path
 from content_scraper.interview.desk import IDLE
-from content_scraper.interview.engine import ModelBrokeContract
+from content_scraper.interview.engine import ModelBrokeContract, ModelFailed
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.records import AssessReply, Grade, Intent, Listening
 
@@ -257,7 +258,7 @@ def test_a_running_interview_is_closed_when_its_card_changed_before_the_restart(
 
 
 def test_a_debrief_that_failed_can_be_asked_for_again(tmp_path):
-    model = ScriptedInterviewer([moving_on(next_question=None)], ModelBrokeContract("the model reply does not match the schema"))
+    model = ScriptedInterviewer([moving_on(next_question=None)], ModelFailed("the Claude Code CLI did not finish in 900 seconds"))
     desk = desk_over(tmp_path, (map_card(),), model)
     english_interview(desk, questions=1)
 
@@ -265,21 +266,19 @@ def test_a_debrief_that_failed_can_be_asked_for_again(tmp_path):
     model.will_assess(everything_covered)
     report = run(desk, "/report")
 
-    assert ending[2].startswith("Разбор не получился: the model reply does not match the schema")
+    assert ending[2].startswith("Разбор не получился: the Claude Code CLI did not finish in 900 seconds")
     assert report[1].startswith("Interview debrief\nVerdict: hire")
     assert run(desk, "/report")[0].startswith("Interview debrief\nVerdict: hire")
     assert len(model.assess_requests) == 2
 
 
 def test_a_turn_the_model_failed_leaves_the_interview_where_it_was(tmp_path):
-    model = ScriptedInterviewer([following_up("One more?", prepared=5), moving_on(next_question=None)], everything_covered)
+    model = ScriptedInterviewer([following_up("One more?", prepared=5)] * 2 + [moving_on(next_question=None)], everything_covered)
     desk = desk_over(tmp_path, (map_card(),), model)
     english_interview(desk, questions=1)
 
-    try:
+    with pytest.raises(ModelBrokeContract, match="prepared follow-up 5 is not on offer"):
         run(desk, "A hash table.")
-    except ModelBrokeContract:
-        pass
 
     assert desk.listening() == Listening("en", "Tell me, How is a map implemented in Go?")
     assert run(desk, "A hash table.")[0] == EN.closing
@@ -371,3 +370,24 @@ def test_the_owner_is_told_what_is_coming_before_the_wait_for_the_model(tmp_path
         "Интервью: техническое по темам; темы: все; вопросов: 1; язык: en; голос: off. Подходящих карточек: 1."
     ]
     assert shown_when_the_model_was_asked["debrief"][-2:] == [EN.closing, "Готовлю разбор, это около минуты."]
+
+
+def test_a_debrief_that_twice_does_not_fit_the_cards_is_explained_and_the_answers_are_kept(tmp_path):
+    wrong = AssessReply(items=(verdict_on(1, [True, True]),), summary="Short of a mark.")
+    model = ScriptedInterviewer([moving_on(next_question=None)], wrong)
+    desk = desk_over(tmp_path, (map_card(),), model)
+    english_interview(desk, questions=1)
+
+    ending = run(desk, "A hash table.")
+    model.will_assess(everything_covered)
+    report = run(desk, "/report")
+
+    assert ending[2] == (
+        "Разбор не получился: модель дважды вернула оценки, которые не сходятся с карточками. "
+        "Ответы сохранены, повторить разбор: /report.\n\n"
+        "Что не сошлось: question 1: 2 key point marks for 3 key points; asked again with this reason, "
+        "and then: question 1: 2 key point marks for 3 key points"
+    )
+    assert len(model.assess_requests) == 3
+    assert report[1].startswith("Interview debrief\nVerdict: hire")
+    assert "Your answer as it was recognised:\nA hash table." in run(desk, "/answer 1")[0]

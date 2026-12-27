@@ -179,7 +179,7 @@ def test_no_more_than_two_follow_ups_per_question():
 
 def test_a_follow_up_beyond_the_limit_is_an_error_and_the_turn_does_not_count():
     model = ScriptedInterviewer(
-        [following_up("And iteration?", prepared=0), following_up("And growth?", prepared=1), following_up("One more thing?")]
+        [following_up("And iteration?", prepared=0), following_up("And growth?", prepared=1), *[following_up("One more thing?")] * 2]
     )
     interview, _ = started(model)
     interview.hear("It is a hash table.")
@@ -203,7 +203,7 @@ def test_a_prepared_follow_up_is_not_offered_twice():
 
 
 def test_a_prepared_follow_up_that_is_not_on_offer_is_an_error():
-    model = ScriptedInterviewer([following_up("And something else?", prepared=7)])
+    model = ScriptedInterviewer([following_up("And something else?", prepared=7)] * 2)
     interview, _ = started(model)
 
     with pytest.raises(ModelBrokeContract, match="not on offer"):
@@ -271,7 +271,7 @@ def test_ending_early_closes_the_interview_and_marks_the_open_question():
 
 
 def test_a_wording_missing_for_the_next_question_is_an_error():
-    interview, _ = started(ScriptedInterviewer([moving_on(next_question=None)]))
+    interview, _ = started(ScriptedInterviewer([moving_on(next_question=None)] * 2))
 
     with pytest.raises(ModelBrokeContract, match="without its wording"):
         interview.hear("It is a hash table.")
@@ -323,3 +323,19 @@ def test_the_guard_stops_a_secret_that_is_a_single_term_and_not_one_leftover_wor
         ("индекс бакета вычисляется из hashCode ключа",),
         [*public, "индекс бакета считается из хеш-кода ключа"],
     )
+
+
+def test_a_turn_that_breaks_the_contract_is_asked_for_once_more_with_the_reason_and_the_owner_does_not_repeat_the_answer():
+    model = ScriptedInterviewer([following_up("And something else?", prepared=7), moving_on()])
+    interview, _ = started(model)
+
+    reply = interview.hear("It is a hash table.")
+
+    first, second = model.turn_requests
+    assert reply.text == f"{EN.acknowledgements[0]} Here is the next question?"
+    assert first.rejected_because is None
+    assert second.rejected_because == "prepared follow-up 7 is not on offer"
+    assert second.exchanges == first.exchanges
+    assert "Your previous reply was not accepted: prepared follow-up 7 is not on offer" in turn_request_text(second)
+    assert "previous reply" not in turn_request_text(first)
+    assert [exchange.text for exchange in interview.state.asked[0].exchanges].count("It is a hash table.") == 1

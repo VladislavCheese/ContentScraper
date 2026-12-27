@@ -364,3 +364,47 @@ def test_a_delivery_that_mixes_the_two_forms_does_not_pass_as_a_reply():
                 "delivery": {"form": "stance", "situation": True, "task": True, "action": True, "result": True, "concrete_result": True, "length": "fine", "remark": ""},
             }
         )
+
+
+BONUS_MAP = map_card(bonus_points=("iteration order is random", "sync.Map for many readers", "Swiss tables since Go 1.24"))
+
+
+def replies_in_turn(*replies):
+    left = list(replies)
+    return lambda request: left.pop(0)
+
+
+def test_a_debrief_that_does_not_fit_the_card_is_asked_for_once_more_with_the_reason():
+    state, cards, model = finished_session((BONUS_MAP,), [moving_on(next_question=None)], ["A hash table."])
+    model.will_assess(
+        replies_in_turn(
+            AssessReply(items=(verdict_on(1, [True, True, True], bonus=[True, False]),), summary="First try."),
+            AssessReply(items=(verdict_on(1, [True, True, True], bonus=[True, False, False]),), summary="Second try."),
+        )
+    )
+
+    assessment = assess(state, cards, model, {})
+
+    first, second = model.assess_requests
+    assert assessment.summary == "Second try."
+    assert [point.covered for point in assessment.results[0].bonus_points] == [True, False, False]
+    assert first.rejected_because is None
+    assert second.rejected_because == "question 1: 2 bonus point marks for 3 bonus points"
+    assert second.items == first.items
+    assert "Your previous reply was not accepted: question 1: 2 bonus point marks for 3 bonus points" in assess_request_text(second)
+    assert "previous reply" not in assess_request_text(first)
+
+
+def test_a_debrief_that_does_not_fit_the_card_twice_is_one_error_that_names_both_reasons():
+    state, cards, model = finished_session((BONUS_MAP,), [moving_on(next_question=None)], ["A hash table."])
+    model.will_assess(
+        replies_in_turn(
+            AssessReply(items=(verdict_on(1, [True, True, True], bonus=[True, False]),), summary="First try."),
+            AssessReply(items=(verdict_on(1, [True, True], bonus=[True, False, False]),), summary="Second try."),
+        )
+    )
+
+    with pytest.raises(ModelBrokeContract, match="2 bonus point marks for 3 bonus points.*asked again.*2 key point marks for 3 key points"):
+        assess(state, cards, model, {})
+
+    assert len(model.assess_requests) == 2

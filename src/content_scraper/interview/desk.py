@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from content_scraper.cards import CARDS_FILE, Card, CardFile, CardKind, fingerprint, load_cards
 from content_scraper.interview.assessment import NoSuchQuestion, assess, render_reference, render_report
 from content_scraper.interview.classroom import Classroom
-from content_scraper.interview.engine import Interview, ModelFailed, StaleSession, answered, last_question
+from content_scraper.interview.engine import Interview, ModelBrokeContract, ModelFailed, StaleSession, answered, last_question
 from content_scraper.interview.hearing import hint_after_a_question
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.plan import LANGUAGES, InterviewKind, Plan
@@ -50,6 +50,10 @@ COMMANDS = """\
 /answer и номер — эталонный ответ на вопрос из разбора"""
 IDLE = "Сейчас ничего не идёт. /begin — интервью, /study — занятие, /start — все команды."
 STUDY_SOURCE = "interview"
+DEBRIEF_DID_NOT_FIT = (
+    "Разбор не получился: модель дважды вернула оценки, которые не сходятся с карточками. "
+    "Ответы сохранены, повторить разбор: /report."
+)
 MISTAKE_THE_CARD_NO_LONGER_NAMES = "Типичная ошибка, которую карточка называла во время интервью."
 
 
@@ -417,6 +421,9 @@ class Desk:
         yield Out("Готовлю разбор, это около минуты.")
         try:
             assessment = self._assessed(state, cards)
+        except ModelBrokeContract as error:
+            yield Out(f"{DEBRIEF_DID_NOT_FIT}\n\nЧто не сошлось: {error}")
+            return
         except ModelFailed as error:
             yield Out(f"Разбор не получился: {error}\n\nОтветы сохранены, повторить разбор: /report.")
             return

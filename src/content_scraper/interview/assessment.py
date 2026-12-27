@@ -121,30 +121,43 @@ def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer, o
             results=results,
             study=tuple(result.card_id for result in results),
         )
-    reply = model.assess(
-        AssessRequest(
-            kind=state.plan.kind,
-            language=language,
-            items=tuple(
-                AssessItem(
-                    number=position + 1,
-                    kind=cards[state.asked[position].card_id].kind,
-                    question=cards[state.asked[position].card_id].question,
-                    reference_answer=cards[state.asked[position].card_id].answer,
-                    key_points=cards[state.asked[position].card_id].key_points,
-                    bonus_points=cards[state.asked[position].card_id].bonus_points,
-                    common_mistake=cards[state.asked[position].card_id].common_mistake,
-                    owner_story=owner_stories.get(state.asked[position].card_id),
-                    exchanges=tuple(state.asked[position].exchanges),
-                )
-                for position in to_judge
-            ),
-            unanswered=len(state.asked) - len(to_judge),
-        )
+    request = AssessRequest(
+        kind=state.plan.kind,
+        language=language,
+        items=tuple(
+            AssessItem(
+                number=position + 1,
+                kind=cards[state.asked[position].card_id].kind,
+                question=cards[state.asked[position].card_id].question,
+                reference_answer=cards[state.asked[position].card_id].answer,
+                key_points=cards[state.asked[position].card_id].key_points,
+                bonus_points=cards[state.asked[position].card_id].bonus_points,
+                common_mistake=cards[state.asked[position].card_id].common_mistake,
+                owner_story=owner_stories.get(state.asked[position].card_id),
+                exchanges=tuple(state.asked[position].exchanges),
+            )
+            for position in to_judge
+        ),
+        unanswered=len(state.asked) - len(to_judge),
+        rejected_because=None,
     )
+    try:
+        return _fitted(state, cards, model, owner_stories, request)
+    except ModelBrokeContract as first:
+        try:
+            return _fitted(state, cards, model, owner_stories, request.model_copy(update={"rejected_because": str(first)}))
+        except ModelBrokeContract as second:
+            raise ModelBrokeContract(f"{first}; asked again with this reason, and then: {second}") from second
+
+
+def _fitted(
+    state: SessionState, cards: Mapping[str, Card], model: Interviewer, owner_stories: Mapping[str, str], request: AssessRequest
+) -> Assessment:
+    reply = model.assess(request)
+    asked_for = [item.number for item in request.items]
     verdicts = {verdict.number: verdict for verdict in reply.items}
-    if sorted(verdicts) != [position + 1 for position in to_judge] or len(verdicts) != len(reply.items):
-        raise ModelBrokeContract(f"verdicts for questions {sorted(verdict.number for verdict in reply.items)}, asked for {to_judge}")
+    if sorted(verdicts) != asked_for or len(verdicts) != len(reply.items):
+        raise ModelBrokeContract(f"verdicts for questions {sorted(verdict.number for verdict in reply.items)}, asked for {asked_for}")
     results = tuple(
         _judged(position, asked, cards[asked.card_id], verdicts[position + 1], owner_stories.get(asked.card_id))
         if position + 1 in verdicts
@@ -153,7 +166,7 @@ def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer, o
     )
     return Assessment(
         session_id=state.session_id,
-        language=language,
+        language=request.language,
         verdict=overall_verdict(results),
         summary=reply.summary.strip(),
         results=results,

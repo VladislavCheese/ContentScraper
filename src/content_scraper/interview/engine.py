@@ -132,9 +132,12 @@ class Interview:
             exchanges=(*current.exchanges, Exchange(role=Role.OWNER, move=Move.ANSWER, text=said, spoken=spoken)),
             may_follow_up=current.follow_ups < MAX_FOLLOW_UPS,
             next_question=None if upcoming is None else upcoming.question,
+            rejected_because=None,
         )
-        turn = self._model.turn(request)
-        self._check(turn, request)
+        try:
+            turn = self._checked_turn(request)
+        except ModelBrokeContract as error:
+            turn = self._checked_turn(request.model_copy(update={"rejected_because": str(error)}))
         if turn.intent in (Intent.ANSWER, Intent.NO_ANSWER):
             reply = self._after_answer(state, current, card, upcoming, turn, said, spoken, now)
         else:
@@ -173,6 +176,11 @@ class Interview:
         if state.pending_card_id is None or (state.deadline is not None and now >= state.deadline):
             return None
         return self._cards[state.pending_card_id]
+
+    def _checked_turn(self, request: TurnRequest) -> TurnReply:
+        turn = self._model.turn(request)
+        self._check(turn, request)
+        return turn
 
     def _check(self, turn: TurnReply, request: TurnRequest) -> None:
         if any(number not in range(len(request.key_points)) for number in turn.covered):

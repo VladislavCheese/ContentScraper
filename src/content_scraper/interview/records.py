@@ -96,6 +96,7 @@ class TurnRequest(_Frozen):
     exchanges: tuple[Exchange, ...]
     may_follow_up: bool
     next_question: str | None
+    rejected_because: str | None
 
 
 class TurnReply(_Frozen):
@@ -124,6 +125,7 @@ class AssessRequest(_Frozen):
     language: str
     items: tuple[AssessItem, ...]
     unanswered: int
+    rejected_because: str | None
 
 
 class SpokenLength(StrEnum):

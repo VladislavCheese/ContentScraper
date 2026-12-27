@@ -11,7 +11,6 @@ from content_scraper.interview.claude import (
     ASSESS_EFFORT,
     ASSESS_MODEL,
     ASSESS_PROMPT,
-    ASSESS_SCHEMA,
     CLARIFY_PROMPT,
     PHRASE_PROMPT,
     SPOKEN_ASSESS_PROMPT,
@@ -21,6 +20,7 @@ from content_scraper.interview.claude import (
     TURN_PROMPT,
     TYPED,
     ClaudeCodeInterviewer,
+    assess_schema,
     turn_schema,
 )
 from content_scraper.interview.engine import ModelBrokeContract, ModelFailed
@@ -67,6 +67,7 @@ TURN = TurnRequest(
     exchanges=CONVERSATION,
     may_follow_up=True,
     next_question="Чем slice отличается от массива?",
+    rejected_because=None,
 )
 
 
@@ -138,7 +139,8 @@ def test_the_turn_prompt_forbids_revealing_and_judging():
 
 
 def test_an_answer_said_aloud_is_read_through_recognition_noise(cli):
-    cli.will_return(TURN_REPLY, {"items": [], "summary": "Знает основу."})
+    marks = {"0": True, "1": False, "2": False}
+    cli.will_return(TURN_REPLY, {"questions": {"1": keyed_verdict(key_points=marks, bonus_points={})}, "summary": "Знает основу."})
     interviewer = ClaudeCodeInterviewer(cli.executable)
     item = AssessItem(
         number=1,
@@ -153,7 +155,7 @@ def test_an_answer_said_aloud_is_read_through_recognition_noise(cli):
     )
 
     interviewer.turn(TURN.model_copy(update={"exchanges": SAID_ALOUD}))
-    interviewer.assess(AssessRequest(kind=InterviewKind.TECHNICAL, language="ru", items=(item,), unanswered=0))
+    interviewer.assess(AssessRequest(kind=InterviewKind.TECHNICAL, language="ru", items=(item,), unanswered=0, rejected_because=None))
 
     assert option(cli.call(0), "--system-prompt") == SPOKEN_TURN_PROMPT
     assert option(cli.call(1), "--system-prompt") == SPOKEN_ASSESS_PROMPT
@@ -229,20 +231,20 @@ def test_the_debrief_goes_to_the_stronger_model_with_the_whole_card(cli):
             ),
         ),
         unanswered=2,
+        rejected_because=None,
     )
     cli.will_return(
         {
-            "items": [
-                {
-                    "number": 1,
-                    "key_points": [True, False, False],
-                    "bonus_points": [True],
+            "questions": {
+                "1": {
+                    "key_points": {"0": True, "1": False, "2": False},
+                    "bonus_points": {"0": True},
                     "fell_into_common_mistake": False,
                     "remark": "Нет про рост.",
                     "delivery": None,
                     "story_difference": None,
                 }
-            ],
+            },
             "summary": "Знает основу.",
         }
     )
@@ -266,7 +268,7 @@ def test_the_debrief_goes_to_the_stronger_model_with_the_whole_card(cli):
     call = cli.call()
     assert (option(call, "--model"), option(call, "--effort")) == (ASSESS_MODEL, ASSESS_EFFORT)
     assert option(call, "--system-prompt") == ASSESS_PROMPT
-    assert json.loads(option(call, "--json-schema")) == ASSESS_SCHEMA
+    assert json.loads(option(call, "--json-schema")) == assess_schema(request)
     assert MAP_ANSWER in call["stdin"]
     assert "Questions left without an answer: 2" in call["stdin"]
     assert "Bonus points:\n0. iteration order is random" in call["stdin"]
@@ -279,7 +281,7 @@ def test_the_debrief_prompt_keeps_the_bar_near_the_card():
     assert "Do not name a hiring verdict" in ASSESS_PROMPT
     assert "never treat a missed one as a gap" in ASSESS_PROMPT
     assert "how the spoken answer differs from it" in ASSESS_PROMPT
-    assert "verdict" not in ASSESS_SCHEMA["properties"]
+    assert set(assess_schema(debrief_of(judged_item(1)))["properties"]) == {"questions", "summary"}
 
 
 def test_a_reply_of_another_shape_is_an_error(cli):
@@ -300,9 +302,9 @@ def test_the_plan_names_the_languages_the_prompts_know():
 
 
 def test_the_delivery_form_is_chosen_from_the_card_and_each_form_has_its_own_marks():
-    null, story, stance = ASSESS_SCHEMA["properties"]["items"]["items"]["properties"]["delivery"]["anyOf"]
+    personal = judged_item(1, kind=CardKind.EXPERIENCE)
+    story, stance = assess_schema(debrief_of(personal))["properties"]["questions"]["properties"]["1"]["properties"]["delivery"]["anyOf"]
 
-    assert null == {"type": "null"}
     assert story["properties"]["form"]["enum"] == ["story"]
     assert story["required"] == ["form", "situation", "task", "action", "result", "concrete_result", "length", "remark"]
     assert stance["properties"]["form"]["enum"] == ["stance"]
@@ -312,3 +314,94 @@ def test_the_delivery_form_is_chosen_from_the_card_and_each_form_has_its_own_mar
         assert "choose it from the card alone, its question and key points, before you read the answer" in prompt
         assert "stance when the question asks about motives, preferences, plans, habits or opinions" in prompt
         assert "A stance is never measured against those parts." in prompt
+
+
+def judged_item(number: int, **fields) -> AssessItem:
+    values = {
+        "number": number,
+        "kind": CardKind.THEORY,
+        "question": "Как устроена map в Go?",
+        "reference_answer": MAP_ANSWER,
+        "key_points": MAP_POINTS,
+        "bonus_points": ("iteration order is random", "sync.Map for many readers"),
+        "common_mistake": MAP_MISTAKE,
+        "owner_story": None,
+        "exchanges": CONVERSATION,
+    }
+    return AssessItem(**(values | fields))
+
+
+def debrief_of(*items: AssessItem) -> AssessRequest:
+    return AssessRequest(kind=InterviewKind.MIXED, language="ru", items=items, unanswered=0, rejected_because=None)
+
+
+def test_the_debrief_schema_names_every_mark_the_cards_need_so_that_none_can_be_left_out():
+    story = judged_item(3, kind=CardKind.BEHAVIOURAL, bonus_points=(), common_mistake=None, owner_story="We argued about a migration.")
+    schema = assess_schema(debrief_of(judged_item(1), story))
+
+    questions = schema["properties"]["questions"]
+    first, third = questions["properties"]["1"], questions["properties"]["3"]
+    assert (questions["required"], questions["additionalProperties"]) == (["1", "3"], False)
+    assert first["properties"]["key_points"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["0", "1", "2"],
+        "properties": {"0": {"type": "boolean"}, "1": {"type": "boolean"}, "2": {"type": "boolean"}},
+    }
+    assert first["properties"]["bonus_points"]["required"] == ["0", "1"]
+    assert first["properties"]["delivery"] == {"type": "null"}
+    assert first["properties"]["story_difference"] == {"type": "null"}
+    assert first["properties"]["fell_into_common_mistake"] == {"type": "boolean"}
+    assert third["properties"]["bonus_points"] == {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
+    assert [form["properties"]["form"]["enum"] for form in third["properties"]["delivery"]["anyOf"]] == [["story"], ["stance"]]
+    assert third["properties"]["story_difference"] == {"type": "string"}
+    assert third["properties"]["fell_into_common_mistake"] == {"type": "boolean", "enum": [False]}
+
+
+def keyed_verdict(**fields) -> dict:
+    values = {
+        "key_points": {"0": True, "1": False, "2": False},
+        "bonus_points": {"0": True, "1": False},
+        "fell_into_common_mistake": False,
+        "remark": "Нет про рост.",
+        "delivery": None,
+        "story_difference": None,
+    }
+    return values | fields
+
+
+def test_marks_come_back_under_the_number_of_their_point_and_are_put_in_the_order_of_the_card(cli):
+    request = debrief_of(judged_item(1))
+    cli.will_return({"questions": {"1": keyed_verdict(key_points={"2": False, "0": True, "1": False})}, "summary": "Знает основу."})
+
+    reply = ClaudeCodeInterviewer(cli.executable).assess(request)
+
+    assert reply.items[0].key_points == (True, False, False)
+    assert reply.items[0].bonus_points == (True, False)
+    assert json.loads(option(cli.call(), "--json-schema")) == assess_schema(request)
+    assert "under the number of each key point" in option(cli.call(), "--system-prompt")
+
+
+@pytest.mark.parametrize(
+    ("questions", "complaint"),
+    [
+        ({"1": keyed_verdict(bonus_points={"0": True})}, r"question 1: marks for bonus points \['0'\], the card has \['0', '1'\]"),
+        ({"1": keyed_verdict(key_points={"0": True, "1": True, "2": True, "3": True})}, "question 1: marks for key points"),
+        ({"2": keyed_verdict()}, r"verdicts for questions \['2'\], asked for \['1'\]"),
+    ],
+)
+def test_marks_that_do_not_match_the_points_of_the_card_are_refused_with_the_reason(cli, questions, complaint):
+    cli.will_return({"questions": questions, "summary": "Знает основу."})
+
+    with pytest.raises(ModelBrokeContract, match=complaint):
+        ClaudeCodeInterviewer(cli.executable).assess(debrief_of(judged_item(1)))
+
+
+def test_the_turn_schema_offers_only_the_numbers_that_exist():
+    schema = turn_schema(TURN)
+    closed = turn_schema(TURN.model_copy(update={"may_follow_up": False, "prepared_follow_ups": ()}))
+
+    assert schema["properties"]["covered"]["items"] == {"type": "integer", "enum": [0, 1, 2]}
+    assert schema["properties"]["prepared_follow_up"] == {"anyOf": [{"type": "null"}, {"type": "integer", "enum": [1]}]}
+    assert closed["properties"]["prepared_follow_up"] == {"type": "null"}
+    assert closed["properties"]["follow_up"] == {"type": "null"}
