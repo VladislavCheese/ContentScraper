@@ -1,4 +1,5 @@
 import html
+import textwrap
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -16,8 +17,11 @@ GROUP_PADDING = 25
 GROUP_HEADER = 30
 NODE_HEIGHT = 60
 MIN_NODE_WIDTH = 120
-MAX_NODE_WIDTH = 260
 LABEL_CHAR_WIDTH = 8
+LABEL_LINE_CHARS = 22
+LABEL_LINE_HEIGHT = 18
+NODE_PADDING = 30
+WIDE_PADDING = 80
 TEXT_WIDTH = 760
 TEXT_LINE_HEIGHT = 20
 TEXT_LINE_CHARS = 95
@@ -39,6 +43,7 @@ NODE_STYLES = {
 }
 TALL_KINDS = frozenset({NodeKind.DATABASE, NodeKind.STORAGE, NodeKind.EXTERNAL, NodeKind.BALANCER})
 WIDE_KINDS = frozenset({NodeKind.EXTERNAL, NodeKind.BALANCER, NodeKind.CACHE})
+UNNAMED_KINDS = frozenset({NodeKind.OTHER, NodeKind.NOTE})
 EDGE_STYLE = "html=1;rounded=0;labelBackgroundColor=#FFFFFF;"
 ARROW_STYLES = {
     Arrow.FORWARD: "endArrow=classic;",
@@ -93,13 +98,22 @@ class Layout:
     height: int
 
 
+def label_lines(label: str) -> list[str]:
+    return [piece for line in label.splitlines() for piece in textwrap.wrap(line, LABEL_LINE_CHARS) or [""]]
+
+
 def node_size(label: str, kind: NodeKind) -> tuple[int, int]:
-    longest = max((len(line) for line in label.splitlines()), default=0)
-    roomy = kind in WIDE_KINDS
-    width = min(MAX_NODE_WIDTH, max(MIN_NODE_WIDTH, longest * LABEL_CHAR_WIDTH + (90 if roomy else 30)))
-    lines = max(1, sum(max(1, -(-len(line) * LABEL_CHAR_WIDTH // (width - 30))) for line in label.splitlines()))
-    height = max(NODE_HEIGHT + (20 if kind in TALL_KINDS else 0), lines * 18 + 24)
+    lines = label_lines(label)
+    longest = max((len(line) for line in lines), default=0)
+    width = max(MIN_NODE_WIDTH, longest * LABEL_CHAR_WIDTH + (WIDE_PADDING if kind in WIDE_KINDS else NODE_PADDING))
+    height = max(NODE_HEIGHT + (20 if kind in TALL_KINDS else 0), len(lines) * LABEL_LINE_HEIGHT + (50 if kind in WIDE_KINDS else 24))
     return width, height
+
+
+def node_value(label: str, kind: NodeKind) -> str:
+    if not label.strip() and kind not in UNNAMED_KINDS:
+        return f"<i>({html.escape(kind)})</i>"
+    return "<br>".join(html.escape(line) for line in label_lines(label))
 
 
 def ranks_of(positions: dict[str, float]) -> dict[str, int]:
@@ -217,7 +231,7 @@ def _diagram_cells(cells: ET.Element, diagram: Diagram, top: int) -> None:
         cell = ET.SubElement(
             cells,
             "mxCell",
-            {"id": f"n-{node.id}", "value": html.escape(node.label).replace("\n", "<br>"), "style": NODE_STYLES[node.kind], "vertex": "1", "parent": parent},
+            {"id": f"n-{node.id}", "value": node_value(node.label, node.kind), "style": NODE_STYLES[node.kind], "vertex": "1", "parent": parent},
         )
         _geometry(cell, layout.nodes[node.id])
     groups_of = {node.id: node.group for node in diagram.nodes}

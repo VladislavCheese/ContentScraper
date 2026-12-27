@@ -199,3 +199,11 @@ def test_cards_are_indexed_by_the_post_they_were_asked_in(tmp_path):
 def test_a_missing_catalog_says_which_command_makes_it(tmp_path):
     with pytest.raises(NoCatalog, match="run the catalog command first"):
         load_catalog(tmp_path / "catalog.json")
+
+
+def test_the_listing_can_be_narrowed_to_a_kind_or_a_form(tmp_path):
+    stored = TaskFile(version=TASKS_VERSION, generated_at=GENERATED_AT, coding=(coding_task(),), design=(design_task(),))
+
+    assert listed(stored, "design")[-1] == "coding tasks: 0, design tasks: 1"
+    assert listed(stored, None, "implement")[-1] == "coding tasks: 1, design tasks: 0"
+    assert listed(stored, None, "read")[-1] == "coding tasks: 0, design tasks: 0"

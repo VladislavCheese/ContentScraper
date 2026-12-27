@@ -11,7 +11,7 @@ from content_scraper.cards import CARDS_FILE
 from content_scraper.cli import USER_AGENT, boosty_token
 from content_scraper.sources.boosty import BoostyBlog
 from content_scraper.stages.extract import DEFAULT_MODEL
-from content_scraper.tasks.contract import TASKS_FILE, CodingTask, DesignTask, TaskFile, load_tasks
+from content_scraper.tasks.contract import TASKS_FILE, CodingForm, CodingTask, DesignTask, TaskFile, load_tasks
 from content_scraper.tasks.files import SOLUTION_PAGE, STEERING_PAGE, TASK_PAGE, problems_of, store, task_directory
 from content_scraper.tasks.frames import BoostyStills
 from content_scraper.tasks.inventory import INVENTORY_FILE, inventory_lines, save_inventory, take_inventory
@@ -45,7 +45,9 @@ def main(arguments: list[str]) -> int:
     inventory.add_argument("posts", nargs="*")
     rebuild = commands.add_parser("rebuild")
     rebuild.add_argument("only", nargs="*", metavar="task-or-post")
-    commands.add_parser("list")
+    listing = commands.add_parser("list")
+    listing.add_argument("--kind", choices=("coding", "design"))
+    listing.add_argument("--form", choices=tuple(CodingForm))
     show = commands.add_parser("show")
     show.add_argument("task")
     show.add_argument("--steering", action="store_true")
@@ -60,7 +62,7 @@ def main(arguments: list[str]) -> int:
         print(f"catalog entries: {snapshot_catalog(chosen.data / 'registry.sqlite', home / CATALOG_FILE)}")
         return 0
     if chosen.command == "list":
-        print("\n".join(listed(load_tasks(home / TASKS_FILE))))
+        print("\n".join(listed(load_tasks(home / TASKS_FILE), chosen.kind, chosen.form)))
         return 0
     if chosen.command == "show":
         return shown(home, load_tasks(home / TASKS_FILE), chosen.task, chosen.steering, chosen.solution)
@@ -94,16 +96,18 @@ def main(arguments: list[str]) -> int:
     return 1 if failed else 0
 
 
-def listed(stored: TaskFile) -> list[str]:
+def listed(stored: TaskFile, kind: str | None = None, form: str | None = None) -> list[str]:
     lines = []
-    for task in (*stored.coding, *stored.design):
+    coding = [task for task in stored.coding if kind in (None, "coding") and form in (None, task.form)]
+    design = [task for task in stored.design if kind in (None, "design") and form is None]
+    for task in (*coding, *design):
         detail = f"{task.form} {task.programming_language}" if isinstance(task, CodingTask) else "design"
         source = task.source
         lines.append(
             f"{task.id}  {task.state:10}  {task.validation.sufficiency.verdict:27}  {detail:18}  {task.title}\n"
             f"         {source.published_on} {source.company or '-'} {clock(source.start_seconds)}-{clock(source.end_seconds)} {source.url}"
         )
-    lines.append(f"coding tasks: {len(stored.coding)}, design tasks: {len(stored.design)}")
+    lines.append(f"coding tasks: {len(coding)}, design tasks: {len(design)}")
     return lines
 
 

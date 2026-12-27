@@ -1,7 +1,7 @@
 import xml.etree.ElementTree as ET
 
 from content_scraper.tasks.contract import Arrow, Diagram, Edge, Node, NodeKind
-from content_scraper.tasks.diagram import Page, TextBlock, cells_of, drawing_problems, drawio, laid_out, mermaid, ranks_of
+from content_scraper.tasks.diagram import Page, TextBlock, cells_of, drawing_problems, drawio, laid_out, mermaid, node_size, node_value, ranks_of
 from test_tasks_support import diagram
 
 
@@ -146,3 +146,15 @@ def test_mermaid_keeps_a_plain_line_and_escapes_quotes():
     )
 
     assert mermaid(plain) == 'flowchart LR\n    n1["The #quot;A#quot;"]\n    n2("b")\n    n1 --- n2\n'
+
+
+def test_a_long_caption_is_broken_into_lines_and_the_shape_grows_with_it():
+    caption = "External payment service (several banks)"
+
+    assert node_value(caption, NodeKind.EXTERNAL) == "External payment<br>service (several<br>banks)"
+    assert node_size(caption, NodeKind.EXTERNAL)[1] > node_size("Bank", NodeKind.EXTERNAL)[1]
+
+
+def test_a_shape_without_a_caption_shows_what_it_is():
+    assert node_value("", NodeKind.CLIENT) == "<i>(client)</i>"
+    assert node_value("", NodeKind.OTHER) == ""
