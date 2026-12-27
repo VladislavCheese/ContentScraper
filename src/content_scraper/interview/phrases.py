@@ -49,7 +49,7 @@ PHRASES = {
         covered="+",
         missed="−",
         also_strong="Ещё сильное",
-        story_difference="Чем ответ отличается от вашей записанной истории",
+        story_difference="Чем ответ отличается от твоей записанной истории",
         grades={"passed": "ответ засчитан", "partial": "ответ неполный", "failed": "ответ не засчитан", "skipped": "без ответа"},
         common_mistake="Типичная ошибка допущена",
         delivery="Подача",
@@ -65,7 +65,7 @@ PHRASES = {
         card_changed="Карточка изменилась после интервью, ниже её текущий текст.",
         card_gone="Этой карточки в базе больше нет.",
         question_title="Вопрос",
-        your_answer="Ваш ответ, как он распознан",
+        your_answer="Твой ответ, как он распознан",
         no_answer_given="Ответа не было.",
     ),
     "en": Phrases(

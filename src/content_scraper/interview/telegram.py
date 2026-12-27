@@ -185,7 +185,7 @@ class Bot:
             raise
         except Exception as error:
             logger.exception("a turn failed")
-            self._api.send_text(chat_id, f"Не получилось: {type(error).__name__}. Ход не засчитан, повторите сообщение.", ())
+            self._api.send_text(chat_id, f"Не получилось: {type(error).__name__}. Ход не засчитан, повтори сообщение.", ())
 
     def _said(self, message: dict, chat_id: int) -> str | None:
         if "text" in message:
@@ -200,9 +200,9 @@ class Bot:
         with tempfile.TemporaryDirectory() as scratch:
             recording = Path(scratch) / "answer.ogg"
             self._api.download(message["voice"]["file_id"], recording)
-            said = self._ear.hear(recording, listening.language, listening.question)
+            said = self._ear.hear(recording, listening.language, listening.hint)
         if not said.strip():
-            self._api.send_text(chat_id, "Не расслышал ответ, запишите его ещё раз.", ())
+            self._api.send_text(chat_id, "Не расслышал ответ, запиши его ещё раз.", ())
             return None
         return said
 

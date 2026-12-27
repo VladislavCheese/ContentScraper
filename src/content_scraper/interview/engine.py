@@ -51,6 +51,10 @@ def answered(asked: Asked) -> bool:
     return any(exchange.move is Move.ANSWER for exchange in asked.exchanges)
 
 
+def answered_aloud(asked: Asked) -> bool:
+    return any(exchange.move is Move.ANSWER and exchange.spoken for exchange in asked.exchanges)
+
+
 def last_question(asked: Asked) -> str:
     return next(
         exchange.text for exchange in reversed(asked.exchanges) if exchange.move in (Move.QUESTION, Move.FOLLOW_UP)
@@ -113,7 +117,7 @@ class Interview:
     def listening_to(self) -> str:
         return last_question(self._open(self._state))
 
-    def hear(self, said: str) -> Reply:
+    def hear(self, said: str, *, spoken: bool = False) -> Reply:
         state = self._state.model_copy(deep=True)
         current = self._open(state)
         card = self._cards[current.card_id]
@@ -125,16 +129,16 @@ class Interview:
             language=state.plan.language,
             key_points=card.key_points,
             prepared_follow_ups=tuple(PreparedFollowUp(number=number, text=card.follow_ups[number]) for number in unused),
-            exchanges=(*current.exchanges, Exchange(role=Role.OWNER, move=Move.ANSWER, text=said)),
+            exchanges=(*current.exchanges, Exchange(role=Role.OWNER, move=Move.ANSWER, text=said, spoken=spoken)),
             may_follow_up=current.follow_ups < MAX_FOLLOW_UPS,
             next_question=None if upcoming is None else upcoming.question,
         )
         turn = self._model.turn(request)
         self._check(turn, request)
         if turn.intent in (Intent.ANSWER, Intent.NO_ANSWER):
-            reply = self._after_answer(state, current, card, upcoming, turn, said, now)
+            reply = self._after_answer(state, current, card, upcoming, turn, said, spoken, now)
         else:
-            reply = self._aside(state, current, card, turn.intent, said)
+            reply = self._aside(state, current, card, turn.intent, said, spoken)
         self._state = state
         return reply
 
@@ -194,14 +198,15 @@ class Interview:
         upcoming: Card | None,
         turn: TurnReply,
         said: str,
+        spoken: bool,
         now: datetime,
     ) -> Reply:
-        current.exchanges.append(Exchange(role=Role.OWNER, move=Move.ANSWER, text=said))
+        current.exchanges.append(Exchange(role=Role.OWNER, move=Move.ANSWER, text=said, spoken=spoken))
         if turn.decision is Decision.FOLLOW_UP:
             follow_up = self._follow_up(state, current, card, turn)
             if follow_up is not None:
                 current.follow_ups += 1
-                current.exchanges.append(Exchange(role=Role.INTERVIEWER, move=Move.FOLLOW_UP, text=follow_up))
+                current.exchanges.append(Exchange(role=Role.INTERVIEWER, move=Move.FOLLOW_UP, text=follow_up, spoken=False))
                 return Reply(follow_up, False)
         if upcoming is None:
             return self._finish(state, now)
@@ -227,9 +232,9 @@ class Interview:
             current.prepared_follow_ups_used.append(prepared)
         return turn.follow_up
 
-    def _aside(self, state: SessionState, current: Asked, card: Card, intent: Intent, said: str) -> Reply:
+    def _aside(self, state: SessionState, current: Asked, card: Card, intent: Intent, said: str, spoken: bool) -> Reply:
         asked_again = last_question(current)
-        current.exchanges.append(Exchange(role=Role.OWNER, move=Move.ASIDE, text=said))
+        current.exchanges.append(Exchange(role=Role.OWNER, move=Move.ASIDE, text=said, spoken=spoken))
         if intent is Intent.ASKS_REPEAT:
             return Reply(asked_again, False)
         answer = self._phrases.no_reveal
@@ -243,7 +248,7 @@ class Interview:
                     state.withheld.append(clarified)
                 else:
                     answer = clarified
-        current.exchanges.append(Exchange(role=Role.INTERVIEWER, move=Move.ASIDE, text=answer))
+        current.exchanges.append(Exchange(role=Role.INTERVIEWER, move=Move.ASIDE, text=answer, spoken=False))
         return Reply(answer, False)
 
     def _ask(self, state: SessionState, card: Card, wording: str, seen_secrets: tuple[str, ...]) -> str:
@@ -254,7 +259,7 @@ class Interview:
             Asked(
                 card_id=card.id,
                 fingerprint=fingerprint(card),
-                exchanges=[Exchange(role=Role.INTERVIEWER, move=Move.QUESTION, text=wording)],
+                exchanges=[Exchange(role=Role.INTERVIEWER, move=Move.QUESTION, text=wording, spoken=False)],
                 follow_ups=0,
                 prepared_follow_ups_used=[],
                 clarifications=0,

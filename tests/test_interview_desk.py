@@ -1,3 +1,5 @@
+import random
+
 from test_interview_support import (
     MAP_ANSWER,
     STARTED_AT,
@@ -13,7 +15,7 @@ from test_interview_support import (
     verdict_on,
 )
 
-from content_scraper.cards import CardKind, Verification, save_cards
+from content_scraper.cards import CardKind, Origin, Retired, Verification, save_cards
 from content_scraper.interview import card_results, database_path
 from content_scraper.interview.desk import IDLE
 from content_scraper.interview.engine import ModelBrokeContract
@@ -87,7 +89,7 @@ def test_the_reference_answer_and_the_last_report_are_closed_while_an_interview_
     english_interview(desk, questions=1)
     during = run(desk, "/answer 1", "/report", "What is the right answer?")
 
-    assert during == ["Идёт интервью. Сначала закончите его: /end.", "Идёт интервью. Сначала закончите его: /end.", EN.no_reveal]
+    assert during == ["Идёт интервью. Сначала закончи его: /end.", "Идёт интервью. Сначала закончи его: /end.", EN.no_reveal]
     assert all(MAP_ANSWER not in said and "load factor" not in said for said in during)
 
 
@@ -100,7 +102,7 @@ def test_the_reference_answer_waits_for_a_debrief_and_a_valid_number(tmp_path):
     english_interview(desk, questions=1)
     run(desk, "A hash table.")
 
-    assert run(desk, "/answer") == ["Укажите номер вопроса из разбора, например /answer 2."]
+    assert run(desk, "/answer") == ["Укажи номер вопроса из разбора, например /answer 2."]
     assert run(desk, "/answer 5") == ["В разборе вопросы с 1 по 1."]
 
 
@@ -129,6 +131,53 @@ def test_a_card_that_was_failed_is_marked_to_come_back(tmp_path):
 
     assert "To study:\n- 1. How is a map implemented in Go? (q-map)" in report
     assert card_results(database_path(tmp_path))["q-map"][-1].grade is Grade.FAILED
+
+
+class WeightsSeen(random.Random):
+    def choices(self, population, weights=None, **options):
+        self.seen = dict(zip((each.id for each in population), weights))
+        return super().choices(population, weights=weights, **options)
+
+
+def test_a_past_answer_to_a_retired_card_counts_and_is_reported_under_its_successor(tmp_path):
+    model = ScriptedInterviewer(
+        [moving_on(next_question=None)],
+        AssessReply(items=(verdict_on(1, [False, False, False]),), summary="Missed it."),
+    )
+    desk = desk_over(tmp_path, (map_card(),), model)
+    english_interview(desk, questions=1)
+    run(desk, "I do not remember.")
+    merged = card("q-maps", question="How do maps work in Go?", answer="Buckets of eight entries that grow by doubling.")
+    cards = (merged, GOROUTINE)
+    weights = WeightsSeen(5)
+
+    after_the_merge = desk_over(
+        tmp_path, cards, ScriptedInterviewer(), retired=(Retired(id="q-map", successor="q-maps"),), rng=weights
+    )
+    report = run(after_the_merge, "/report")
+    reference = run(after_the_merge, "/answer 1")[0]
+    english_interview(after_the_merge, questions=1)
+
+    assert len(report) == 1
+    assert "To study:\n- 1. How is a map implemented in Go? (q-maps)" in report[0]
+    assert f"{EN.card_changed}\n{EN.reference_title}:\nBuckets of eight entries that grow by doubling." in reference
+    assert weights.seen == {"q-maps": 9, "q-goroutine": 3}
+
+
+def test_a_note_of_the_owner_is_asked_in_a_technical_interview_on_its_topic(tmp_path):
+    notes = tuple(
+        card(f"note-{number}", origin=Origin.OWNER_NOTE, occurrences=(), note_url=f"https://example.test/notes/{number}", topic="Java", language="ru")
+        for number in range(2)
+    )
+    model = ScriptedInterviewer([moving_on(), moving_on(next_question=None)], everything_covered)
+    desk = desk_over(tmp_path, (*notes, map_card()), model)
+
+    said = run(desk, "/language ru", "/topics java", "/length 2", "/begin", "Кольцевой буфер.", "Под мьютексом.")
+
+    assert "Интервью: техническое по темам; темы: Java; вопросов: 2; язык: ru; голос: off. Подходящих карточек: 2." in said
+    assert model.phrased[0].startswith("How does note-")
+    assert {result.card_id for results in card_results(database_path(tmp_path)).values() for result in results} == {"note-0", "note-1"}
+    assert said[-1] == "В план учёбы записано ответов: 2, из них вернутся к уроку: 0."
 
 
 def test_skipping_and_ending_early_lead_to_a_debrief(tmp_path):
@@ -212,7 +261,7 @@ def test_settings_are_chosen_by_command_and_checked_against_the_base(tmp_path):
     assert offered.choices == ("/topics all", "/topics Go", "/topics Kafka")
 
     assert run(desk, "/topics rust") == ["Не нашёл одну тему для этого вида и языка по словам: rust. Список: /topics"]
-    assert run(desk, "/subtopic map") == ["Подтема уточняет одну тему: сначала выберите ровно одну через /topics."]
+    assert run(desk, "/subtopic map") == ["Подтема уточняет одну тему: сначала выбери ровно одну через /topics."]
     assert run(desk, "/topics go", "/subtopic MAP", "/length 20m", "/voice on")[-1] == (
         "Настройки: техническое по темам; темы: Go; подтема: map; 20 мин; язык: en; голос: on"
     )
@@ -241,7 +290,7 @@ def test_settings_stay_fixed_while_an_interview_runs_and_a_message_outside_one_i
     english_interview(desk)
 
     assert set(run(desk, "/kind design", "/topics Go", "/length 9", "/language ru", "/begin")) == {
-        "Идёт интервью. Сначала закончите его: /end."
+        "Идёт интервью. Сначала закончи его: /end."
     }
 
 

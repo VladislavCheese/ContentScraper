@@ -30,8 +30,8 @@ def state(session_id: str, minutes_later: int = 0, finished: bool = True) -> Ses
                 card_id="q-map",
                 fingerprint="fingerprint-of-the-map-card",
                 exchanges=[
-                    Exchange(role=Role.INTERVIEWER, move=Move.QUESTION, text="How is a map built?"),
-                    Exchange(role=Role.OWNER, move=Move.ANSWER, text="It is a hash table."),
+                    Exchange(role=Role.INTERVIEWER, move=Move.QUESTION, text="How is a map built?", spoken=False),
+                    Exchange(role=Role.OWNER, move=Move.ANSWER, text="It is a hash table.", spoken=True),
                 ],
                 follow_ups=0,
                 prepared_follow_ups_used=[],
@@ -58,8 +58,9 @@ def assessment(session_id: str, grades: dict[str, Grade]) -> Assessment:
                 fingerprint=f"fingerprint-of-{card_id}",
                 question=f"Question of {card_id}?",
                 answer_text="It is a hash table.",
+                spoken=True,
                 key_points=tuple(KeyPointResult(text=point, covered=number == 0) for number, point in enumerate(MAP_POINTS)),
-                bonus_points=(),
+                bonus_points=(KeyPointResult(text="iteration order is random", covered=True),),
                 fell_into_common_mistake=card_grade is Grade.FAILED,
                 grade=card_grade,
                 remark="Say how it grows.",
@@ -146,7 +147,41 @@ def test_a_card_comes_back_until_its_latest_answer_is_accepted(tmp_path):
         store.save_state(saved)
         store.save_assessment(saved, assessment(f"session-{number}", grades))
 
-    assert store.cards_to_bring_back() == {"q-slice", "q-chan"}
+    assert store.cards_to_bring_back({}) == {"q-slice", "q-chan"}
+
+
+def test_an_answer_to_a_retired_card_counts_for_its_successor(tmp_path):
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    history = [
+        {"q-old-map": Grade.FAILED, "q-old-slice": Grade.PASSED, "q-old-chan": Grade.FAILED},
+        {"q-map": Grade.PASSED, "q-slice": Grade.FAILED},
+    ]
+    for number, grades in enumerate(history, start=1):
+        saved = state(f"session-{number}", minutes_later=60 * number)
+        store.save_state(saved)
+        store.save_assessment(saved, assessment(f"session-{number}", grades))
+
+    successors = {"q-old-map": "q-map", "q-old-slice": "q-slice", "q-old-chan": "q-chan"}
+
+    assert store.cards_to_bring_back(successors) == {"q-slice", "q-chan"}
+
+
+def test_the_answers_of_a_debriefed_session_wait_for_the_study_schedule_until_the_session_is_marked(tmp_path):
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    saved = state("session-1")
+    store.save_state(saved)
+    assert store.not_in_study_yet() == ()
+    store.save_assessment(saved, assessment("session-1", {"q-map": Grade.PARTIAL, "q-slice": Grade.SKIPPED}))
+
+    (waiting,) = store.not_in_study_yet()
+
+    assert (waiting.session_id, waiting.position, waiting.card_id) == ("session-1", 0, "q-map")
+    assert (waiting.answered_at, waiting.spoken, waiting.answer_text) == (saved.finished_at, True, "It is a hash table.")
+    assert [point.covered for point in waiting.key_points] == [True, False, False]
+    assert waiting.bonus_points == (KeyPointResult(text="iteration order is random", covered=True),)
+    store.mark_in_study("session-1", STARTED_AT)
+    store.close()
+    assert SessionStore(tmp_path / "sessions.sqlite").not_in_study_yet() == ()
 
 
 def test_a_debrief_saved_again_replaces_its_results(tmp_path):

@@ -7,7 +7,15 @@ from test_interview_support import card, plan
 
 from content_scraper.cards import CardKind, Origin, Verification
 from content_scraper.interview.plan import InterviewKind
-from content_scraper.interview.selection import NoCards, Picker, topics_on_offer
+from content_scraper.interview.selection import (
+    FAILED_BOOST,
+    NOTE_WEIGHT,
+    WEIGHT_PER_INTERVIEW,
+    NoCards,
+    Picker,
+    topics_on_offer,
+    weight,
+)
 
 
 def drawn_first(cards, chosen_plan, failed_before=(), draws=3000) -> Counter:
@@ -64,12 +72,35 @@ def test_a_card_failed_in_an_earlier_session_comes_back_more_often():
     assert 2.5 * drawn["passed-before"] < drawn["failed-before"] < 3.5 * drawn["passed-before"]
 
 
-def test_a_note_of_the_owner_is_asked_like_a_question_met_once():
-    note = card("owner-note", origin=Origin.OWNER_NOTE, occurrences=(), note_url="https://example.test/note")
+def note(card_id: str, **fields):
+    return card(card_id, origin=Origin.OWNER_NOTE, occurrences=(), note_url=f"https://example.test/notes/{card_id}", **fields)
 
-    drawn = drawn_first((note, card("met-once")), plan())
 
-    assert 0.8 * drawn["met-once"] < drawn["owner-note"] < 1.2 * drawn["met-once"]
+def test_a_question_met_at_an_interview_outweighs_a_note_of_the_owner():
+    cards = (note("owner-note"), card("met-once"), card("met-twice", asked_times=2))
+
+    drawn = drawn_first(cards, plan(), draws=7000)
+
+    assert (NOTE_WEIGHT, WEIGHT_PER_INTERVIEW, FAILED_BOOST) == (1, 3, 3)
+    assert [weight(each, ()) for each in cards] == [1, 3, 6]
+    assert [weight(each, {"owner-note", "met-twice"}) for each in cards] == [3, 3, 18]
+    assert 2.5 * drawn["owner-note"] < drawn["met-once"] < 3.5 * drawn["owner-note"]
+    assert 5 * drawn["owner-note"] < drawn["met-twice"] < 7 * drawn["owner-note"]
+
+
+def test_a_topic_that_has_only_notes_of_the_owner_makes_an_interview():
+    cards = (
+        note("java-memory", topic="Java", language="ru"),
+        note("java-threads", topic="Java", language="ru"),
+        note("java-story", topic="Java", language="ru", kind=CardKind.BEHAVIOURAL),
+        card("go-map", language="ru"),
+    )
+    java_in_russian = plan(topics=("Java",), language="ru")
+
+    asked = asked_in_order(cards, java_in_russian, positions=3)
+
+    assert {picked.id for picked in asked} == {"java-memory", "java-threads"}
+    assert topics_on_offer(cards, java_in_russian) == [("Java", 2), ("Go", 1)]
 
 
 def test_a_subtopic_narrows_the_topic():

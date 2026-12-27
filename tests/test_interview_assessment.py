@@ -99,7 +99,7 @@ def test_the_debrief_call_gets_the_card_and_the_whole_conversation():
     assert request.items[0].reference_answer == MAP_ANSWER
     assert MAP_MISTAKE in sent
     assert "Interviewer: And what about iteration?" in sent
-    assert "Candidate: The order is random on purpose." in sent
+    assert "Candidate (typed): The order is random on purpose." in sent
     assert "Question 1 (theory, delivery is null)" in sent
 
 
@@ -129,6 +129,7 @@ def answered_with(covered: int, of: int = 6, mistake: bool = False) -> QuestionR
         fingerprint="f",
         question="Question?",
         answer_text="Answer.",
+        spoken=False,
         key_points=tuple(KeyPointResult(text=f"point {number}", covered=mark) for number, mark in enumerate(marks)),
         bonus_points=(),
         fell_into_common_mistake=mistake,

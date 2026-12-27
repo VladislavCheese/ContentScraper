@@ -2,11 +2,13 @@ import random
 from collections import Counter
 from collections.abc import Collection, Sequence
 
-from content_scraper.cards import Card, CardKind, Verification
-from content_scraper.interview.contract import asked_at_a_recruiter_stage
+from content_scraper.cards import Card, CardKind, Origin, Stage, Verification
 from content_scraper.interview.plan import InterviewKind, Plan
 
+NOTE_WEIGHT = 1
+WEIGHT_PER_INTERVIEW = 3
 FAILED_BOOST = 3
+RECRUITER_STAGES = frozenset({Stage.HR_SCREENING, Stage.HIRING_MANAGER})
 MIXED_OPENS_WITH_EXPERIENCE_FROM = 3
 MIXED_DESIGN_EVERY = 5
 
@@ -28,6 +30,10 @@ class NoCards(Exception):
 
 def _same(left: str, right: str) -> bool:
     return left.strip().casefold() == right.strip().casefold()
+
+
+def asked_at_a_recruiter_stage(card: Card) -> bool:
+    return any(occurrence.stage in RECRUITER_STAGES for occurrence in card.occurrences)
 
 
 def _slot(plan: Plan, position: int) -> frozenset[CardKind] | None:
@@ -61,12 +67,13 @@ def usable(card: Card, plan: Plan) -> bool:
         return False
     if plan.topics and not any(_same(card.topic, topic) for topic in plan.topics):
         return False
-    return plan.subtopic is None or (card.subtopic is not None and _same(card.subtopic, plan.subtopic))
+    return plan.subtopic is None or _same(card.subtopic, plan.subtopic)
 
 
 def weight(card: Card, failed_before: Collection[str]) -> int:
-    asked_at = max(len(card.occurrences), 1)
-    return asked_at * FAILED_BOOST if card.id in failed_before else asked_at
+    own_note = NOTE_WEIGHT if card.origin is Origin.OWNER_NOTE else 0
+    asked_for = own_note + WEIGHT_PER_INTERVIEW * len(card.occurrences)
+    return asked_for * FAILED_BOOST if card.id in failed_before else asked_for
 
 
 def topics_on_offer(cards: Sequence[Card], plan: Plan) -> list[tuple[str, int]]:

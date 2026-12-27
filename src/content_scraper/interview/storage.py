@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from collections.abc import Mapping
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -11,7 +12,6 @@ from content_scraper.interview.records import (
     KeyPointResult,
     PendingStudyRecord,
     SessionState,
-    StudyRecordOutcome,
 )
 
 DATABASE_FILE = "sessions.sqlite"
@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     started_at TEXT NOT NULL,
     finished_at TEXT,
     state TEXT NOT NULL,
-    assessment TEXT
+    assessment TEXT,
+    in_study_at TEXT
 );
 CREATE TABLE IF NOT EXISTS results (
     session_id TEXT NOT NULL REFERENCES sessions (id),
@@ -32,19 +33,15 @@ CREATE TABLE IF NOT EXISTS results (
     asked_at TEXT NOT NULL,
     question TEXT NOT NULL,
     answer_text TEXT NOT NULL,
+    spoken INTEGER NOT NULL,
     grade TEXT NOT NULL,
     fell_into_common_mistake INTEGER NOT NULL,
     key_points TEXT NOT NULL,
+    bonus_points TEXT NOT NULL,
     remark TEXT NOT NULL,
     PRIMARY KEY (session_id, position)
 );
 CREATE INDEX IF NOT EXISTS results_by_card ON results (card_id, asked_at);
-CREATE TABLE IF NOT EXISTS study_records (
-    session_id TEXT NOT NULL,
-    position INTEGER NOT NULL,
-    outcome TEXT NOT NULL,
-    PRIMARY KEY (session_id, position)
-);
 CREATE TABLE IF NOT EXISTS settings (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -112,8 +109,8 @@ class SessionStore:
             )
             self._connection.execute("DELETE FROM results WHERE session_id = ?", (assessment.session_id,))
             self._connection.executemany(
-                "INSERT INTO results (session_id, position, card_id, fingerprint, asked_at, question, answer_text, grade, "
-                "fell_into_common_mistake, key_points, remark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO results (session_id, position, card_id, fingerprint, asked_at, question, answer_text, spoken, grade, "
+                "fell_into_common_mistake, key_points, bonus_points, remark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         assessment.session_id,
@@ -123,9 +120,11 @@ class SessionStore:
                         state.started_at.isoformat(),
                         result.question,
                         result.answer_text,
+                        int(result.spoken),
                         result.grade,
                         int(result.fell_into_common_mistake),
                         json.dumps([point.model_dump() for point in result.key_points], ensure_ascii=False),
+                        json.dumps([point.model_dump() for point in result.bonus_points], ensure_ascii=False),
                         result.remark,
                     )
                     for result in assessment.results
@@ -150,10 +149,9 @@ class SessionStore:
     def not_in_study_yet(self) -> tuple[PendingStudyRecord, ...]:
         rows = self._connection.execute(
             "SELECT results.session_id, results.position, results.card_id, results.fingerprint, sessions.finished_at, "
-            "results.key_points, results.fell_into_common_mistake, results.answer_text "
+            "results.key_points, results.bonus_points, results.fell_into_common_mistake, results.answer_text, results.spoken "
             "FROM results JOIN sessions ON sessions.id = results.session_id "
-            "LEFT JOIN study_records ON study_records.session_id = results.session_id AND study_records.position = results.position "
-            "WHERE results.grade != ? AND study_records.session_id IS NULL "
+            "WHERE results.grade != ? AND sessions.in_study_at IS NULL "
             "ORDER BY sessions.finished_at, results.position",
             (Grade.SKIPPED,),
         ).fetchall()
@@ -165,26 +163,26 @@ class SessionStore:
                 fingerprint=card_fingerprint,
                 answered_at=datetime.fromisoformat(finished_at),
                 key_points=tuple(KeyPointResult.model_validate(point) for point in json.loads(key_points)),
+                bonus_points=tuple(KeyPointResult.model_validate(point) for point in json.loads(bonus_points)),
                 fell_into_common_mistake=bool(mistake),
                 answer_text=answer_text,
+                spoken=bool(spoken),
             )
-            for session_id, position, card_id, card_fingerprint, finished_at, key_points, mistake, answer_text in rows
+            for session_id, position, card_id, card_fingerprint, finished_at, key_points, bonus_points, mistake, answer_text, spoken in rows
         )
 
-    def mark_in_study(self, record: PendingStudyRecord, outcome: StudyRecordOutcome) -> None:
+    def mark_in_study(self, session_id: str, at: datetime) -> None:
         with self._connection:
-            self._connection.execute(
-                "INSERT INTO study_records (session_id, position, outcome) VALUES (?, ?, ?)",
-                (record.session_id, record.position, outcome),
-            )
+            self._connection.execute("UPDATE sessions SET in_study_at = ? WHERE id = ?", (at.isoformat(), session_id))
 
     def results(self) -> dict[str, tuple[CardResult, ...]]:
         return _results_by_card(self._connection)
 
-    def cards_to_bring_back(self) -> frozenset[str]:
-        return frozenset(
-            card_id for card_id, results in self.results().items() if results[-1].grade is not Grade.PASSED
-        )
+    def cards_to_bring_back(self, successors: Mapping[str, str]) -> frozenset[str]:
+        last_grade: dict[str, str] = {}
+        for card_id, grade in self._connection.execute("SELECT card_id, grade FROM results ORDER BY asked_at, session_id, position"):
+            last_grade[successors.get(card_id, card_id)] = grade
+        return frozenset(card_id for card_id, grade in last_grade.items() if grade != Grade.PASSED)
 
     def setting(self, name: str) -> str | None:
         row = self._connection.execute("SELECT value FROM settings WHERE name = ?", (name,)).fetchone()

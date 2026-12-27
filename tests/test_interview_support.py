@@ -3,7 +3,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, TopicOutline, Verification, save_cards
+from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Retired, TopicOutline, Verification, save_cards
 from content_scraper.interview.desk import Desk
 from content_scraper.interview.plan import InterviewKind, Plan
 from content_scraper.interview.records import (
@@ -212,18 +212,47 @@ def session_ids() -> Callable[[], str]:
     return lambda: f"session-{next(numbers)}"
 
 
+class _TutorForSpeech:
+    def __init__(self, tutor: "ScriptedTutor"):
+        self._tutor = tutor
+
+    def __getattr__(self, name: str):
+        listen = getattr(self._tutor, name)
+
+        def listen_aloud(*arguments):
+            self._tutor.heard_aloud.append(arguments[-1])
+            return listen(*arguments)
+
+        return listen_aloud
+
+
 class ScriptedTutor:
     def __init__(self):
         self.lessons_written: list[tuple[str, ...]] = []
+        self.refreshers_written: list[tuple[str, ...]] = []
         self.heard: list[str] = []
+        self.heard_aloud: list[str] = []
         self.fail_next: Exception | None = None
 
-    def write_lesson(self, topic: str, subtopic: str | None, cards: Sequence[Card]) -> LessonDraft:
+    def for_speech(self) -> _TutorForSpeech:
+        return _TutorForSpeech(self)
+
+    def write_lesson(self, topic: str, subtopic: str, cards: Sequence[Card]) -> LessonDraft:
         self._maybe_fail()
         ids = tuple(card.id for card in cards)
         self.lessons_written.append(ids)
         return LessonDraft(
             text=f"Lesson about {topic} for {', '.join(ids)}.\n\n```go\nfmt.Println(len(m))\n```",
+            sources=(Source(title="Made-up documentation", url="https://docs.example.test/page"),),
+            disagreements=(),
+        )
+
+    def write_refresher(self, topic: str, subtopic: str, cards: Sequence[Card]) -> LessonDraft:
+        self._maybe_fail()
+        ids = tuple(card.id for card in cards)
+        self.refreshers_written.append(ids)
+        return LessonDraft(
+            text=f"Refresher of the notes on {topic} for {', '.join(ids)}.",
             sources=(Source(title="Made-up documentation", url="https://docs.example.test/page"),),
             disagreements=(),
         )
@@ -255,7 +284,12 @@ class ScriptedTutor:
 
 
 def marked(card: Card, said: str) -> Judgement:
-    return Judgement(covered=tuple("weak" not in said for _ in card.key_points), mistakes=(), comment=f"Comment on: {said}")
+    return Judgement(
+        covered=tuple("weak" not in said for _ in card.key_points),
+        mistakes=(),
+        comment=f"Comment on: {said}",
+        bonus=tuple("in depth" in said for _ in card.bonus_points),
+    )
 
 
 def desk_over(
@@ -265,15 +299,17 @@ def desk_over(
     clock: Clock | None = None,
     tutor: ScriptedTutor | None = None,
     notices: list[str] | None = None,
+    retired: Sequence[Retired] = (),
+    rng: random.Random | None = None,
 ) -> Desk:
-    save_cards(tmp_path / "cards.json", tuple(cards), (), outline_of(cards), STARTED_AT)
+    save_cards(tmp_path / "cards.json", tuple(cards), tuple(retired), outline_of(cards), STARTED_AT)
     desk = Desk(
         data_directory=tmp_path,
         store=SessionStore(tmp_path / "interview" / "sessions.sqlite"),
         model=model,
         tutor=tutor if tutor is not None else ScriptedTutor(),
         clock=clock if clock is not None else Clock(),
-        rng=random.Random(7),
+        rng=rng if rng is not None else random.Random(7),
         new_session_id=session_ids(),
         zone=UTC,
     )

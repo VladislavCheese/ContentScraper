@@ -6,7 +6,9 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_interview_support import ScriptedInterviewer, card, desk_over, everything_covered, map_card, moving_on
+from test_interview_support import ScriptedInterviewer, ScriptedTutor, card, desk_over, everything_covered, map_card, moving_on
+
+from content_scraper.cards import Term
 
 from content_scraper.interview.__main__ import (
     HUB_OFFLINE_VARIABLE,
@@ -157,8 +159,12 @@ class Setup:
         self.pauses: list[float] = []
         self.ear = ear if ear is not None else FakeEar()
         self.voice = voice if voice is not None else FakeVoice()
-        self.desk = desk_over(tmp_path, (map_card(),), model)
+        self.tutor = ScriptedTutor()
+        self.desk = desk_over(tmp_path, (map_card(terms=(LOAD_FACTOR,)),), model, tutor=self.tutor)
         self.bot = Bot(TelegramApi(self.http, telegram.base_url, TOKEN), OWNER, self.desk, self.ear, self.voice, self.pauses.append)
+
+
+LOAD_FACTOR = Term(name="load factor", explanation="Entries per bucket at which the map grows.")
 
 
 def one_question_interview() -> ScriptedInterviewer:
@@ -199,7 +205,8 @@ def test_the_bot_is_silent_to_everyone_but_the_owner(telegram, tmp_path):
 
 
 def test_a_voice_message_is_downloaded_recognised_in_the_interview_language_and_answered(telegram, tmp_path):
-    setup = Setup(telegram, tmp_path, one_question_interview())
+    model = one_question_interview()
+    setup = Setup(telegram, tmp_path, model)
     telegram.will_deliver(text_from(OWNER, "/language en"), text_from(OWNER, "/length 1"), text_from(OWNER, "/begin"))
     telegram.will_deliver(voice_from(OWNER))
 
@@ -207,6 +214,7 @@ def test_a_voice_message_is_downloaded_recognised_in_the_interview_language_and_
     setup.bot.poll()
 
     assert setup.ear.recordings == [(VOICE_BYTES, "en", "Tell me, How is a map implemented in Go?")]
+    assert [exchange.spoken for exchange in model.turn_requests[0].exchanges] == [False, True]
     assert telegram.sent("getFile") == [{"file_id": "voice-7"}]
     assert EN.closing in telegram.texts()
     assert setup.desk.listening() is None
@@ -254,7 +262,7 @@ def test_a_voice_message_outside_an_interview_or_without_words_is_explained(tele
 
     said = telegram.texts()
     assert said[0] == IDLE
-    assert said[-2] == "Не расслышал ответ, запишите его ещё раз."
+    assert said[-2] == "Не расслышал ответ, запиши его ещё раз."
     assert said[-1] == "Принимаю текст и голосовые сообщения."
     assert setup.desk.listening() is not None
 
@@ -272,7 +280,7 @@ def test_a_failed_turn_is_reported_and_the_bot_keeps_serving(telegram, tmp_path)
     setup.bot.poll()
 
     said = telegram.texts()
-    assert "Не получилось: IndexError. Ход не засчитан, повторите сообщение." in said
+    assert "Не получилось: IndexError. Ход не засчитан, повтори сообщение." in said
     assert said[-2].startswith("Interview debrief")
 
 
@@ -421,10 +429,11 @@ def test_the_owner_studies_in_the_bot_by_voice(telegram, tmp_path):
 
     said = telegram.texts()
     assert said[1:3] == [WRITING_LESSON, "В базе карточек: 1."]
-    assert said[3].startswith("Урок: Go (после него вопросов: 1)") and "```go\nfmt.Println(len(m))\n```" in said[3]
+    assert said[3].startswith("Урок: Go · Runtime (после него вопросов: 1)") and "```go\nfmt.Println(len(m))\n```" in said[3]
     assert said[4] == ASK_TO_RETELL
     assert telegram.sent()[4]["reply_markup"]["keyboard"] == [[{"text": "/skip"}], [{"text": "/stop"}]]
-    assert setup.ear.recordings == [(VOICE_BYTES, "ru", "Урок: Go (после него вопросов: 1)")]
+    assert setup.ear.recordings == [(VOICE_BYTES, "ru", "load factor, Runtime")]
+    assert setup.tutor.heard_aloud == ["A map is a hash table."]
     assert said[5:8] == [
         "Распознано: A map is a hash table.",
         "Читаю пересказ.",
@@ -439,7 +448,8 @@ def test_local_mode_runs_a_study_session_with_typed_and_recorded_answers(tmp_pat
     recording = tmp_path / "retelling.ogg"
     recording.write_bytes(VOICE_BYTES)
     shown: list[str] = []
-    desk = desk_over(tmp_path, (map_card(),), ScriptedInterviewer())
+    tutor = ScriptedTutor()
+    desk = desk_over(tmp_path, (map_card(),), ScriptedInterviewer(), tutor=tutor)
     ear = FakeEar(heard="A map is a hash table.")
 
     def typed():
@@ -452,8 +462,10 @@ def test_local_mode_runs_a_study_session_with_typed_and_recorded_answers(tmp_pat
     converse(desk, ear, FakeVoice(), ["/learn 1"], "/study", typed(), shown.append)
 
     assert WRITING_LESSON in shown
-    assert ear.recordings == [(VOICE_BYTES, "ru", "Урок: Go (после него вопросов: 1)")]
-    assert "[распознано] A map is a hash table." in shown
+    assert ear.recordings == [(VOICE_BYTES, "ru", "Runtime")]
+    assert "Распознано: A map is a hash table." in shown
+    assert not any(line.startswith("[распознано]") for line in shown)
+    assert (tutor.heard, tutor.heard_aloud) == (["A map is a hash table.", "Buckets of eight entries."], ["A map is a hash table."])
     assert any(line.startswith("Оценка: Good, вспомнил.") for line in shown)
     assert any(line.startswith("Go: новых 0, учу 1") for line in shown)
     assert desk.listening() is None

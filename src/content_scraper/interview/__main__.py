@@ -143,11 +143,13 @@ def converse(
                 said = line
                 listening = desk.listening()
                 recording = recording_named(line)
-                if listening is not None and recording is not None:
-                    said = ear.hear(recording, listening.language, listening.question)
-                    show(f"[распознано] {said}")
+                aloud = listening is not None and recording is not None
+                if aloud:
+                    said = ear.hear(recording, listening.language, listening.hint)
+                    if not desk.studying():
+                        show(f"[распознано] {said}")
                 heard = time.monotonic()
-                for out in desk.handle(said):
+                for out in desk.handle(said, spoken=aloud):
                     show(out.text)
                     if out.spoken_in is not None and desk.voice_on():
                         speaking = time.monotonic()

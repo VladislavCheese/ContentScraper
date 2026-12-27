@@ -9,10 +9,9 @@ from pydantic import ValidationError
 from content_scraper.cards import CARDS_FILE, Card, CardFile, CardKind, fingerprint, load_cards
 from content_scraper.interview.assessment import NoSuchQuestion, assess, render_reference, render_report
 from content_scraper.interview.classroom import Classroom
-from content_scraper.interview.contract import successors
 from content_scraper.interview.engine import Interview, ModelFailed, StaleSession, answered, last_question
 from content_scraper.interview.plan import LANGUAGES, InterviewKind, Plan
-from content_scraper.interview.records import Assessment, Interviewer, Listening, Out, SessionState, StudyRecordOutcome
+from content_scraper.interview.records import Assessment, Interviewer, Listening, Out, SessionState
 from content_scraper.interview.selection import NoCards, Picker, topics_on_offer
 from content_scraper.interview.storage import SessionStore
 from content_scraper.study import STUDY_DIRECTORY, owner_story, record_external_result
@@ -61,6 +60,15 @@ def _by_id(file: CardFile) -> dict[str, Card]:
     return {card.id: card for card in file.cards}
 
 
+def _successors(file: CardFile) -> dict[str, str]:
+    return {retired.id: retired.successor for retired in file.retired}
+
+
+def _by_id_asked_under(file: CardFile) -> dict[str, Card]:
+    cards = _by_id(file)
+    return cards | {old_id: cards[successor] for old_id, successor in _successors(file).items()}
+
+
 def _no_channel(notice: str) -> None:
     raise RuntimeError("the desk has no channel for notices: call notices_to first")
 
@@ -103,18 +111,21 @@ class Desk:
     def voice_on(self) -> bool:
         return self._setting("voice") == "on"
 
+    def studying(self) -> bool:
+        return self._interview is None and self._classroom.active()
+
     def handle(self, text: str, spoken: bool = False) -> Iterator[Out]:
         text = text.strip()
         if text.startswith("/"):
             name, _, argument = text.partition(" ")
             yield from self._command(name.partition("@")[0].lower(), argument.strip())
         elif self._interview is not None:
-            reply = self._interview.hear(text)
+            reply = self._interview.hear(text, spoken=spoken)
             yield from self._after(reply.text, reply.finished)
         elif self._classroom.active():
             if spoken:
                 yield Out(f"Распознано: {text}")
-            yield from self._classroom.hear(text)
+            yield from self._classroom.hear(text, spoken)
         else:
             yield Out(IDLE)
 
@@ -144,8 +155,7 @@ class Desk:
         return _by_id(self._load_file())
 
     def _to_bring_back(self, file: CardFile) -> frozenset[str]:
-        renamed = successors(file)
-        return frozenset(renamed.get(card_id, card_id) for card_id in self._store.cards_to_bring_back())
+        return self._store.cards_to_bring_back(_successors(file))
 
     def _setting(self, name: str) -> str:
         stored = self._store.setting(name)
@@ -205,7 +215,7 @@ class Desk:
         yield from handlers[name](argument)
 
     def _help(self, argument: str) -> Iterator[Out]:
-        lines = ["Учёба и тренировочное интервью по базе знаний. Отвечайте голосовым сообщением или текстом.", ""]
+        lines = ["Учёба и тренировочное интервью по базе знаний. Отвечай голосовым сообщением или текстом.", ""]
         if self._interview is not None:
             lines.extend(["Интервью идёт. Последний вопрос:", last_question(self._interview.state.asked[-1]), ""])
         if self._classroom.active():
@@ -215,9 +225,9 @@ class Desk:
 
     def _busy(self) -> Out | None:
         if self._interview is not None:
-            return Out("Идёт интервью. Сначала закончите его: /end.")
+            return Out("Идёт интервью. Сначала закончи его: /end.")
         if self._classroom.active():
-            return Out("Идёт занятие. Сначала закончите его: /stop.")
+            return Out("Идёт занятие. Сначала закончи его: /stop.")
         return None
 
     def _learn(self, argument: str) -> Iterator[Out]:
@@ -244,7 +254,7 @@ class Desk:
         yield from self._classroom.stop()
 
     def _story(self, argument: str) -> Iterator[Out]:
-        yield from self._classroom.hear(REWRITE_STORY_COMMAND)
+        yield from self._classroom.hear(REWRITE_STORY_COMMAND, spoken=False)
 
     def _changed(self) -> Out:
         return Out(f"Настройки: {self._settings_line()}")
@@ -307,13 +317,13 @@ class Desk:
             return
         topics = json.loads(self._setting("topics"))
         if len(topics) != 1:
-            yield Out("Подтема уточняет одну тему: сначала выберите ровно одну через /topics.")
+            yield Out("Подтема уточняет одну тему: сначала выбери ровно одну через /topics.")
             return
         on_offer = sorted(
             {
                 card.subtopic
                 for card in self._load_cards().values()
-                if card.subtopic is not None and card.topic == topics[0] and card.language == self._setting("language")
+                if card.topic == topics[0] and card.language == self._setting("language")
             }
         )
         names = {subtopic.casefold(): subtopic for subtopic in on_offer}
@@ -360,7 +370,7 @@ class Desk:
             yield Out(f"С такими настройками интервью не начать: {'; '.join(issue['msg'] for issue in error.errors())}")
             return
         except NoCards:
-            yield Out(f"В базе нет карточек под эти настройки ({self._settings_line()}). Поменяйте вид, язык или темы.")
+            yield Out(f"В базе нет карточек под эти настройки ({self._settings_line()}). Поменяй вид, язык или темы.")
             return
         interview, reply = Interview.begin(self._new_session_id(), plan, cards, picker, self._model, self._clock)
         self._interview = interview
@@ -371,7 +381,7 @@ class Desk:
 
     def _skip(self, argument: str) -> Iterator[Out]:
         if self._interview is None:
-            yield from self._classroom.hear(SKIP_COMMAND) if self._classroom.active() else [Out(IDLE)]
+            yield from self._classroom.hear(SKIP_COMMAND, spoken=False) if self._classroom.active() else [Out(IDLE)]
             return
         reply = self._interview.skip()
         yield from self._after(reply.text, reply.finished)
@@ -415,10 +425,10 @@ class Desk:
 
     def _into_study(self, cards: dict[str, Card]) -> list[Out]:
         recorded, back_to_lesson, changed = 0, 0, 0
-        for record in self._store.not_in_study_yet():
+        pending = self._store.not_in_study_yet()
+        for record in pending:
             card = cards.get(record.card_id)
             if card is None or fingerprint(card) != record.fingerprint:
-                self._store.mark_in_study(record, StudyRecordOutcome.CARD_CHANGED)
                 changed += 1
                 continue
             mistake = card.common_mistake if card.common_mistake is not None else MISTAKE_THE_CARD_NO_LONGER_NAMES
@@ -427,13 +437,18 @@ class Desk:
                 card,
                 answer=record.answer_text,
                 covered=[point.covered for point in record.key_points],
+                bonus_covered=[point.covered for point in record.bonus_points],
                 mistakes=(mistake,) if record.fell_into_common_mistake else (),
                 at=record.answered_at,
                 source=f"{STUDY_SOURCE}:{record.session_id}",
+                key=f"{STUDY_SOURCE}:{record.session_id}:{record.position}",
+                spoken=record.spoken,
             )
-            self._store.mark_in_study(record, StudyRecordOutcome.RECORDED)
-            recorded += 1
-            back_to_lesson += result.back_to_lesson
+            if not result.repeated:
+                recorded += 1
+                back_to_lesson += result.back_to_lesson
+        for session_id in sorted({record.session_id for record in pending}):
+            self._store.mark_in_study(session_id, self._clock())
         if not recorded and not changed:
             return []
         parts = [f"В план учёбы записано ответов: {recorded}, из них вернутся к уроку: {back_to_lesson}."]
@@ -450,14 +465,15 @@ class Desk:
             yield Out("Завершённых интервью пока нет.")
             return
         state, assessment = last
-        cards = self._load_cards()
+        file = self._load_file()
+        cards = _by_id(file)
         if assessment is None:
             if any(asked.card_id not in cards or fingerprint(cards[asked.card_id]) != asked.fingerprint for asked in state.asked):
                 yield Out("База изменилась после этого интервью, разбор по нему уже не построить.")
                 return
             yield from self._debrief(state, cards)
             return
-        yield Out(render_report(assessment, cards))
+        yield Out(render_report(assessment, _by_id_asked_under(file)))
         yield from self._into_study(cards)
 
     def _reference(self, argument: str) -> Iterator[Out]:
@@ -469,9 +485,9 @@ class Desk:
             yield Out("Эталонные ответы показываются после разбора: /report.")
             return
         if not argument.isascii() or not argument.isdigit():
-            yield Out("Укажите номер вопроса из разбора, например /answer 2.")
+            yield Out("Укажи номер вопроса из разбора, например /answer 2.")
             return
         try:
-            yield Out(render_reference(last[1], self._load_cards(), int(argument)))
+            yield Out(render_reference(last[1], _by_id_asked_under(self._load_file()), int(argument)))
         except NoSuchQuestion:
             yield Out(f"В разборе вопросы с 1 по {len(last[1].results)}.")

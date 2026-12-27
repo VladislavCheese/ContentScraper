@@ -23,7 +23,7 @@ class Out:
 @dataclass(frozen=True)
 class Listening:
     language: str
-    question: str | None
+    hint: str | None
 
 
 class Role(StrEnum):
@@ -42,6 +42,7 @@ class Exchange(_Frozen):
     role: Role
     move: Move
     text: str
+    spoken: bool
 
 
 class Asked(BaseModel):
@@ -182,6 +183,7 @@ class QuestionResult(_Frozen):
     fingerprint: str
     question: str
     answer_text: str
+    spoken: bool
     key_points: tuple[KeyPointResult, ...]
     bonus_points: tuple[KeyPointResult, ...]
     fell_into_common_mistake: bool
@@ -207,13 +209,10 @@ class PendingStudyRecord(_Frozen):
     fingerprint: str
     answered_at: datetime
     key_points: tuple[KeyPointResult, ...]
+    bonus_points: tuple[KeyPointResult, ...]
     fell_into_common_mistake: bool
     answer_text: str
-
-
-class StudyRecordOutcome(StrEnum):
-    RECORDED = "recorded"
-    CARD_CHANGED = "card_changed"
+    spoken: bool
 
 
 class CardResult(_Frozen):

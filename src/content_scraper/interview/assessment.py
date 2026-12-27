@@ -1,8 +1,7 @@
 from collections.abc import Mapping, Sequence
 
 from content_scraper.cards import Card, fingerprint
-from content_scraper.interview.contract import bonus_points
-from content_scraper.interview.engine import ModelBrokeContract, answered
+from content_scraper.interview.engine import ModelBrokeContract, answered, answered_aloud
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.records import (
     Asked,
@@ -59,8 +58,9 @@ def _unanswered(position: int, asked: Asked, card: Card) -> QuestionResult:
         fingerprint=asked.fingerprint,
         question=card.question,
         answer_text="",
+        spoken=False,
         key_points=tuple(KeyPointResult(text=point, covered=False) for point in card.key_points),
-        bonus_points=tuple(KeyPointResult(text=point, covered=False) for point in bonus_points(card)),
+        bonus_points=tuple(KeyPointResult(text=point, covered=False) for point in card.bonus_points),
         fell_into_common_mistake=False,
         grade=Grade.SKIPPED,
         remark="",
@@ -74,10 +74,9 @@ def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict, owner
         raise ModelBrokeContract(
             f"question {position + 1}: {len(verdict.key_points)} key point marks for {len(card.key_points)} key points"
         )
-    bonus = bonus_points(card)
-    if len(verdict.bonus_points) != len(bonus):
+    if len(verdict.bonus_points) != len(card.bonus_points):
         raise ModelBrokeContract(
-            f"question {position + 1}: {len(verdict.bonus_points)} bonus point marks for {len(bonus)} bonus points"
+            f"question {position + 1}: {len(verdict.bonus_points)} bonus point marks for {len(card.bonus_points)} bonus points"
         )
     difference = None if verdict.story_difference is None else verdict.story_difference.strip()
     if bool(difference) != (owner_story is not None):
@@ -93,10 +92,13 @@ def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict, owner
         fingerprint=asked.fingerprint,
         question=card.question,
         answer_text=_answer_text(asked),
+        spoken=answered_aloud(asked),
         key_points=tuple(
             KeyPointResult(text=point, covered=covered) for point, covered in zip(card.key_points, verdict.key_points)
         ),
-        bonus_points=tuple(KeyPointResult(text=point, covered=covered) for point, covered in zip(bonus, verdict.bonus_points)),
+        bonus_points=tuple(
+            KeyPointResult(text=point, covered=covered) for point, covered in zip(card.bonus_points, verdict.bonus_points)
+        ),
         fell_into_common_mistake=mistake,
         grade=grade(verdict.key_points, mistake),
         remark=verdict.remark.strip(),
@@ -129,7 +131,7 @@ def assess(state: SessionState, cards: Mapping[str, Card], model: Interviewer, o
                     question=cards[state.asked[position].card_id].question,
                     reference_answer=cards[state.asked[position].card_id].answer,
                     key_points=cards[state.asked[position].card_id].key_points,
-                    bonus_points=bonus_points(cards[state.asked[position].card_id]),
+                    bonus_points=cards[state.asked[position].card_id].bonus_points,
                     common_mistake=cards[state.asked[position].card_id].common_mistake,
                     owner_story=owner_stories.get(state.asked[position].card_id),
                     exchanges=tuple(state.asked[position].exchanges),
@@ -171,6 +173,11 @@ def _delivery_line(delivery: Delivery, language: str) -> str:
     return f"{line} {delivery.remark.strip()}" if delivery.remark.strip() else line
 
 
+def _id_today(result: QuestionResult, cards: Mapping[str, Card]) -> str:
+    card = cards.get(result.card_id)
+    return result.card_id if card is None else card.id
+
+
 def render_report(assessment: Assessment, cards: Mapping[str, Card]) -> str:
     phrases = PHRASES[assessment.language]
     lines = [phrases.report_title]
@@ -203,7 +210,7 @@ def render_report(assessment: Assessment, cards: Mapping[str, Card]) -> str:
     to_study = [result for result in assessment.results if result.card_id in assessment.study]
     if to_study:
         lines.append(f"{phrases.study}:")
-        lines.extend(f"- {result.position + 1}. {result.question} ({result.card_id})" for result in to_study)
+        lines.extend(f"- {result.position + 1}. {result.question} ({_id_today(result, cards)})" for result in to_study)
     else:
         lines.append(phrases.nothing_to_study)
     lines.append(phrases.reference_hint)
