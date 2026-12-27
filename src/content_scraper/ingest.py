@@ -44,6 +44,8 @@ INTERVIEW_ROUTE = (Step.FETCH, Step.ASSETS, Step.TRANSCRIBE, Step.NOTES, Step.PU
 SCREENING_ROUTE = (Step.FETCH, Step.ASSETS, Step.TRANSCRIBE, Step.SOFT, Step.EXPERIENCE)
 KEPT_ONLY_ROUTE = (Step.FETCH, Step.ASSETS)
 KINDS_WITH_QUESTIONS = frozenset({Kind.INTERVIEW, Kind.MOCK})
+STAGES_WITHOUT_HARD_SKILLS = frozenset({Stage.RECRUITER, Stage.BEHAVIOURAL})
+NO_RECORDING = "the post has no recording"
 FINISHED_STATES = frozenset({StepState.DONE, StepState.SKIPPED})
 STEPS_MADE_BY_A_MODEL = (Step.TRANSCRIBE, Step.NOTES, Step.SOFT, Step.EXPERIENCE)
 
@@ -111,7 +113,7 @@ class Batch:
 def route(classification: Classification) -> tuple[Step, ...]:
     if classification.kind not in KINDS_WITH_QUESTIONS:
         return KEPT_ONLY_ROUTE
-    if classification.stage is Stage.RECRUITER:
+    if classification.stage in STAGES_WITHOUT_HARD_SKILLS:
         return SCREENING_ROUTE
     return INTERVIEW_ROUTE
 
@@ -244,6 +246,8 @@ def _transcribe(entry, classification, stages, registry, store, forced) -> StepO
         hosts = ", ".join(dict.fromkeys(urlsplit(url).hostname or url for url in videos))
         return StepOutcome(StepState.WAITING, f"the recording is on another site ({hosts}) and is not downloaded")
     store.save_transcripts(source, entry.external_id, transcripts)
+    if not transcripts:
+        return StepOutcome(StepState.SKIPPED, NO_RECORDING)
     store.save_maker(source, entry.external_id, Step.TRANSCRIBE, stages.transcriber.maker, _now())
     return StepOutcome(StepState.DONE, f"{len(transcripts)} recordings")
 
@@ -270,6 +274,8 @@ def _publish(entry, classification, stages, registry, store, forced) -> StepOutc
 
 def _soft(entry, classification, stages, registry, store, forced) -> StepOutcome:
     source = stages.source.name
+    if not _speech(store, source, entry.external_id):
+        return StepOutcome(StepState.SKIPPED, NO_RECORDING)
     if forced or not store.has_soft_answers(source, entry.external_id):
         answers = stages.soft.answers(entry, store.load_transcripts(source, entry.external_id))
         store.save_soft_answers(source, entry.external_id, answers)
@@ -285,6 +291,8 @@ def recorded_questions(store: Store, source: str, external_id: str) -> tuple[str
 
 def _experience(entry, classification, stages, registry, store, forced) -> StepOutcome:
     source = stages.source.name
+    if not _speech(store, source, entry.external_id):
+        return StepOutcome(StepState.SKIPPED, NO_RECORDING)
     if forced or not store.has_experience_notes(source, entry.external_id):
         notes = stages.experience.extract(
             entry,

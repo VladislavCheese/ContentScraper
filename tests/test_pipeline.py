@@ -346,3 +346,15 @@ def test_experience_notes_are_taken_for_transcribed_interviews_that_lack_them(re
     assert recorder.calls == ["experience"]
     assert store.load_experience_notes("fake", POST_ID) == ()
     assert not store.has_experience_notes("fake", talk.external_id)
+
+
+def test_an_interview_with_no_recording_asks_the_model_nothing_about_speech(registry, store):
+    recorder = Recorder()
+    recorder.kind = _kind(Kind.INTERVIEW, Stage.BEHAVIOURAL)
+    recorder.media = ()
+    recorder.transcribe = lambda post: ()
+
+    process(ENTRY, _stages(recorder), registry, store, None)
+
+    assert recorder.calls == ["fetch", "classify", "assets"]
+    assert progress(registry.find("fake", POST_ID))[0] is Progress.DONE
