@@ -9,7 +9,7 @@ from content_scraper.study import record_external_result, texts
 from content_scraper.study.engine import LESSON_CARDS, SKIP_COMMAND, STOP_COMMAND, NoTopicsChosen, StudyEngine, Waiting
 from content_scraper.study.lessons import LessonForm
 from content_scraper.study.state import LearnerState, Stage, Step
-from content_scraper.study.tutor import LessonDraft, TutorError
+from content_scraper.study.tutor import Judgement, LessonDraft, TutorError
 
 MAP_CARDS = [
     card("map-1", question="How is a map built?", answer="Buckets of eight slots.", key_points=("buckets", "grows by doubling"), asked=3),
@@ -978,3 +978,13 @@ def test_a_behavioural_note_edited_later_is_shown_next_to_the_stored_story(tmp_p
 
     assert brief.waiting is Waiting.STORY_REVISION
     assert "Твоя история:\nThe first wording." in brief.asks[0] and "В заметке сейчас:\nThe second wording." in brief.asks[0]
+
+
+def test_a_story_review_names_what_would_make_the_story_stronger_and_leaves_no_gap_for_an_empty_comment():
+    asked = card("soft-9", kind=CardKind.BEHAVIOURAL, key_points=("own actions", "result"), bonus_points=("a number", "what was learnt"))
+
+    review = texts.story_review(asked, Judgement(covered=(True, False), mistakes=(), comment="", bonus=(True, False)))
+
+    assert "+ own actions\n− result" in review
+    assert "Что сделало бы историю сильнее:\n· what was learnt" in review and "a number" not in review
+    assert "\n\n\n" not in review

@@ -86,9 +86,13 @@ def story_brief(card: Card, story: str | None) -> str:
 
 def story_review(card: Card, judgement: Judgement) -> str:
     parts = ["История сохранена.", _points(card, judgement)]
+    stronger = _stronger(card, judgement)
+    if stronger:
+        parts.append("Что сделало бы историю сильнее:\n" + "\n".join(f"· {point}" for point in stronger))
     if judgement.mistakes:
         parts.append("Что не так со структурой:\n" + "\n".join(f"- {mistake}" for mistake in judgement.mistakes))
-    parts.append(judgement.comment)
+    if judgement.comment:
+        parts.append(judgement.comment)
     parts.append("Пришли исправленную версию или напиши «дальше», чтобы оставить эту.")
     return "\n\n".join(parts)
 
@@ -111,7 +115,7 @@ def graded(
         f"Оценка: {RATING_NAMES[rating]}. Раскрыто ключевых пунктов: {covered} из {len(judgement.covered)}.",
         _points(card, judgement),
     ]
-    stronger = [point for point, said in zip(card.bonus_points, judgement.bonus, strict=True) if not said]
+    stronger = _stronger(card, judgement)
     if card.bonus_points:
         named = len(card.bonus_points) - len(stronger)
         lines = [f"Дополнений сверх обязательного: {named} из {len(card.bonus_points)}, оценку они не снижают."]
@@ -165,6 +169,10 @@ def when(due: datetime, now: datetime, zone: tzinfo) -> str:
         return f"через {round(seconds / 3600)} ч"
     local = due.astimezone(zone)
     return f"{local:%d.%m} (через {round(seconds / 86400)} дн.)"
+
+
+def _stronger(card: Card, judgement: Judgement) -> list[str]:
+    return [point for point, said in zip(card.bonus_points, judgement.bonus, strict=True) if not said]
 
 
 def _points(card: Card, judgement: Judgement) -> str:
