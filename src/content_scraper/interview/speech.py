@@ -12,6 +12,8 @@ SAY = "/usr/bin/say"
 FFMPEG = "ffmpeg"
 VOICE_BITRATE = "32k"
 FAILURE_EXCERPT_CHARS = 300
+# say stops at a generic type such as List<T>, so the angle brackets are spoken as spaces.
+NOT_FOR_SAY = str.maketrans({"`": None, "<": " ", ">": " "})
 
 
 class SpeechError(Exception):
@@ -67,7 +69,7 @@ class Voice:
         with tempfile.TemporaryDirectory() as scratch:
             script = Path(scratch) / "script.txt"
             spoken = Path(scratch) / "spoken.aiff"
-            script.write_text(text.replace("`", ""), encoding="utf-8")
+            script.write_text(text.translate(NOT_FOR_SAY), encoding="utf-8")
             _run([self._say, "-v", VOICES[language], "-o", str(spoken), "-f", str(script)], "speaking a reply")
             _run(
                 [self._ffmpeg, "-y", "-loglevel", "error", "-i", str(spoken), "-ac", "1", "-c:a", "libopus", "-b:a", VOICE_BITRATE, str(target)],

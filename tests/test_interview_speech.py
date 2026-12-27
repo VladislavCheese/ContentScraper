@@ -96,3 +96,19 @@ def test_a_reply_is_spoken_into_an_opus_voice_message(tmp_path, language, text):
     to_whisper_wav(reply, decoded, FFMPEG)
     with wave.open(str(decoded), "rb") as reader:
         assert reader.getnframes() > WHISPER_SAMPLE_RATE // 2
+
+
+def spoken_seconds(tmp_path, text: str, name: str) -> float:
+    reply = tmp_path / f"{name}.ogg"
+    decoded = tmp_path / f"{name}.wav"
+    Voice().speak(text, "ru", reply)
+    to_whisper_wav(reply, decoded, FFMPEG)
+    with wave.open(str(decoded), "rb") as reader:
+        return reader.getnframes() / WHISPER_SAMPLE_RATE
+
+
+def test_a_reply_with_a_generic_type_is_spoken_to_its_end(tmp_path):
+    with_brackets = spoken_seconds(tmp_path, "Чем List<T> отличается от массива и когда что выбирать?", "generic")
+    without_them = spoken_seconds(tmp_path, "Чем List T отличается от массива и когда что выбирать?", "plain")
+
+    assert with_brackets > 0.8 * without_them
