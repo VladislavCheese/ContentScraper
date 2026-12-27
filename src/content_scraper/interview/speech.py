@@ -4,6 +4,8 @@ import wave
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy
+
 from content_scraper.stages.transcribe import WHISPER_SAMPLE_RATE, Recognizer
 
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
@@ -12,6 +14,10 @@ SAY = "/usr/bin/say"
 FFMPEG = "ffmpeg"
 VOICE_BITRATE = "32k"
 FAILURE_EXCERPT_CHARS = 300
+LEVEL_WINDOW_SECONDS = 0.03
+SPEECH_FROM_DBFS = -45.0
+MIN_SPEECH_SECONDS = 0.25
+FULL_SCALE = 32768.0
 # say stops at a generic type such as List<T>, so the angle brackets are spoken as spaces.
 NOT_FOR_SAY = str.maketrans({"`": None, "<": " ", ">": " "})
 
@@ -36,6 +42,17 @@ def to_whisper_wav(recording: Path, target: Path, ffmpeg: str) -> None:
     )
 
 
+def seconds_of_speech(speech: Path) -> float:
+    with wave.open(str(speech), "rb") as reader:
+        rate = reader.getframerate()
+        samples = numpy.frombuffer(reader.readframes(reader.getnframes()), dtype=numpy.int16).astype(numpy.float64)
+    window = int(rate * LEVEL_WINDOW_SECONDS)
+    whole = samples[: len(samples) // window * window].reshape(-1, window)
+    level = numpy.sqrt(numpy.mean(numpy.square(whole / FULL_SCALE), axis=1))
+    loud = level >= 10 ** (SPEECH_FROM_DBFS / 20)
+    return float(numpy.count_nonzero(loud)) * LEVEL_WINDOW_SECONDS
+
+
 class Ear:
     def __init__(self, recognizer_for: Callable[[str, str | None], Recognizer], model: str = WHISPER_MODEL, ffmpeg: str = FFMPEG):
         self._recognizer_for = recognizer_for
@@ -46,6 +63,8 @@ class Ear:
         with tempfile.TemporaryDirectory() as scratch:
             speech = Path(scratch) / "speech.wav"
             to_whisper_wav(recording, speech, self._ffmpeg)
+            if seconds_of_speech(speech) < MIN_SPEECH_SECONDS:
+                return ""
             recognition = self._recognizer_for(language, hint).recognize(speech, self._model)
         return " ".join(segment.text for segment in recognition.segments)
 

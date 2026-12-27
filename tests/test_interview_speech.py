@@ -112,3 +112,42 @@ def test_a_reply_with_a_generic_type_is_spoken_to_its_end(tmp_path):
     without_them = spoken_seconds(tmp_path, "Чем List T отличается от массива и когда что выбирать?", "plain")
 
     assert with_brackets > 0.8 * without_them
+
+
+def recording_of(directory: Path, name: str, samples: list[int]) -> Path:
+    recording = directory / name
+    with wave.open(str(recording), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(WHISPER_SAMPLE_RATE)
+        writer.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return recording
+
+
+def tone(seconds: float, amplitude: int) -> list[int]:
+    return [int(amplitude * math.sin(2 * math.pi * 440 * number / WHISPER_SAMPLE_RATE)) for number in range(int(WHISPER_SAMPLE_RATE * seconds))]
+
+
+@pytest.mark.parametrize(
+    ("name", "samples"),
+    [
+        ("silence.wav", [0] * WHISPER_SAMPLE_RATE * 3),
+        ("hiss.wav", tone(3, 40)),
+        ("click.wav", [0] * WHISPER_SAMPLE_RATE + tone(0.1, 12000) + [0] * WHISPER_SAMPLE_RATE),
+    ],
+)
+def test_a_recording_without_speech_is_not_sent_to_the_recognizer(tmp_path, name, samples):
+    heard: list = []
+    ear = Ear(lambda language, hint: FakeRecognizer(heard, language, hint), model="made-up/whisper")
+
+    assert ear.hear(recording_of(tmp_path, name, samples), "ru", None) == ""
+    assert heard == []
+
+
+def test_a_short_word_said_at_a_normal_level_is_recognised(tmp_path):
+    heard: list = []
+    ear = Ear(lambda language, hint: FakeRecognizer(heard, language, hint), model="made-up/whisper")
+    said = [0] * WHISPER_SAMPLE_RATE + tone(0.4, 3000) + [0] * WHISPER_SAMPLE_RATE
+
+    assert ear.hear(recording_of(tmp_path, "word.wav", said), "ru", None) == "It is a hash table of buckets."
+    assert len(heard) == 1
