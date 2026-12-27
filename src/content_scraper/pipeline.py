@@ -2,27 +2,33 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from content_scraper.cards import NEEDS_A_NOTE, Card, Occurrence, Origin, Retired, TopicOutline, Verification
+from content_scraper.cards import NEEDS_A_NOTE, Card, CardKind, Occurrence, Origin, Retired, TopicOutline, Verification
 from content_scraper.ingest import NoAccess, Stages, process
 from content_scraper.models import CatalogEntry, RegistryRow, SoftQuestion
 from content_scraper.stages.card_ids import EMPTY_LEDGER, Ledger, assigned
 from content_scraper.stages.cards import (
     BEHAVIOURAL_POOL,
+    COMPANY_POOL,
+    EXPERIENCE_POOL,
     OWNER_POOL,
     TECHNICAL_POOL,
+    AdviceDraft,
     BehaviouralDraft,
     CandidateAnswer,
     CardBuilder,
+    CompanyQuestionsDraft,
     GroupItem,
     Recording,
     TechnicalDraft,
+    AskedExperience,
+    asked_experience,
     asked_notes,
     asked_soft,
     owner_cards,
     topic_subtopics,
     with_one_explanation_per_term,
 )
-from content_scraper.stages.extract import _transcript_lines
+from content_scraper.stages.extract import _question_key, _transcript_lines
 from content_scraper.stages.owner_notes import OwnerPage
 from content_scraper.stages.recheck import CardReviewer, CorrectionAuditor, RetellingChecker
 from content_scraper.stages.verify import (
@@ -55,6 +61,8 @@ GOLD_VERDICTS = "verification_gold"
 REPEAT_VERDICTS = "verification_repeat"
 REVIEWS = "verification_review"
 AUDITS = "verification_audit"
+MIN_COMPANY_QUESTIONS = 2
+PERSONAL_KINDS = (CardKind.BEHAVIOURAL, CardKind.EXPERIENCE)
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,9 @@ class CardsRun:
     retired: tuple[Retired, ...]
     outline: tuple[TopicOutline, ...]
     recordings: dict[str, str]
+    advice_cards: int
+    company_cards: int
+    notes_joined: int
 
 
 @dataclass(frozen=True)
@@ -146,6 +157,23 @@ def _joined(
     return [group for group in joined if group is not None]
 
 
+def _pool(key: str) -> str:
+    return key.split(":", 1)[0]
+
+
+def _carrying(groups: Sequence[tuple[str, ...]], riders: dict[str, tuple[str, ...]]) -> list[tuple[str, ...]]:
+    return [(*group, *(rider for key in group for rider in riders.get(key, ()))) for group in groups]
+
+
+def _asked_where(card: Card, more: Sequence[Occurrence]) -> Card:
+    known = {occurrence.post_id for occurrence in card.occurrences}
+    added = {occurrence.post_id: occurrence for occurrence in more if occurrence.post_id not in known}
+    if not added:
+        return card
+    everywhere = sorted((*card.occurrences, *added.values()), key=lambda occurrence: (occurrence.asked_on, occurrence.post_id))
+    return card.model_copy(update={"occurrences": tuple(everywhere)})
+
+
 def pointing_at_the_same_question(cards: Sequence[Card], pairs: Sequence[tuple[str, str]]) -> tuple[Card, ...]:
     asked_the_same: dict[str, str] = {}
     for noted, asked in pairs:
@@ -166,6 +194,7 @@ def build_cards(
     owner_pages: Sequence[OwnerPage],
 ) -> CardsRun:
     recordings = []
+    told_by_key: dict[str, AskedExperience] = {}
     for row in sorted(rows, key=lambda row: (row.entry.published_on, row.entry.external_id)):
         entry = row.entry
         source, post_id = entry.source, entry.external_id
@@ -175,9 +204,15 @@ def build_cards(
             if store.has_soft_answers(source, post_id)
             else ()
         )
-        if notes or soft:
+        told = (
+            asked_experience(post_id, store.load_experience_notes(source, post_id))
+            if store.has_experience_notes(source, post_id)
+            else ()
+        )
+        if notes or soft or told:
             transcripts = store.load_transcripts(source, post_id) if store.has_transcripts(source, post_id) else ()
             recordings.append(Recording(entry=entry, transcripts=transcripts, notes=notes, soft=soft))
+            told_by_key.update({asked.key: asked for asked in told})
 
     facts = builder.facts(
         [
@@ -185,7 +220,7 @@ def build_cards(
             for recording in recordings
         ]
     )
-    details = builder.details(recordings)
+    details = builder.details([recording for recording in recordings if recording.notes or recording.soft])
     occurrences = {
         recording.entry.external_id: Occurrence(
             post_id=recording.entry.external_id,
@@ -203,9 +238,14 @@ def build_cards(
     owner = builder.owner_notes(owner_pages, subtopics)
 
     before = store.load_card_ledger()
-    known = {pool: [] for pool in (TECHNICAL_POOL, BEHAVIOURAL_POOL, OWNER_POOL)}
+    known = {pool: [] for pool in (TECHNICAL_POOL, BEHAVIOURAL_POOL, OWNER_POOL, EXPERIENCE_POOL, COMPANY_POOL)}
+    riders: dict[str, tuple[str, ...]] = {}
     for keys in (EMPTY_LEDGER if regroup else before).members.values():
-        known[keys[0].split(":", 1)[0]].append(keys)
+        known[_pool(keys[0])].append(keys)
+        joined_before = tuple(key for key in keys if _pool(key) == EXPERIENCE_POOL and key in told_by_key)
+        if joined_before and _pool(keys[0]) in (TECHNICAL_POOL, BEHAVIOURAL_POOL):
+            riders[keys[0]] = joined_before
+    settled = {key for groups in known.values() for keys in groups for key in keys}
     notes_by_key = {asked.key: asked for recording in recordings for asked in recording.notes}
     soft_by_key = {asked.key: asked for recording in recordings for asked in recording.soft}
     technical_groups = builder.groups(
@@ -217,7 +257,23 @@ def build_cards(
         known[BEHAVIOURAL_POOL],
     )
     owner_groups = [note.keys for note in owner.notes]
-    position = {key: index for index, key in enumerate((*notes_by_key, *soft_by_key))}
+    position = {key: index for index, key in enumerate((*notes_by_key, *soft_by_key, *told_by_key))}
+    riding = {rider for joined_before in riders.values() for rider in joined_before}
+    experience_groups = builder.groups(
+        [
+            GroupItem(key=asked.key, label=asked.note.theme, question=asked.note.question)
+            for asked in told_by_key.values()
+            if _pool(asked.key) == EXPERIENCE_POOL and asked.key not in riding
+        ],
+        known[EXPERIENCE_POOL],
+    )
+    fresh_groups = [group for group in experience_groups if settled.isdisjoint(group)]
+    experience_groups = [group for group in experience_groups if not settled.isdisjoint(group)]
+    asked_of_company: dict[str, list[str]] = {}
+    for asked in told_by_key.values():
+        if _pool(asked.key) == COMPANY_POOL:
+            asked_of_company.setdefault(asked.note.theme, []).append(asked.key)
+    company_groups = [tuple(keys) for _, keys in sorted(asked_of_company.items()) if len(keys) >= MIN_COMPANY_QUESTIONS]
 
     def asked_at(post_ids: list[str]) -> tuple[Occurrence, ...]:
         return tuple(occurrences[post_id] for post_id in dict.fromkeys(post_ids))
@@ -234,11 +290,22 @@ def build_cards(
     ledger = before
     contradictions: dict[str, str] = {}
     while True:
-        ledger, identifiers = assigned(ledger, [*technical_groups, *behavioural_groups, *owner_groups])
+        ledger, identifiers = assigned(
+            ledger,
+            [
+                *_carrying(technical_groups, riders),
+                *_carrying(behavioural_groups, riders),
+                *owner_groups,
+                *experience_groups,
+                *company_groups,
+            ],
+        )
         store.save_card_ledger(ledger)
-        technical_ids = identifiers[: len(technical_groups)]
-        behavioural_ids = identifiers[len(technical_groups) : len(technical_groups) + len(behavioural_groups)]
-        owner_ids = identifiers[len(technical_groups) + len(behavioural_groups) :]
+        handed = iter(identifiers)
+        technical_ids, behavioural_ids, owner_ids, experience_ids, company_ids = (
+            tuple(next(handed) for _ in groups)
+            for groups in (technical_groups, behavioural_groups, owner_groups, experience_groups, company_groups)
+        )
 
         technical_drafts = []
         for card_id, keys in zip(technical_ids, technical_groups, strict=True):
@@ -275,17 +342,88 @@ def build_cards(
 
         technical = builder.technical(technical_drafts, subtopics)
         contradictions = technical.contradictions
+        anchors = dict(zip((*technical_ids, *behavioural_ids), (*technical_groups, *behavioural_groups), strict=True))
+        asked_directly = (*technical.cards, *builder.behavioural(behavioural_drafts))
+        if fresh_groups:
+            repeats = builder.repeated(
+                {group[0]: told_by_key[group[0]].note.question for group in fresh_groups},
+                [card for card in asked_directly if card.kind in PERSONAL_KINDS],
+            )
+            for group in fresh_groups:
+                repeated_card = repeats[group[0]]
+                if repeated_card is None:
+                    experience_groups.append(group)
+                else:
+                    anchor = anchors[repeated_card][0]
+                    riders[anchor] = (*riders.get(anchor, ()), *group)
+            fresh_groups = []
+            continue
+
+        advice_drafts = []
+        for card_id, keys in zip(experience_ids, experience_groups, strict=True):
+            told = tuple(told_by_key[key] for key in keys)
+            in_the_group = {_question_key(asked.note.question) for asked in told}
+            advice_drafts.append(
+                AdviceDraft(
+                    card_id=card_id,
+                    notes=told,
+                    follow_ups=tuple(
+                        dict.fromkeys(
+                            asked.asked_next
+                            for asked in told
+                            if asked.asked_next is not None and _question_key(asked.asked_next) not in in_the_group
+                        )
+                    ),
+                    occurrences=asked_at([asked.post_id for asked in told]),
+                )
+            )
+        company_drafts = [
+            CompanyQuestionsDraft(
+                card_id=card_id,
+                theme=told_by_key[keys[0]].note.theme,
+                notes=tuple(told_by_key[key] for key in keys),
+                occurrences={told_by_key[key].post_id: occurrences[told_by_key[key].post_id] for key in keys},
+            )
+            for card_id, keys in zip(company_ids, company_groups, strict=True)
+        ]
+        joined_at = {
+            card_id: [occurrences[told_by_key[rider].post_id] for key in keys for rider in riders.get(key, ())]
+            for card_id, keys in anchors.items()
+        }
         cards: tuple[Card, ...] = (
-            *technical.cards,
-            *builder.behavioural(behavioural_drafts),
+            *(_asked_where(card, joined_at[card.id]) for card in asked_directly),
             *owner_cards(owner.notes, owner_ids),
+            *builder.advice(advice_drafts, subtopics),
+            *builder.company_questions(company_drafts),
         )
-        same = builder.duplicates(cards)
+        same = [
+            tuple(identifier for identifier in group if identifier not in company_ids)
+            for group in builder.duplicates(cards)
+        ]
+        written_from = dict(zip(experience_ids, experience_groups, strict=True))
+        moved = set()
+        for group in same:
+            asked_already = sorted(identifier for identifier in group if identifier in anchors)
+            if not asked_already:
+                continue
+            anchor = anchors[asked_already[0]][0]
+            for identifier in group:
+                if identifier in written_from:
+                    riders[anchor] = (*riders.get(anchor, ()), *written_from[identifier])
+                    moved.add(identifier)
+        kept_groups = [group for identifier, group in written_from.items() if identifier not in moved]
+        kept_ids = [identifier for identifier in written_from if identifier not in moved]
         joined_technical = _joined(technical_groups, technical_ids, same, position)
         joined_behavioural = _joined(behavioural_groups, behavioural_ids, same, position)
-        if len(joined_technical) == len(technical_groups) and len(joined_behavioural) == len(behavioural_groups):
+        joined_experience = _joined(kept_groups, kept_ids, same, position)
+        if (
+            not moved
+            and len(joined_technical) == len(technical_groups)
+            and len(joined_behavioural) == len(behavioural_groups)
+            and len(joined_experience) == len(experience_groups)
+        ):
             break
-        technical_groups, behavioural_groups = joined_technical, joined_behavioural
+        technical_groups, behavioural_groups, experience_groups = joined_technical, joined_behavioural, joined_experience
 
     origin = {card.id: card.origin for card in cards}
     pairs = tuple(
@@ -320,6 +458,9 @@ def build_cards(
         retired=retired,
         outline=outline,
         recordings={recording.entry.external_id: recording.entry.source for recording in recordings},
+        advice_cards=len(experience_groups),
+        company_cards=len(company_groups),
+        notes_joined=sum(len(joined_now) for joined_now in riders.values()),
     )
 
 

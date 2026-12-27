@@ -24,8 +24,9 @@ from content_scraper.cards import (
     Term,
     Verification,
 )
-from content_scraper.models import CatalogEntry, Note, SoftAnswer, Transcript
+from content_scraper.models import CatalogEntry, ExperienceCategory, ExperienceNote, Note, SoftAnswer, Transcript
 from content_scraper.stages import card_prompts as prompts
+from content_scraper.stages.experience import MONEY_AMOUNT
 from content_scraper.stages.extract import ExtractError, _overlapping_parts, _question_key, _transcript_lines
 from content_scraper.stages.owner_notes import (
     OwnerBlock,
@@ -42,6 +43,8 @@ TECHNICAL_POOL = "tech"
 BEHAVIOURAL_POOL = "soft"
 OWNER_POOL = "own"
 OWNER_QUESTION_POOL = "ownq"
+EXPERIENCE_POOL = "exp"
+COMPANY_POOL = "ask"
 RUSSIAN = "ru"
 ENGLISH = "en"
 KEY_DIGEST_CHARS = 12
@@ -51,6 +54,10 @@ MERGED_BATCH = 5
 BEHAVIOURAL_BATCH = 6
 OWNER_BATCH = 6
 OWNER_BATCH_CHARS = 14_000
+ADVICE_BATCH = 6
+COMPANY_BATCH = 1
+REPEATS_BATCH = 40
+MAX_NOTES_OF_A_COMPANY_QUESTION = 3
 AUTHOR = "author"
 UNKNOWN_CANDIDATE = "unknown"
 WORD = re.compile(r"\w+")
@@ -178,6 +185,30 @@ class OwnerNotes:
     skipped_blocks: dict[str, int]
 
 
+@dataclass(frozen=True)
+class AskedExperience:
+    key: str
+    post_id: str
+    note: ExperienceNote
+    asked_next: str | None
+
+
+@dataclass(frozen=True)
+class AdviceDraft:
+    card_id: str
+    notes: tuple[AskedExperience, ...]
+    follow_ups: tuple[str, ...]
+    occurrences: tuple[Occurrence, ...]
+
+
+@dataclass(frozen=True)
+class CompanyQuestionsDraft:
+    card_id: str
+    theme: str
+    notes: tuple[AskedExperience, ...]
+    occurrences: dict[str, Occurrence]
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -273,6 +304,40 @@ class _OwnerSectionReply(_Strict):
     notes: list[_OwnerNoteReply]
 
 
+class _AdviceReply(_Strict):
+    question: str
+    answer: str
+    topic: str
+    subtopic: str
+    key_points: list[str]
+    bonus_points: list[str]
+    follow_ups: list[int]
+    common_mistake: str | None
+
+
+class _CompanyQuestionReply(_Strict):
+    question: str
+    notes: list[int]
+
+
+class _CompanyQuestionsReply(_Strict):
+    question: str
+    answer: str
+    subtopic: str
+    key_points: list[_CompanyQuestionReply]
+    bonus_points: list[_CompanyQuestionReply]
+    common_mistake: str | None
+
+
+class _RepeatReply(_Strict):
+    number: int
+    card: str | None
+
+
+class _RepeatsReply(_Strict):
+    questions: list[_RepeatReply]
+
+
 def note_key(pool: str, post_id: str, question: str) -> str:
     digest = hashlib.sha256(_question_key(question).encode()).hexdigest()[:KEY_DIGEST_CHARS]
     return f"{pool}:{post_id}:{digest}"
@@ -301,6 +366,27 @@ def asked_soft(post_id: str, answers: Sequence[SoftAnswer]) -> tuple[AskedSoft, 
         AskedSoft(key=note_key(BEHAVIOURAL_POOL, post_id, answer.question), post_id=post_id, answer=answer)
         for answer in answers
     )
+
+
+def asked_experience(post_id: str, notes: Sequence[ExperienceNote]) -> tuple[AskedExperience, ...]:
+    asked = []
+    for note, following in zip(notes, (*notes[1:], None), strict=True):
+        to_company = note.category is ExperienceCategory.TO_COMPANY
+        digs_further = (
+            not to_company
+            and following is not None
+            and following.category is not ExperienceCategory.TO_COMPANY
+            and following.theme == note.theme
+        )
+        asked.append(
+            AskedExperience(
+                key=note_key(COMPANY_POOL if to_company else EXPERIENCE_POOL, post_id, note.question),
+                post_id=post_id,
+                note=note,
+                asked_next=following.question if digs_further else None,
+            )
+        )
+    return tuple(asked)
 
 
 def title_outcome(title: str) -> Outcome | None:
@@ -590,6 +676,121 @@ class CardBuilder:
                 )
             )
         return tuple(cards)
+
+    def advice(self, drafts: Sequence[AdviceDraft], subtopics_by_topic: Mapping[str, tuple[str, ...]]) -> tuple[Card, ...]:
+        by_id = {draft.card_id: draft for draft in drafts}
+        languages = {draft.card_id: _notes_language(draft.notes) for draft in drafts}
+        replies = self._answered(
+            prompt=prompts.ADVICE_PROMPT,
+            schema=prompts.advice_schema(tuple(subtopics_by_topic)),
+            list_name="cards",
+            tag="card",
+            model=_AdviceReply,
+            sections={draft.card_id: _advice_section(draft, languages[draft.card_id]) for draft in drafts},
+            batch_size=ADVICE_BATCH,
+            label="cards from experience notes",
+            preface=_outline_preface(subtopics_by_topic),
+            check=lambda card_id, reply: _check_advice(by_id[card_id], reply, languages[card_id], subtopics_by_topic),
+        )
+        cards = []
+        for draft in drafts:
+            reply = replies[draft.card_id]
+            personal = reply.topic == prompts.BEHAVIOURAL_TOPIC
+            cards.append(
+                _advice_card(
+                    card_id=draft.card_id,
+                    kind=CardKind.BEHAVIOURAL if personal else CardKind.EXPERIENCE,
+                    topic=reply.topic,
+                    subtopic=reply.subtopic,
+                    language=languages[draft.card_id],
+                    question=reply.question,
+                    answer=reply.answer,
+                    key_points=reply.key_points,
+                    bonus_points=reply.bonus_points,
+                    follow_ups=[draft.follow_ups[number - 1] for number in reply.follow_ups],
+                    common_mistake=reply.common_mistake,
+                    occurrences=draft.occurrences,
+                )
+            )
+        return tuple(cards)
+
+    def company_questions(self, drafts: Sequence[CompanyQuestionsDraft]) -> tuple[Card, ...]:
+        by_id = {draft.card_id: draft for draft in drafts}
+        languages = {draft.card_id: _notes_language(draft.notes) for draft in drafts}
+        subtopics = prompts.SUBTOPICS[prompts.BEHAVIOURAL_TOPIC]
+        replies = self._answered(
+            prompt=prompts.COMPANY_QUESTIONS_PROMPT,
+            schema=prompts.company_questions_schema(subtopics),
+            list_name="cards",
+            tag="card",
+            model=_CompanyQuestionsReply,
+            sections={draft.card_id: _company_questions_section(draft, languages[draft.card_id]) for draft in drafts},
+            batch_size=COMPANY_BATCH,
+            label="cards of questions to the company",
+            preface=_subtopics_preface(prompts.BEHAVIOURAL_TOPIC, subtopics),
+            check=lambda card_id, reply: _check_company_questions(by_id[card_id], reply, languages[card_id], subtopics),
+        )
+        cards = []
+        for draft in drafts:
+            reply = replies[draft.card_id]
+            cited = sorted({number for asked in (*reply.key_points, *reply.bonus_points) for number in asked.notes})
+            asked_at = dict.fromkeys(draft.notes[number - 1].post_id for number in cited)
+            cards.append(
+                _advice_card(
+                    card_id=draft.card_id,
+                    kind=CardKind.BEHAVIOURAL,
+                    topic=prompts.BEHAVIOURAL_TOPIC,
+                    subtopic=reply.subtopic,
+                    language=languages[draft.card_id],
+                    question=reply.question,
+                    answer=reply.answer,
+                    key_points=[asked.question for asked in reply.key_points],
+                    bonus_points=[asked.question for asked in reply.bonus_points],
+                    follow_ups=[],
+                    common_mistake=reply.common_mistake,
+                    occurrences=tuple(draft.occurrences[post_id] for post_id in asked_at),
+                )
+            )
+        return tuple(cards)
+
+    def repeated(self, questions: Mapping[str, str], cards: Sequence[Card]) -> dict[str, str | None]:
+        if not questions or not cards:
+            return dict.fromkeys(questions)
+        known = sorted(cards, key=lambda card: card.id)
+        listed = "\n".join(f'<card id="{card.id}">{_one_line(card.question)}</card>' for card in known)
+        keys = list(questions)
+        batches = [keys[start : start + REPEATS_BATCH] for start in range(0, len(keys), REPEATS_BATCH)]
+        jobs = [
+            (
+                lambda number=number, batch=batch: self._repeats(
+                    batch, questions, listed, {card.id for card in known}, f"repeated questions, batch {number}/{len(batches)}"
+                )
+            )
+            for number, batch in enumerate(batches, start=1)
+        ]
+        return {key: card_id for found in self._in_parallel(jobs) for key, card_id in found.items()}
+
+    def _repeats(
+        self, batch: Sequence[str], questions: Mapping[str, str], listed: str, known: set[str], label: str
+    ) -> dict[str, str | None]:
+        numbered = "\n".join(f"{number}. {_one_line(questions[key])}" for number, key in enumerate(batch, start=1))
+        request = (
+            f"<cards>\n{listed}\n</cards>\n\n<questions>\n{numbered}\n</questions>\n\n"
+            f"Return the entries for these {len(batch)} numbers."
+        )
+        key = _cache_key(prompts.REPEATS_PROMPT, prompts.REPEATS_SCHEMA, request)
+        cached = self._cache.cached_reply(key)
+        if cached is not None:
+            reply = _validated(_RepeatsReply, cached, label)
+        else:
+            asked = self._asked(prompts.REPEATS_PROMPT, prompts.REPEATS_SCHEMA, request, label)
+            reply = _validated(_RepeatsReply, asked, label)
+            _check_numbers([entry.number for entry in reply.questions], len(batch), label)
+            unknown = sorted({entry.card for entry in reply.questions if entry.card is not None} - known)
+            if unknown:
+                raise ExtractError(f"{label}: the model named cards that are not in the list: {', '.join(unknown)}")
+            self._cache.save_reply(key, reply.model_dump())
+        return {batch[entry.number - 1]: entry.card for entry in reply.questions}
 
     def owner_notes(self, pages: Sequence[OwnerPage], subtopics_by_topic: Mapping[str, tuple[str, ...]]) -> OwnerNotes:
         of_page = {page.page_id: sections(page) for page in pages}
@@ -924,6 +1125,66 @@ def _check_behavioural(draft: BehaviouralDraft, reply: _BehaviouralReply, subtop
         raise ExtractError(f"card {draft.card_id}: the answer misses key points {reply.unmet} and no common mistake says so")
 
 
+def _check_advice_wording(card_id: str, language: str, question: str, answer: str, texts: Sequence[str], named: Sequence[str]) -> None:
+    for text in (question, answer):
+        if language_of(text) != language:
+            raise ExtractError(f"card {card_id}: the question or the answer is not in the language of the card ({language})")
+    words = len(_words(FENCED_CODE.sub("", answer)))
+    if words > prompts.ANSWER_WORDS_LIMIT:
+        raise ExtractError(f"card {card_id}: the answer has {words} words")
+    for text in (question, answer, *texts):
+        if MONEY_AMOUNT.search(text):
+            raise ExtractError(f"card {card_id}: the card names a sum of money")
+        for name in named:
+            if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+                raise ExtractError(f"card {card_id}: the card names the company {name}")
+
+
+def _companies(occurrences: Sequence[Occurrence]) -> list[str]:
+    return sorted({occurrence.company for occurrence in occurrences if occurrence.company is not None})
+
+
+def _check_advice(
+    draft: AdviceDraft, reply: _AdviceReply, language: str, subtopics_by_topic: Mapping[str, tuple[str, ...]]
+) -> None:
+    if reply.topic not in subtopics_by_topic:
+        raise ExtractError(f"card {draft.card_id}: unknown topic {reply.topic!r}")
+    _check_shared(
+        draft.card_id,
+        reply.subtopic,
+        reply.key_points,
+        reply.bonus_points,
+        reply.follow_ups,
+        len(draft.follow_ups),
+        subtopics_by_topic[reply.topic],
+    )
+    texts = [*reply.key_points, *reply.bonus_points, *([] if reply.common_mistake is None else [reply.common_mistake])]
+    _check_advice_wording(draft.card_id, language, reply.question, reply.answer, texts, _companies(draft.occurrences))
+
+
+def _check_company_questions(
+    draft: CompanyQuestionsDraft, reply: _CompanyQuestionsReply, language: str, subtopics: tuple[str, ...]
+) -> None:
+    asked = [*reply.key_points, *reply.bonus_points]
+    _check_points(
+        draft.card_id,
+        reply.subtopic,
+        [point.question for point in reply.key_points],
+        [point.question for point in reply.bonus_points],
+        subtopics,
+    )
+    for point in asked:
+        numbers = point.notes
+        if not 1 <= len(numbers) <= MAX_NOTES_OF_A_COMPANY_QUESTION or len(set(numbers)) != len(numbers):
+            raise ExtractError(f"card {draft.card_id}: a question to the company cites the notes {numbers}")
+        if any(not 1 <= number <= len(draft.notes) for number in numbers):
+            raise ExtractError(f"card {draft.card_id}: the notes {numbers} are not among the {len(draft.notes)} given")
+    texts = [*(point.question for point in asked), *([] if reply.common_mistake is None else [reply.common_mistake])]
+    _check_advice_wording(
+        draft.card_id, language, reply.question, reply.answer, texts, _companies(tuple(draft.occurrences.values()))
+    )
+
+
 def _check_owner(section: OwnerSection, reply: _OwnerSectionReply, subtopics: tuple[str, ...]) -> None:
     worded = _worded(section.blocks)
     reached = 0
@@ -1082,3 +1343,91 @@ def _behavioural_section(draft: BehaviouralDraft) -> str:
             f"Question: {answer.asked.answer.question}\nAnswer:\n{given}{missing}\n</answer>"
         )
     return "\n".join([*answers, *_follow_ups_section(draft.follow_ups)])
+
+
+def _notes_language(notes: Sequence[AskedExperience]) -> str:
+    return card_language({asked.key: asked.note.language for asked in notes})
+
+
+def _outline_preface(subtopics_by_topic: Mapping[str, tuple[str, ...]]) -> str:
+    return "Outline of the base:\n\n" + "\n\n".join(
+        _subtopics_preface(topic, subtopics) for topic, subtopics in subtopics_by_topic.items()
+    )
+
+
+def _listed(heading: str, points: Sequence[str]) -> list[str]:
+    return [heading, *(f"- {_one_line(point)}" for point in points)] if points else []
+
+
+def _advice_section(draft: AdviceDraft, language: str) -> str:
+    notes = [
+        "\n".join(
+            [
+                f'<note category="{asked.note.category}" theme="{asked.note.theme}" language="{asked.note.language}">',
+                f"Question: {_one_line(asked.note.question)}",
+                f"The interviewer checks: {_one_line(asked.note.checks)}",
+                *_listed("A strong answer:", asked.note.strong_answer),
+                *_listed("How a candidate built the answer:", asked.note.outline),
+                "</note>",
+            ]
+        )
+        for asked in draft.notes
+    ]
+    return "\n".join([f"Language of the card: {language}", *notes, *_follow_ups_section(draft.follow_ups)])
+
+
+def _company_questions_section(draft: CompanyQuestionsDraft, language: str) -> str:
+    notes = [
+        "\n".join(
+            [
+                f'<note number="{number}" language="{asked.note.language}">',
+                f"Question: {_one_line(asked.note.question)}",
+                f"What the reply tells: {_one_line(asked.note.checks)}",
+                *_listed("A good reply:", asked.note.strong_answer),
+                "</note>",
+            ]
+        )
+        for number, asked in enumerate(draft.notes, start=1)
+    ]
+    return "\n".join([f"Language of the card: {language}", f"Theme: {draft.theme}", *notes])
+
+
+def _advice_card(
+    *,
+    card_id: str,
+    kind: CardKind,
+    topic: str,
+    subtopic: str,
+    language: str,
+    question: str,
+    answer: str,
+    key_points: Sequence[str],
+    bonus_points: Sequence[str],
+    follow_ups: Sequence[str],
+    common_mistake: str | None,
+    occurrences: tuple[Occurrence, ...],
+) -> Card:
+    return Card(
+        id=card_id,
+        origin=Origin.INTERVIEW,
+        kind=kind,
+        topic=topic,
+        subtopic=subtopic,
+        language=language,
+        question=question,
+        answer=answer,
+        answer_post_id=None,
+        answer_by_author=None,
+        key_points=tuple(key_points),
+        bonus_points=tuple(bonus_points),
+        follow_ups=tuple(follow_ups),
+        common_mistake=common_mistake,
+        terms=(),
+        verification=Verification.UNCHECKED,
+        verification_note=None,
+        verified_on=None,
+        sources=(),
+        occurrences=occurrences,
+        note_url=None,
+        same_as=None,
+    )

@@ -4,6 +4,8 @@ from datetime import UTC, date, datetime
 from content_scraper.cards import load_cards
 from content_scraper.models import (
     CatalogEntry,
+    ExperienceCategory,
+    ExperienceNote,
     FetchedPost,
     Note,
     RegistryRow,
@@ -41,6 +43,8 @@ class FakeModel:
         self.same_cards: dict[str, str] = {}
         self.fields: dict[str, dict] = {}
         self.owner_fields: dict[str, dict] = {}
+        self.advice_fields: dict[str, dict] = {}
+        self.repeats: dict[str, str] = {}
         self.mistake_without_correction = False
         self.answers_one_card_of_a_batch = False
         self.fail_on: str | None = None
@@ -58,6 +62,9 @@ class FakeModel:
             prompts.BEHAVIOURAL_PROMPT: "behavioural",
             prompts.DUPLICATES_PROMPT: "duplicates",
             prompts.OWNER_PROMPT: "owner",
+            prompts.ADVICE_PROMPT: "advice",
+            prompts.COMPANY_QUESTIONS_PROMPT: "company",
+            prompts.REPEATS_PROMPT: "repeats",
         }[system_prompt]
         if name == self.fail_on:
             raise ExtractError(f"{label}: the model is down")
@@ -160,6 +167,56 @@ class FakeModel:
             )
         return {"cards": cards}
 
+    def _advice(self, request: str) -> dict:
+        cards = []
+        for number, section in re.findall(r'<card number="(\d+)">\n(.*?)\n</card>', request, re.S):
+            question = re.search(r"Question: (.*)", section).group(1)
+            offered = re.search(r"<follow_ups>\n(.*?)\n</follow_ups>", section, re.S)
+            cards.append(
+                {
+                    "number": int(number),
+                    "question": question,
+                    "answer": "Open with the role, then name the scale, then say why it matters here.",
+                    "topic": prompts.BEHAVIOURAL_TOPIC,
+                    "subtopic": "Ideal role and career path",
+                    "key_points": ["names the current role", "names the scale of the work"],
+                    "bonus_points": ["links the answer to the vacancy"],
+                    "follow_ups": list(range(1, len(offered.group(1).splitlines()) + 1)) if offered else [],
+                    "common_mistake": None,
+                    **self.advice_fields.get(question, {}),
+                }
+            )
+        return {"cards": cards}
+
+    def _company(self, request: str) -> dict:
+        cards = []
+        for number, section in re.findall(r'<card number="(\d+)">\n(.*?)\n</card>', request, re.S):
+            theme = re.search(r"Theme: (.*)", section).group(1)
+            asked = re.findall(r'<note number="(\d+)" language="\w+">\nQuestion: (.*)', section)
+            cards.append(
+                {
+                    "number": int(number),
+                    "question": f"What would you ask the company about {theme}?",
+                    "answer": "Ask first what decides whether you join, then listen for vague replies.",
+                    "subtopic": "Hiring and feedback",
+                    "key_points": [{"question": question, "notes": [int(note)]} for note, question in asked[:2]],
+                    "bonus_points": [{"question": question, "notes": [int(note)]} for note, question in asked[2:3]],
+                    "common_mistake": None,
+                    **self.advice_fields.get(theme, {}),
+                }
+            )
+        return {"cards": cards}
+
+    def _repeats(self, request: str) -> dict:
+        held = {question: card_id for card_id, question in re.findall(r'<card id="(q-\d+)">(.*)</card>', request)}
+        asked = re.search(r"<questions>\n(.*?)\n</questions>", request, re.S).group(1)
+        return {
+            "questions": [
+                {"number": int(number), "card": held.get(self.repeats.get(question, ""))}
+                for number, question in re.findall(r"^(\d+)\. (.*)$", asked, re.M)
+            ]
+        }
+
     def _owner(self, request: str) -> dict:
         subtopic = _offered_subtopic(request)
         found = []
@@ -213,6 +270,7 @@ class Base:
         title: str | None = None,
         notes: tuple[Note, ...] = (),
         soft: tuple[SoftAnswer, ...] = (),
+        told: tuple[ExperienceNote, ...] = (),
         text: str = "A post.",
         speech: str = "speech",
     ) -> None:
@@ -244,6 +302,8 @@ class Base:
             self.store.save_notes(SOURCE, slug, notes)
         if soft:
             self.store.save_soft_answers(SOURCE, slug, soft)
+        if told:
+            self.store.save_experience_notes(SOURCE, slug, told)
         self.rows = [row for row in self.rows if row.entry.external_id != slug]
         self.rows.append(RegistryRow(entry=entry, status=Status.PUBLISHED, media_count=1, text_chars=len(text)))
 
@@ -263,3 +323,15 @@ def note(question: str, topic: str = "Go", answer: str = "The answer.", correcti
 
 def soft(question: str) -> SoftAnswer:
     return SoftAnswer(question=question, answer="A recorded answer.", advice=None)
+
+
+def told(question: str, category: str = "screening", theme: str = "introduction", language: str = "en") -> ExperienceNote:
+    return ExperienceNote(
+        category=ExperienceCategory(category),
+        theme=theme,
+        language=language,
+        question=question,
+        checks="The interviewer finds out the level and the main stack.",
+        strong_answer=("Open with the role.", "Name the scale."),
+        outline=("started with the years of experience",),
+    )
