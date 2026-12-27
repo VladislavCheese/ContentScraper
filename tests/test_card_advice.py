@@ -221,6 +221,20 @@ def test_a_card_from_notes_found_to_repeat_a_behavioural_card_is_retired_into_it
     assert (run.retired_ids, run.notes_joined) == (("q-0002",), 1)
 
 
+def test_a_card_merged_away_in_the_run_that_made_it_leaves_no_retired_id_behind(base, model):
+    model.advice_fields["How do you deal with conflicts at work?"] = {"subtopic": "Conflict and disagreement"}
+    model.same_cards = {CONFLICT: "conflict", "How do you deal with conflicts at work?": "conflict"}
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),))
+    base.interview("beta", "2026-04-10", told=(told("How do you deal with conflicts at work?", "experience", "team_and_process"),))
+
+    run = base.build(model)
+
+    stored = load_cards(base.store.cards_path)
+    assert [card.id for card in stored.cards] == ["q-0001"]
+    assert (stored.retired, run.retired_ids, run.new_ids, run.notes_joined) == ((), (), ("q-0001",), 1)
+    assert base.store.load_card_ledger().retired == {}
+
+
 def test_advice_about_the_person_needs_no_check_and_work_with_a_technology_is_checked_against_sources(base, model):
     web = FakeWeb()
     checks = Checks(web)

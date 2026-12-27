@@ -19,6 +19,7 @@ from content_scraper.stages.publish_notion import (
     NotionError,
     _section,
 )
+from content_scraper.stages.publish_fixes import PAGE_TITLE as GENERATED_FIXES_PAGE_TITLE
 from content_scraper.stages.publish_soft import PAGE_TITLE as GENERATED_SOFT_PAGE_TITLE
 
 BULLET = "bulleted_list_item"
@@ -217,7 +218,7 @@ class OwnerNotesReader:
     def pages(self) -> tuple[OwnerPage, ...]:
         found: list[OwnerPage] = []
         _, topic_pages = self._page(self._root_page_id, title="", topic="")
-        waiting = [(page_id, title, title) for page_id, title in topic_pages]
+        waiting = [(page_id, title, title) for page_id, title in topic_pages if title != GENERATED_FIXES_PAGE_TITLE]
         soft_title = self._title(self._get(f"/pages/{self._soft_page_id}"))
         waiting.append((self._soft_page_id, soft_title, self._soft_topic))
         seen: set[str] = set()

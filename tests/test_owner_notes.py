@@ -19,6 +19,7 @@ from content_scraper.stages.owner_notes import (
     sections,
 )
 from content_scraper.stages.publish_notion import SECTION_TITLE
+from content_scraper.stages.publish_fixes import PAGE_TITLE as GENERATED_FIXES_PAGE_TITLE
 from content_scraper.stages.publish_soft import PAGE_TITLE as GENERATED_SOFT_PAGE_TITLE
 from content_scraper.store import Store
 
@@ -420,7 +421,8 @@ def notion() -> FakeNotion:
     generated = fake.has_page("generated", GENERATED_SOFT_PAGE_TITLE, fake.has("toggle", "Tell me about yourself"))
     story = fake.has_page("story", "Главный вопрос", fake.has("paragraph", "Всем привет."))
     fake.has_page(SOFT, "Soft Skills", fake.has("bulleted_list_item", "Расскажи о себе", story), generated)
-    fake.has_page(ROOT, "Hard skills", fake.has("heading_2", "Оглавление"), kotlin)
+    fixes = fake.has_page("fixes", GENERATED_FIXES_PAGE_TITLE, fake.has("heading_2", KOTLIN), fake.has("bulleted_list_item", "Что не так"))
+    fake.has_page(ROOT, "Hard skills", fake.has("heading_2", "Оглавление"), kotlin, fixes)
     return fake
 
 

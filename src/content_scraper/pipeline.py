@@ -174,6 +174,18 @@ def _asked_where(card: Card, more: Sequence[Occurrence]) -> Card:
     return card.model_copy(update={"occurrences": tuple(everywhere)})
 
 
+def _without_ids_no_reader_saw(ledger: Ledger, store: Store) -> Ledger:
+    if not store.cards_path.exists():
+        shown: set[str] = set()
+    else:
+        stored = store.stored_card_file()
+        if stored is None:
+            return ledger
+        shown = {card.id for card in stored.cards} | {entry.id for entry in stored.retired}
+    retired = {old: new for old, new in ledger.retired.items() if new is None or old in shown}
+    return Ledger(next_number=ledger.next_number, members=ledger.members, retired=retired)
+
+
 def pointing_at_the_same_question(cards: Sequence[Card], pairs: Sequence[tuple[str, str]]) -> tuple[Card, ...]:
     asked_the_same: dict[str, str] = {}
     for noted, asked in pairs:
@@ -425,6 +437,8 @@ def build_cards(
             break
         technical_groups, behavioural_groups, experience_groups = joined_technical, joined_behavioural, joined_experience
 
+    ledger = _without_ids_no_reader_saw(ledger, store)
+    store.save_card_ledger(ledger)
     origin = {card.id: card.origin for card in cards}
     pairs = tuple(
         (noted, asked)
