@@ -40,8 +40,24 @@ def test_go_code_that_only_vet_rejects_is_reported():
 
     check = build_check([code(suspicious)])
 
-    assert check.state is Build.FAILS
-    assert check.tool == "go vet"
+    assert check.state is Build.BUILDS
+    assert "Printf" in check.output
+
+
+@needs_go
+def test_several_versions_of_one_program_are_built_one_by_one():
+    check = build_check([code(GO_PROGRAM, "first.go"), code(GO_PROGRAM.replace("return 0", "return"), "second.go")])
+    both = build_check([code(GO_PROGRAM, "first.go"), code(GO_PROGRAM, "second.go")])
+
+    assert check.state is Build.FAILS and check.output.startswith("second.go:") and "first.go" not in check.output
+    assert both.state is Build.BUILDS
+
+
+@needs_go
+def test_a_program_is_built_as_the_installed_go_understands_the_language():
+    ranges_over_a_number = "package main\n\nfunc main() {\n\tfor range 3 {\n\t}\n}\n"
+
+    assert build_check([code(ranges_over_a_number)]).state is Build.BUILDS
 
 
 @needs_go
@@ -55,6 +71,29 @@ def test_a_go_fragment_is_not_wrapped_into_a_program():
     check = build_check([code("func sum(values []int) int {\n\treturn 0\n}\n")])
 
     assert check.state is Build.FRAGMENT
+    assert check.output.endswith("the syntax is valid Go once one is added")
+
+
+@needs_go
+def test_statements_without_a_function_around_them_are_a_valid_fragment():
+    check = build_check([code("a := []int{1, 2}\nb := append(a, 3)\n")])
+
+    assert check.state is Build.FRAGMENT and check.output.endswith("the syntax is valid Go once one is added")
+
+
+@needs_go
+def test_a_fragment_with_broken_syntax_names_the_file_and_the_line():
+    check = build_check([code("func sum(values []int) int {\n\treturn (0\n}\n", "sum.go")])
+
+    assert check.state is Build.FRAGMENT
+    assert "sum.go: line 2:" in check.output
+
+
+@needs_go
+def test_a_fragment_beside_a_whole_file_is_left_unchecked():
+    check = build_check([code(GO_PROGRAM), code("func sum() {}\n", "part.go")])
+
+    assert check.state is Build.FRAGMENT and check.tool is None
 
 
 def test_a_task_without_starting_code_has_nothing_to_build():

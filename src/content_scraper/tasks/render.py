@@ -226,6 +226,9 @@ def _fenced(content: str, language: str) -> str:
 def _state(task: CodingTask | DesignTask) -> str:
     inferred = "".join(f"\n- не удалось восстановить из записи: {item}" for item in task.unrecovered)
     inferred += "".join(f"\n- восстановлено по контексту: {item}" for item in task.inferred)
+    assumed = task.validation.sufficiency.assumptions
+    if assumed:
+        inferred += "\n\nВ записи остались без ответа вопросы, которые проверяющему пришлось решить самому:\n" + "\n".join(f"- {item}" for item in assumed)
     if not task.missing:
         return f"Состояние: условие полное.{inferred}"
     return "Состояние: условие неполное. Не хватает:\n" + "\n".join(f"- {item}" for item in task.missing) + inferred
@@ -239,8 +242,7 @@ def _validation(differences: Sequence[Difference], task: CodingTask | DesignTask
     if isinstance(task, CodingTask):
         build = validation.build
         lines.append(f"- Сборка стартового кода: {build.state}" + (f" ({build.tool})" if build.tool else ""))
-        if build.output:
-            lines.append(f"  - {build.output.splitlines()[0]}")
+        lines += [f"  - {line}" for line in build.output.splitlines() if line.strip()]
     sufficiency = validation.sufficiency
     lines.append(f"- Хватает ли условия, чтобы решать: {sufficiency.verdict} (просмотров записи: {sufficiency.looks})")
     lines += [f"  - пришлось допустить: {item}" for item in sufficiency.assumptions]

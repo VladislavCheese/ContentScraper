@@ -95,7 +95,7 @@ def test_findings_of_the_audit_go_back_to_the_writer_and_are_recorded(tmp_path):
     assert "1. Not in the recording: the function name" in revision.request
     assert "2. Given in the recording and absent from the task: the slice may be nil (second 20)" in revision.request
     assert task.statement == "Fill in sum. The slice may be nil."
-    assert task.validation.audit.state is Agreement.CORRECTED
+    assert task.validation.audit.state is Agreement.DISPUTED
     assert task.validation.audit.corrections == ("Given in the recording and absent from the task: the slice may be nil (second 20) → said at second 20",)
     assert task.validation.audit.disputed == ("Not in the recording: the function name → the name is on frame t00000.jpg",)
 

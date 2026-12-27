@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,7 +19,9 @@ BUILD_TIMEOUT_SECONDS = 120
 BUILD_OUTPUT_CHARS = 1500
 GO_NAMES = ("go", "golang")
 PYTHON_NAMES = ("python", "python3")
-GO_MODULE = "module task\n\ngo 1.21\n"
+GO_MAIN = re.compile(r"^func main\(", re.MULTILINE)
+GO_DECLARATION = re.compile(r"^(func|type|import) ", re.MULTILINE)
+FRAGMENT_NOTE = "the code on the screen is a fragment without a package clause"
 
 AUDIT = """You check a practice task that was written from the recording of a job interview. You did not write it. You get what was said (every line starts with its second), frames of the shared screen as image files in the current directory (t01234.jpg was taken at second 1234), and the task as JSON. Open every listed frame with the Read tool before you answer.
 
@@ -148,15 +151,26 @@ def build_check(starter: Sequence[_Code]) -> BuildCheck:
 
 def _go_build(files: Sequence[_Code]) -> BuildCheck:
     if any(not _has_package_clause(code.content) for code in files):
-        return BuildCheck(state=Build.FRAGMENT, tool="go", output="the code on the screen is a fragment without a package clause")
+        return _go_fragments(files)
     go = shutil.which("go")
     if go is None:
         return BuildCheck(state=Build.NO_TOOL, tool=None, output="go is not installed")
+    separate = sum(1 for code in files if GO_MAIN.search(code.content)) > 1
+    programs = [[code] for code in files] if separate else [list(files)]
+    failures: list[str] = []
+    remarks: list[str] = []
+    for program in programs:
+        failed, output = _go_program(go, program)
+        if output:
+            (failures if failed else remarks).append(f"{program[0].path}:\n{output}" if separate else output)
+    if failures:
+        return BuildCheck(state=Build.FAILS, tool="go build", output="\n".join(failures)[:BUILD_OUTPUT_CHARS])
+    return BuildCheck(state=Build.BUILDS, tool="go build, go vet", output="\n".join(remarks)[:BUILD_OUTPUT_CHARS])
+
+
+def _go_program(go: str, files: Sequence[_Code]) -> tuple[bool, str]:
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
-        written = _written(root, files)
-        if not any(path.name == "go.mod" for path in written):
-            (root / "go.mod").write_text(GO_MODULE, encoding="utf-8")
         environment = {
             "PATH": os.environ["PATH"],
             "HOME": scratch,
@@ -167,12 +181,44 @@ def _go_build(files: Sequence[_Code]) -> BuildCheck:
             "GOWORK": "off",
             "GOTOOLCHAIN": "local",
         }
-        steps = (("go build", [go, "build", "./..."]), ("go vet", [go, "vet", "./..."]))
-        for name, command in steps:
-            finished = subprocess.run(command, cwd=root, env=environment, capture_output=True, encoding="utf-8", timeout=BUILD_TIMEOUT_SECONDS, check=False)
-            if finished.returncode != 0:
-                return BuildCheck(state=Build.FAILS, tool=name, output=_trimmed(finished.stderr or finished.stdout, scratch))
-    return BuildCheck(state=Build.BUILDS, tool="go build, go vet", output="")
+        written = _written(root, files)
+        if not any(path.name == "go.mod" for path in written):
+            version = _finished([go, "env", "GOVERSION"], root, environment).stdout.strip().removeprefix("go")
+            (root / "go.mod").write_text(f"module task\n\ngo {version}\n", encoding="utf-8")
+        built = _finished([go, "build", "./..."], root, environment)
+        if built.returncode != 0:
+            return True, _trimmed(built.stderr or built.stdout, scratch)
+        vetted = _finished([go, "vet", "./..."], root, environment)
+        return False, _trimmed(vetted.stderr or vetted.stdout, scratch) if vetted.returncode != 0 else ""
+
+
+def _go_fragments(files: Sequence[_Code]) -> BuildCheck:
+    gofmt = shutil.which("gofmt")
+    if gofmt is None or any(_has_package_clause(code.content) for code in files):
+        return BuildCheck(state=Build.FRAGMENT, tool=None, output=FRAGMENT_NOTE)
+    broken = [f"{code.path}: {errors}" for code in files if (errors := _fragment_errors(gofmt, code.content))]
+    if broken:
+        return BuildCheck(state=Build.FRAGMENT, tool="gofmt", output=f"{FRAGMENT_NOTE}; it is not valid Go syntax even with one added\n" + "\n".join(broken)[:BUILD_OUTPUT_CHARS])
+    return BuildCheck(state=Build.FRAGMENT, tool="gofmt", output=f"{FRAGMENT_NOTE}; the syntax is valid Go once one is added")
+
+
+def _fragment_errors(gofmt: str, content: str) -> str:
+    as_declarations = _syntax_errors(gofmt, f"package main; {content}\n")
+    if not as_declarations:
+        return ""
+    as_statements = _syntax_errors(gofmt, f"package main; func main() {{ {content}\n}}\n")
+    if not as_statements:
+        return ""
+    return as_declarations if GO_DECLARATION.search(content) else as_statements
+
+
+def _syntax_errors(gofmt: str, source: str) -> str:
+    finished = subprocess.run([gofmt, "-e"], input=source, env={"PATH": os.environ["PATH"]}, capture_output=True, encoding="utf-8", timeout=BUILD_TIMEOUT_SECONDS, check=False)
+    return finished.stderr.replace("<standard input>:", "line ").strip() if finished.returncode != 0 else ""
+
+
+def _finished(command: Sequence[str], root: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, cwd=root, env=environment, capture_output=True, encoding="utf-8", timeout=BUILD_TIMEOUT_SECONDS, check=False)
 
 
 def _python_build(files: Sequence[_Code]) -> BuildCheck:

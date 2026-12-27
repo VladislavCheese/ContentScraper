@@ -188,7 +188,7 @@ class Builder:
         )
         applied = tuple(f"{item.finding} → {item.reason}" for item in resolutions if item.applied)
         rejected = tuple(f"{item.finding} → {item.reason}" for item in resolutions if not item.applied)
-        state = Agreement.AGREES if not audited_with_findings else Agreement.DISPUTED if rejected and not applied else Agreement.CORRECTED
+        state = Agreement.AGREES if not audited_with_findings else Agreement.DISPUTED if rejected else Agreement.CORRECTED
         checked = Audit(state=state, corrections=applied, disputed=rejected)
         sufficiency = Sufficiency(verdict=solved.verdict, assumptions=solved.assumptions, missing=solved.missing, looks=looks)
         missing = solved.missing if solved.verdict is Verdict.INSUFFICIENT else ()
