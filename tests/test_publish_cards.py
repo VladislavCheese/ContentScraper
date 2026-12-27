@@ -351,6 +351,23 @@ def test_a_card_that_waits_for_a_check_says_so(notion):
     assert notion.value(notion.rows()["q-0001"], VERIFICATION) == "Ждёт проверки"
 
 
+def test_a_behavioural_row_says_it_was_checked_against_the_recording(notion):
+    post = "https://example.test/posts/p1"
+    story = card("q-0001", CONFLICT, kind=CardKind.BEHAVIOURAL)
+    faithful = checked(story).model_copy(update={"sources": (post,)})
+    trimmed = checked(story.model_copy(update={"id": "q-0002"}), Verification.CORRECTED, "A figure was not said.").model_copy(
+        update={"sources": (post,)}
+    )
+
+    publish(notion, [faithful, trimmed])
+
+    said = {name: [line for line in notion.lines(row) if line.startswith("paragraph: ")][-1] for name, row in notion.rows().items()}
+    assert said == {
+        "q-0001": "paragraph: Сверено с записью собеседования.",
+        "q-0002": "paragraph: Исправлено по записи собеседования: A figure was not said.",
+    }
+
+
 def test_the_body_of_a_row_holds_the_whole_card(notion):
     first = asked("p1", Outcome.REJECTED).model_copy(update={"company": "Exness", "stage": Stage.TECHNICAL})
     second = asked("p2").model_copy(update={"asked_on": date(2026, 9, 3)})

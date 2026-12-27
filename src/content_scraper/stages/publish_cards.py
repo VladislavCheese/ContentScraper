@@ -109,6 +109,10 @@ CHECK_LINES = {
     Verification.CORRECTED: "Исправлено по источникам:",
     Verification.DISPUTED: "Спорно:",
 }
+RECORDING_CHECK_LINES = CHECK_LINES | {
+    Verification.CONFIRMED: "Сверено с записью собеседования.",
+    Verification.CORRECTED: "Исправлено по записи собеседования:",
+}
 TOPIC_VIEW = "По темам"
 VERIFICATION_VIEW = "Проверка"
 PART_SEPARATOR = " · "
@@ -183,7 +187,7 @@ def row_sections(card: Card) -> dict[str, list[dict]]:
     if card.terms:
         sections["terms"] = listed([f"{term.name}{TITLE_SEPARATOR}{term.explanation}" for term in card.terms])
     if card.verification in CHECK_LINES:
-        line = CHECK_LINES[card.verification]
+        line = (RECORDING_CHECK_LINES if card.kind is CardKind.BEHAVIOURAL else CHECK_LINES)[card.verification]
         if card.verification_note is not None:
             line = f"{line} {card.verification_note}"
         sections["check"] = [
