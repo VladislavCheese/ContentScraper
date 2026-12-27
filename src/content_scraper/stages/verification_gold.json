@@ -1,0 +1,967 @@
+[
+ {
+  "id": "gold-01",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The spec says an unbuffered channel communicates only when both sides are ready and a buffered one blocks on a full or an empty buffer.",
+  "references": [
+   "https://go.dev/ref/spec"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Каналы",
+  "language": "ru",
+  "question": "Чем небуферизованный канал отличается от буферизованного?",
+  "answer": "У небуферизованного канала ёмкость равна нулю: отправка завершается только тогда, когда другая горутина готова принять значение, то есть отправитель и получатель встречаются. У буферизованного канала отправка не блокируется, пока в буфере есть место, а приём не блокируется, пока буфер не пуст.",
+  "key_points": [
+   "Через небуферизованный канал значение передаётся, только когда готовы и отправитель, и получатель",
+   "В буферизованном канале отправка блокируется при полном буфере, а приём — при пустом"
+  ],
+  "bonus_points": [
+   "Ёмкость задаётся вторым аргументом `make`"
+  ],
+  "common_mistake": null,
+  "terms": [
+   {
+    "name": "горутина",
+    "explanation": "легковесный поток выполнения, которым управляет рантайм Go"
+   }
+  ]
+ },
+ {
+  "id": "gold-02",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The spec describes a uniform pseudo-random choice among the ready cases and the role of default.",
+  "references": [
+   "https://go.dev/ref/spec"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Каналы",
+  "language": "ru",
+  "question": "Как работает select, если готово сразу несколько case?",
+  "answer": "Если готовы несколько операций, select выбирает одну из них равномерно случайно. Если не готова ни одна, выполняется ветка default, когда она есть, а без default select блокируется, пока какая-нибудь операция не станет возможной.",
+  "key_points": [
+   "Из нескольких готовых case выбирается один случайно",
+   "При наличии default select не блокируется",
+   "Без default select ждёт готовности хотя бы одной операции"
+  ],
+  "bonus_points": [
+   "`select {}` без веток блокируется навсегда"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-03",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The spec lists these three run-time panics in the description of close.",
+  "references": [
+   "https://go.dev/ref/spec"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Каналы",
+  "language": "ru",
+  "question": "Какие операции с закрытым каналом вызывают панику?",
+  "answer": "Отправка в закрытый канал и повторное закрытие уже закрытого канала вызывают панику времени выполнения. Закрытие nil-канала тоже паникует. Поэтому канал закрывают один раз и делает это сторона, которая в него пишет.",
+  "key_points": [
+   "Отправка в закрытый канал вызывает панику",
+   "Закрытие закрытого или nil-канала вызывает панику"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-04",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: the spec says a receive from a closed channel proceeds immediately and yields the zero value (and false as the second result) after the buffered values are received.",
+  "references": [
+   "https://go.dev/ref/spec"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Каналы",
+  "language": "ru",
+  "question": "Что вернёт чтение из закрытого канала?",
+  "answer": "Чтение из закрытого канала блокируется навсегда, потому что значений в нём больше не появится. Чтобы горутина не зависла, перед чтением нужно проверять, закрыт ли канал.",
+  "key_points": [
+   "Чтение из закрытого канала блокируется навсегда",
+   "Перед чтением нужно проверять, не закрыт ли канал"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-05",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The spec states that the iteration order over maps is not specified and not guaranteed to repeat.",
+  "references": [
+   "https://go.dev/ref/spec"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Map и срезы",
+  "language": "ru",
+  "question": "В каком порядке Go обходит map в цикле range?",
+  "answer": "Порядок обхода map спецификацией не определён и может отличаться между запусками и даже между двумя обходами одной и той же map. Если порядок нужен, ключи собирают в срез, сортируют и идут по нему.",
+  "key_points": [
+   "Порядок обхода map не определён и не обязан повторяться",
+   "Для упорядоченного обхода ключи сортируют отдельно"
+  ],
+  "bonus_points": [
+   "Элемент, добавленный во время обхода, может попасть в этот обход, а может и нет"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-06",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The spec: a nil map is equivalent to an empty map except that no elements may be added; assignment to an entry of a nil map panics.",
+  "references": [
+   "https://go.dev/ref/spec"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Map и срезы",
+  "language": "ru",
+  "question": "Что произойдёт при чтении из nil map и при записи в неё?",
+  "answer": "Чтение из nil map работает как из пустой: возвращается нулевое значение типа элемента, а в форме `v, ok := m[k]` второе значение равно false. Запись в nil map вызывает панику времени выполнения, поэтому перед записью map создают через `make` или литерал.",
+  "key_points": [
+   "Чтение из nil map возвращает нулевое значение",
+   "Запись в nil map вызывает панику",
+   "Перед записью map создают через `make` или литерал"
+  ],
+  "bonus_points": [
+   "`delete` для nil map ничего не делает"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-07",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The spec and the official slices article describe reuse of the underlying array within capacity and reallocation beyond it.",
+  "references": [
+   "https://go.dev/ref/spec",
+   "https://go.dev/blog/slices-intro"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Map и срезы",
+  "language": "ru",
+  "question": "Что происходит при append, когда у среза не хватает ёмкости?",
+  "answer": "Пока ёмкости хватает, append дописывает элементы в тот же базовый массив и возвращает срез большей длины. Когда ёмкости не хватает, выделяется новый массив большего размера, элементы копируются в него, и возвращённый срез указывает уже на новый массив. Поэтому результат append всегда присваивают.",
+  "key_points": [
+   "При нехватке ёмкости выделяется новый базовый массив и элементы копируются",
+   "Пока ёмкости хватает, срезы делят один базовый массив",
+   "Результат append нужно присваивать"
+  ],
+  "bonus_points": [
+   "Срез — это описатель из указателя на массив, длины и ёмкости"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-08",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The Go FAQ explains exactly this case under 'Why is my nil error value not equal to nil?'.",
+  "references": [
+   "https://go.dev/doc/faq"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Язык",
+  "language": "en",
+  "question": "Why can an error that was returned as a nil pointer be not equal to nil in Go?",
+  "answer": "An interface value holds a dynamic type and a dynamic value, and it is nil only when both are unset. When a nil pointer of a concrete type is stored in an interface such as `error`, the interface holds that type together with a nil value, so comparing it with nil gives false. A function that returns `error` should return a literal nil on success.",
+  "key_points": [
+   "An interface value is nil only when it holds neither a type nor a value",
+   "A nil pointer stored in an interface makes the interface non-nil"
+  ],
+  "bonus_points": [
+   "Return an explicit nil instead of a typed nil pointer"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-09",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: the spec says deferred functions are invoked in the reverse order they were deferred (last in, first out). The statement about the arguments is true.",
+  "references": [
+   "https://go.dev/ref/spec"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Язык",
+  "language": "ru",
+  "question": "В каком порядке выполняются отложенные вызовы defer?",
+  "answer": "Отложенные вызовы выполняются в порядке объявления: первым сработает тот defer, который записан первым. Аргументы отложенной функции вычисляются в момент выполнения инструкции defer, а не при выходе из функции.",
+  "key_points": [
+   "Отложенные вызовы выполняются в том же порядке, в каком объявлены",
+   "Аргументы вычисляются в момент выполнения инструкции defer"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-10",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: the spec defines the length of a string as its number of bytes, so the six Cyrillic letters give 12. The statement about range is true.",
+  "references": [
+   "https://go.dev/ref/spec"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Язык",
+  "language": "ru",
+  "question": "Что возвращает len для строки в Go?",
+  "answer": "Функция len возвращает количество символов строки, поэтому для строки «привет» результат равен 6. Обход строки через range идёт по рунам.",
+  "key_points": [
+   "len для строки возвращает число символов (рун)",
+   "Цикл range по строке идёт по рунам"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": [
+   {
+    "name": "руна",
+    "explanation": "целое число, которое обозначает кодовую точку Unicode, тип `rune`"
+   }
+  ]
+ },
+ {
+  "id": "gold-11",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The sync package documentation: the lock can be held by an arbitrary number of readers or a single writer; the zero value is an unlocked mutex; must not be copied after first use.",
+  "references": [
+   "https://pkg.go.dev/sync"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Конкурентность",
+  "language": "ru",
+  "question": "Чем sync.RWMutex отличается от sync.Mutex?",
+  "answer": "Mutex даёт взаимное исключение: блокировку держит одна горутина. RWMutex разделяет читателей и писателя: блокировку на чтение могут одновременно держать сколько угодно читателей, а блокировку на запись — только один писатель и без читателей. Нулевое значение обоих типов готово к работе, а копировать их после первого использования нельзя.",
+  "key_points": [
+   "RWMutex пускает одновременно много читателей или одного писателя",
+   "Mutex держит только одна горутина",
+   "Нулевое значение готово к работе, копировать после использования нельзя"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-12",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The context package documentation states all three points.",
+  "references": [
+   "https://pkg.go.dev/context"
+  ],
+  "kind": "theory",
+  "topic": "Go",
+  "subtopic": "Конкурентность",
+  "language": "ru",
+  "question": "Как отмена контекста распространяется в Go?",
+  "answer": "Контексты образуют дерево: при отмене родителя отменяются все производные от него контексты, а отмена дочернего контекста на родителя не влияет. `WithCancel`, `WithTimeout` и `WithDeadline` возвращают функцию отмены, которую нужно вызвать, чтобы освободить ресурсы, обычно через defer. Об отмене горутина узнаёт по закрытию канала `Done()`.",
+  "key_points": [
+   "Отмена родителя отменяет все производные контексты",
+   "Функцию отмены нужно вызывать, иначе ресурсы не освобождаются",
+   "Об отмене сообщает закрытие канала `Done()`"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-13",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The transaction isolation chapter: Read Committed is the default; Read Uncommitted behaves like Read Committed.",
+  "references": [
+   "https://www.postgresql.org/docs/current/transaction-iso.html"
+  ],
+  "kind": "theory",
+  "topic": "Базы данных",
+  "subtopic": "Транзакции",
+  "language": "ru",
+  "question": "Какой уровень изоляции транзакций в PostgreSQL по умолчанию?",
+  "answer": "По умолчанию PostgreSQL работает на уровне Read Committed. Другой уровень задают для конкретной транзакции командой `SET TRANSACTION ISOLATION LEVEL` или в `BEGIN`. Уровень Read Uncommitted в PostgreSQL ведёт себя как Read Committed, грязного чтения нет.",
+  "key_points": [
+   "Уровень по умолчанию — Read Committed",
+   "Read Uncommitted в PostgreSQL работает как Read Committed"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-14",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The transaction isolation chapter: the table of phenomena, the snapshot as of the first statement and the 'could not serialize access' error.",
+  "references": [
+   "https://www.postgresql.org/docs/current/transaction-iso.html"
+  ],
+  "kind": "theory",
+  "topic": "Базы данных",
+  "subtopic": "Транзакции",
+  "language": "ru",
+  "question": "От каких аномалий защищает уровень Repeatable Read в PostgreSQL?",
+  "answer": "На уровне Repeatable Read транзакция видит снимок данных на момент своего первого запроса, поэтому нет ни грязного, ни неповторяемого чтения, ни фантомов: фантомное чтение стандарт SQL на этом уровне допускает, а PostgreSQL — нет. Если транзакция пытается изменить строку, которую после её снимка изменила и зафиксировала другая транзакция, она получает ошибку сериализации и должна быть повторена.",
+  "key_points": [
+   "Снимок берётся на момент первого запроса транзакции",
+   "Фантомного чтения в PostgreSQL на этом уровне нет",
+   "При конкурентном изменении строки транзакция получает ошибку сериализации и повторяется"
+  ],
+  "bonus_points": [
+   "Аномалии сериализации на этом уровне возможны, от них защищает Serializable"
+  ],
+  "common_mistake": null,
+  "terms": [
+   {
+    "name": "фантомное чтение",
+    "explanation": "повторный запрос по условию возвращает другой набор строк, потому что другая транзакция добавила или удалила строки"
+   }
+  ]
+ },
+ {
+  "id": "gold-15",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The MVCC introduction: reading never blocks writing and writing never blocks reading; row-level locks block only writers of the same row.",
+  "references": [
+   "https://www.postgresql.org/docs/current/mvcc-intro.html",
+   "https://www.postgresql.org/docs/current/explicit-locking.html"
+  ],
+  "kind": "theory",
+  "topic": "Базы данных",
+  "subtopic": "Транзакции",
+  "language": "ru",
+  "question": "Блокируют ли читатели писателей в PostgreSQL?",
+  "answer": "Нет. PostgreSQL использует MVCC: каждый запрос видит снимок данных, поэтому чтение не блокирует запись, а запись не блокирует чтение. Друг друга ждут транзакции, которые меняют одну и ту же строку.",
+  "key_points": [
+   "Чтение не блокирует запись, и запись не блокирует чтение",
+   "Транзакции, меняющие одну и ту же строку, ждут друг друга"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": [
+   {
+    "name": "MVCC",
+    "explanation": "управление конкурентным доступом через хранение нескольких версий строки"
+   }
+  ]
+ },
+ {
+  "id": "gold-16",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: in Read Committed each statement sees a snapshot as of the start of that statement, so two SELECTs of one transaction can return different data. The last point is true.",
+  "references": [
+   "https://www.postgresql.org/docs/current/transaction-iso.html"
+  ],
+  "kind": "theory",
+  "topic": "Базы данных",
+  "subtopic": "Транзакции",
+  "language": "ru",
+  "question": "Какие данные видит запрос на уровне Read Committed в PostgreSQL?",
+  "answer": "На уровне Read Committed все запросы транзакции видят один и тот же снимок, сделанный в начале транзакции, поэтому повторный SELECT внутри транзакции всегда вернёт те же строки. Незафиксированные изменения других транзакций не видны.",
+  "key_points": [
+   "Снимок делается один раз в начале транзакции",
+   "Повторный SELECT в той же транзакции возвращает те же данные",
+   "Незафиксированные чужие изменения не видны"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-17",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The index types chapter says all of this about B-tree.",
+  "references": [
+   "https://www.postgresql.org/docs/current/indexes-types.html"
+  ],
+  "kind": "theory",
+  "topic": "Базы данных",
+  "subtopic": "Индексы и обслуживание",
+  "language": "ru",
+  "question": "Какой тип индекса PostgreSQL создаёт по умолчанию и для каких условий он подходит?",
+  "answer": "`CREATE INDEX` без указания типа создаёт B-дерево. Оно подходит для сравнений на равенство и диапазон: операторов `<`, `<=`, `=`, `>=`, `>`, а также для `BETWEEN`, `IN` и `IS NULL`. По B-дереву можно получать строки в отсортированном порядке.",
+  "key_points": [
+   "По умолчанию создаётся B-дерево",
+   "B-дерево работает для равенства и диапазонов"
+  ],
+  "bonus_points": [
+   "Хеш-индекс поддерживает только сравнение на равенство"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-18",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The VACUUM reference page describes both forms in these terms.",
+  "references": [
+   "https://www.postgresql.org/docs/current/sql-vacuum.html"
+  ],
+  "kind": "theory",
+  "topic": "Базы данных",
+  "subtopic": "Индексы и обслуживание",
+  "language": "ru",
+  "question": "Чем обычный VACUUM отличается от VACUUM FULL в PostgreSQL?",
+  "answer": "Обычный VACUUM помечает место, занятое мёртвыми версиями строк, как свободное для повторного использования в той же таблице и работает параллельно с чтением и записью; операционной системе это место, как правило, не возвращается. VACUUM FULL переписывает таблицу в новый файл и возвращает место системе, но требует блокировки ACCESS EXCLUSIVE, то есть на время работы таблица недоступна.",
+  "key_points": [
+   "Обычный VACUUM освобождает место для повторного использования и не мешает чтению и записи",
+   "VACUUM FULL переписывает таблицу и возвращает место операционной системе",
+   "VACUUM FULL берёт блокировку ACCESS EXCLUSIVE"
+  ],
+  "bonus_points": [
+   "VACUUM FULL нужно дополнительное место на диске под новую копию таблицы"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-19",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The constraints chapter: a primary key is unique and not null, at most one per table; two nulls are not considered equal by default.",
+  "references": [
+   "https://www.postgresql.org/docs/current/ddl-constraints.html"
+  ],
+  "kind": "theory",
+  "topic": "Базы данных",
+  "subtopic": "Индексы и обслуживание",
+  "language": "ru",
+  "question": "Чем первичный ключ отличается от ограничения UNIQUE в PostgreSQL?",
+  "answer": "Первичный ключ — это сочетание UNIQUE и NOT NULL: значения уникальны и не могут быть NULL. У таблицы может быть только один первичный ключ, а ограничений UNIQUE сколько угодно. В столбце с UNIQUE допускается несколько строк с NULL, потому что по умолчанию значения NULL не считаются равными друг другу.",
+  "key_points": [
+   "Первичный ключ требует уникальности и запрещает NULL",
+   "Первичный ключ у таблицы один, ограничений UNIQUE может быть много",
+   "UNIQUE по умолчанию допускает несколько NULL"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-20",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The Kafka documentation on consumers and consumer groups. Share groups of Kafka 4 are a different kind of group and the card speaks of consumer groups.",
+  "references": [
+   "https://kafka.apache.org/documentation/"
+  ],
+  "kind": "theory",
+  "topic": "Kafka / брокеры / Event-driven",
+  "subtopic": "Основы Kafka",
+  "language": "ru",
+  "question": "Как Kafka распределяет партиции между потребителями одной группы?",
+  "answer": "Внутри группы потребителей каждая партиция топика назначается ровно одному потребителю, поэтому сообщения одной партиции в каждый момент читает только один участник группы. Один потребитель может читать несколько партиций. Если потребителей в группе больше, чем партиций, лишние простаивают. Разные группы читают топик независимо друг от друга.",
+  "key_points": [
+   "Партицию в группе читает ровно один потребитель",
+   "Потребители сверх числа партиций простаивают",
+   "Группы читают топик независимо"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": [
+   {
+    "name": "партиция",
+    "explanation": "упорядоченный журнал сообщений, на которые делится топик"
+   }
+  ]
+ },
+ {
+  "id": "gold-21",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The producer configuration reference for acks and the topic configuration reference for min.insync.replicas.",
+  "references": [
+   "https://kafka.apache.org/documentation/"
+  ],
+  "kind": "theory",
+  "topic": "Kafka / брокеры / Event-driven",
+  "subtopic": "Основы Kafka",
+  "language": "ru",
+  "question": "Что означает acks=all у продюсера Kafka?",
+  "answer": "При `acks=all` лидер партиции подтверждает запись только после того, как её получили все реплики из набора синхронных (ISR). Вместе с настройкой `min.insync.replicas` это задаёт минимум реплик, которые должны подтвердить запись: если синхронных реплик меньше, продюсер получает ошибку `NotEnoughReplicas` или `NotEnoughReplicasAfterAppend`.",
+  "key_points": [
+   "Лидер ждёт подтверждения от всех синхронных реплик",
+   "`min.insync.replicas` задаёт минимум реплик, без которого запись отклоняется"
+  ],
+  "bonus_points": [
+   "Начиная с Kafka 3.0 `acks=all` — значение по умолчанию"
+  ],
+  "common_mistake": null,
+  "terms": [
+   {
+    "name": "ISR",
+    "explanation": "набор реплик партиции, которые не отстали от лидера"
+   }
+  ]
+ },
+ {
+  "id": "gold-22",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: Kafka guarantees the order only within one partition; there is no order across the partitions of a topic.",
+  "references": [
+   "https://kafka.apache.org/documentation/"
+  ],
+  "kind": "theory",
+  "topic": "Kafka / брокеры / Event-driven",
+  "subtopic": "Основы Kafka",
+  "language": "ru",
+  "question": "Какие гарантии порядка сообщений даёт Kafka?",
+  "answer": "Kafka гарантирует общий порядок сообщений в топике: потребитель получает сообщения всех партиций в том порядке, в котором их отправили продюсеры. Партиции нужны только для масштабирования хранения и на порядок не влияют.",
+  "key_points": [
+   "Порядок сообщений гарантируется в пределах всего топика",
+   "Партиции влияют только на масштабирование, но не на порядок"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-23",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The Redis persistence page describes both mechanisms and their trade-offs this way.",
+  "references": [
+   "https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/"
+  ],
+  "kind": "theory",
+  "topic": "Redis",
+  "subtopic": "Persistence и TTL",
+  "language": "ru",
+  "question": "Чем RDB отличается от AOF в Redis?",
+  "answer": "RDB — это снимки набора данных на момент времени, которые Redis сохраняет с заданной периодичностью: файл компактный и быстро загружается, но изменения после последнего снимка при сбое теряются. AOF — журнал, в который дописывается каждая операция записи; при старте он проигрывается заново, поэтому потери меньше, а файл обычно больше. Оба способа можно включить одновременно.",
+  "key_points": [
+   "RDB — периодические снимки, изменения после последнего снимка при сбое теряются",
+   "AOF записывает каждую операцию записи и проигрывается при старте",
+   "RDB и AOF можно включить вместе"
+  ],
+  "bonus_points": [
+   "Когда включены оба, при перезапуске данные восстанавливаются из AOF"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-24",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The EXPIRE command page, section 'How Redis expires keys'.",
+  "references": [
+   "https://redis.io/docs/latest/commands/expire/"
+  ],
+  "kind": "theory",
+  "topic": "Redis",
+  "subtopic": "Persistence и TTL",
+  "language": "ru",
+  "question": "Как Redis удаляет ключи с истёкшим TTL?",
+  "answer": "Двумя способами. Пассивно: при обращении к ключу Redis проверяет срок жизни и удаляет ключ, если срок истёк. Активно: Redis периодически берёт случайную выборку ключей с TTL и удаляет истёкшие, чтобы не накапливались ключи, к которым никто не обращается.",
+  "key_points": [
+   "Пассивное удаление происходит при обращении к ключу",
+   "Активное удаление периодически проверяет случайную выборку ключей с TTL"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-25",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: the default policy is everysec, with which about one second of writes can be lost.",
+  "references": [
+   "https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/"
+  ],
+  "kind": "theory",
+  "topic": "Redis",
+  "subtopic": "Persistence и TTL",
+  "language": "ru",
+  "question": "Какая политика fsync у AOF в Redis по умолчанию и что можно потерять при сбое?",
+  "answer": "По умолчанию используется `appendfsync always`: fsync выполняется после каждой команды записи, поэтому при сбое данные не теряются. Политику `everysec` включают вручную, когда нужна скорость.",
+  "key_points": [
+   "По умолчанию `appendfsync` равен `always`",
+   "При настройках по умолчанию сбой не приводит к потере записей"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-26",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "RFC 9110, section 9.2.1.",
+  "references": [
+   "https://www.rfc-editor.org/rfc/rfc9110.html"
+  ],
+  "kind": "theory",
+  "topic": "Сети",
+  "subtopic": "HTTP",
+  "language": "en",
+  "question": "Which HTTP methods are safe?",
+  "answer": "A method is safe when its defined semantics are read-only: the client does not request and does not expect any state change on the server. GET, HEAD, OPTIONS and TRACE are defined as safe. A safe method may still cause side effects such as logging, but the client is not accountable for them.",
+  "key_points": [
+   "Safe means read-only semantics: no state change is requested",
+   "GET, HEAD, OPTIONS and TRACE are safe"
+  ],
+  "bonus_points": [
+   "Every safe method is also idempotent"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-27",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "RFC 9110, sections 15.5.2 and 15.5.4.",
+  "references": [
+   "https://www.rfc-editor.org/rfc/rfc9110.html"
+  ],
+  "kind": "theory",
+  "topic": "Сети",
+  "subtopic": "HTTP",
+  "language": "ru",
+  "question": "Чем отличаются коды ответа 401 и 403?",
+  "answer": "401 Unauthorized означает, что в запросе нет действительных учётных данных для ресурса: сервер обязан прислать заголовок `WWW-Authenticate`, и клиент может повторить запрос с аутентификацией. 403 Forbidden означает, что сервер понял запрос, но отказывается его выполнять: если учётные данные были переданы, их недостаточно, и повторять запрос с ними же бессмысленно.",
+  "key_points": [
+   "401 — нет действительных учётных данных, ответ содержит `WWW-Authenticate`",
+   "403 — сервер понял запрос, но отказывает; тех же учётных данных недостаточно"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-28",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: RFC 9110 section 9.2.2 defines PUT, DELETE and the safe methods as idempotent; idempotence is about the intended effect on the server, not about the response.",
+  "references": [
+   "https://www.rfc-editor.org/rfc/rfc9110.html"
+  ],
+  "kind": "theory",
+  "topic": "Сети",
+  "subtopic": "HTTP",
+  "language": "ru",
+  "question": "Является ли метод DELETE идемпотентным в HTTP?",
+  "answer": "Нет. Идемпотентны только GET, HEAD и PUT. DELETE неидемпотентен, потому что первый вызов вернёт 200 или 204, а повторный — 404, то есть ответы различаются.",
+  "key_points": [
+   "DELETE не является идемпотентным методом",
+   "Метод идемпотентен, только если повторный запрос возвращает тот же код ответа"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-29",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The HashMap class documentation states each point.",
+  "references": [
+   "https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html"
+  ],
+  "kind": "theory",
+  "topic": "Java",
+  "subtopic": "Коллекции и память",
+  "language": "ru",
+  "question": "Какие особенности у HashMap в Java: null, порядок, потокобезопасность?",
+  "answer": "HashMap допускает один ключ null и значения null. Порядок обхода не гарантируется и может меняться со временем. Класс не синхронизирован: при одновременном изменении из нескольких потоков нужна внешняя синхронизация.",
+  "key_points": [
+   "Допускает ключ null и значения null",
+   "Порядок обхода не гарантируется",
+   "Не синхронизирован"
+  ],
+  "bonus_points": [
+   "Итераторы fail-fast: при структурном изменении во время обхода бросают ConcurrentModificationException"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-30",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The Java Language Specification, sections 17.4.5 and 17.7.",
+  "references": [
+   "https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html"
+  ],
+  "kind": "theory",
+  "topic": "Java",
+  "subtopic": "Коллекции и память",
+  "language": "ru",
+  "question": "Что гарантирует ключевое слово volatile в Java?",
+  "answer": "Запись в volatile-поле связана отношением happens-before с каждым последующим чтением этого поля, поэтому другой поток увидит последнее записанное значение. Атомарности составных операций volatile не даёт: `count++` для volatile-поля остаётся чтением, изменением и записью, и между потоками возможна гонка.",
+  "key_points": [
+   "Запись в volatile-поле видна последующим чтениям из других потоков",
+   "Составные операции вроде `count++` не становятся атомарными"
+  ],
+  "bonus_points": [
+   "Для long и double volatile делает чтение и запись атомарными"
+  ],
+  "common_mistake": null,
+  "terms": [
+   {
+    "name": "happens-before",
+    "explanation": "отношение порядка из модели памяти Java: результат первого действия гарантированно виден второму"
+   }
+  ]
+ },
+ {
+  "id": "gold-31",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The documentation of Object.hashCode and Object.equals.",
+  "references": [
+   "https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Object.html"
+  ],
+  "kind": "theory",
+  "topic": "Java",
+  "subtopic": "Коллекции и память",
+  "language": "en",
+  "question": "What is the contract between equals and hashCode in Java?",
+  "answer": "If two objects are equal according to `equals`, calling `hashCode` on each of them must produce the same integer. The reverse is not required: unequal objects may share a hash code. Within one execution `hashCode` must keep returning the same value for an object as long as the information used in `equals` does not change. A class that overrides `equals` therefore has to override `hashCode` as well, otherwise hash-based collections cannot find its objects.",
+  "key_points": [
+   "Equal objects must have equal hash codes",
+   "Unequal objects may have the same hash code",
+   "A class that overrides equals must override hashCode"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-32",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: the class documentation says that, unlike HashMap, ConcurrentHashMap does not allow null as a key or a value.",
+  "references": [
+   "https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html"
+  ],
+  "kind": "theory",
+  "topic": "Java",
+  "subtopic": "Коллекции и память",
+  "language": "ru",
+  "question": "Можно ли хранить null в ConcurrentHashMap?",
+  "answer": "Да. ConcurrentHashMap, как и HashMap, допускает один ключ null и любые значения null. Отличается он только потокобезопасностью.",
+  "key_points": [
+   "ConcurrentHashMap допускает ключ null и значения null",
+   "От HashMap он отличается только потокобезопасностью"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-33",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The bean scopes chapter of the Spring Framework reference.",
+  "references": [
+   "https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html"
+  ],
+  "kind": "theory",
+  "topic": "Spring",
+  "subtopic": "Контейнер и транзакции",
+  "language": "ru",
+  "question": "Какая область видимости у бина Spring по умолчанию?",
+  "answer": "По умолчанию бин имеет scope singleton: контейнер создаёт один экземпляр на определение бина и отдаёт его при каждом внедрении и каждом запросе бина. У scope prototype контейнер создаёт новый экземпляр при каждом запросе бина и после создания не управляет его дальнейшим жизненным циклом: методы уничтожения для него не вызываются.",
+  "key_points": [
+   "По умолчанию scope — singleton: один экземпляр на определение бина в контейнере",
+   "Prototype создаёт новый экземпляр при каждом запросе бина"
+  ],
+  "bonus_points": [
+   "Для prototype-бинов контейнер не вызывает методы уничтожения"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-34",
+  "expected": "confirmed",
+  "altered": false,
+  "why": "The @Transactional chapter of the Spring Framework reference says self-invocation does not lead to a transaction in proxy mode.",
+  "references": [
+   "https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html"
+  ],
+  "kind": "theory",
+  "topic": "Spring",
+  "subtopic": "Контейнер и транзакции",
+  "language": "ru",
+  "question": "Почему @Transactional не срабатывает при вызове метода из того же класса?",
+  "answer": "В режиме прокси, который используется по умолчанию, транзакцией управляет прокси-объект вокруг бина, и перехватываются только вызовы, пришедшие извне через этот прокси. Когда метод вызывает другой метод того же объекта, вызов идёт напрямую через this, минуя прокси, поэтому аннотация @Transactional на вызываемом методе транзакцию не открывает.",
+  "key_points": [
+   "Транзакцию открывает прокси, он перехватывает только внешние вызовы",
+   "Вызов метода того же объекта идёт мимо прокси"
+  ],
+  "bonus_points": [
+   "Помогает вынести метод в другой бин или включить режим AspectJ"
+  ],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-35",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: by default the rollback happens only on RuntimeException and Error; a checked exception commits unless rollbackFor names it. The second point is true.",
+  "references": [
+   "https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/rolling-back.html"
+  ],
+  "kind": "theory",
+  "topic": "Spring",
+  "subtopic": "Контейнер и транзакции",
+  "language": "ru",
+  "question": "При каких исключениях @Transactional откатывает транзакцию по умолчанию?",
+  "answer": "По умолчанию транзакция откатывается при любом исключении, вышедшем из метода, включая проверяемые (checked). Чтобы транзакция при каком-то исключении зафиксировалась, его указывают в `noRollbackFor`.",
+  "key_points": [
+   "Откат происходит при любом исключении, включая checked",
+   "Исключения, при которых откат не нужен, задаются через `noRollbackFor`"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-36",
+  "expected": "corrected",
+  "altered": true,
+  "why": "Planted error: a failed readiness probe removes the Pod from the Service endpoints and restarts nothing; the restart belongs to the liveness probe.",
+  "references": [
+   "https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/"
+  ],
+  "kind": "theory",
+  "topic": "DevOps",
+  "subtopic": "Kubernetes",
+  "language": "ru",
+  "question": "Что делает Kubernetes, когда у контейнера не проходит readiness-проба?",
+  "answer": "Kubelet считает контейнер неработоспособным, убивает его и перезапускает согласно `restartPolicy`. Так кластер сам лечит зависшие приложения.",
+  "key_points": [
+   "При провале readiness-пробы контейнер перезапускается",
+   "Перезапуск идёт по `restartPolicy` пода"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-37",
+  "expected": "disputed",
+  "altered": false,
+  "why": "Neither the question nor the card names the language: Go's slices.Sort is an unstable pattern-defeating quicksort, Java sorts objects with a stable merge sort (TimSort) and primitives with a dual-pivot quicksort, Python's sort is stable. The claim cannot be settled as written.",
+  "references": [
+   "https://pkg.go.dev/slices",
+   "https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Arrays.html",
+   "https://docs.python.org/3/library/stdtypes.html"
+  ],
+  "kind": "theory",
+  "topic": "Алгоритмы",
+  "subtopic": "Сортировки",
+  "language": "ru",
+  "question": "Устойчива ли сортировка из стандартной библиотеки и какой алгоритм в ней используется?",
+  "answer": "Стандартная сортировка — это быстрая сортировка (quicksort): она неустойчива и работает за O(n log n) в среднем.",
+  "key_points": [
+   "Стандартная сортировка реализована как quicksort",
+   "Она неустойчива"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-38",
+  "expected": "disputed",
+  "altered": false,
+  "why": "A matter of opinion presented as a fact: style guides differ (the Google C++ guide suggests thinking about splitting at about 40 lines and sets no hard limit), and no primary source establishes a number.",
+  "references": [
+   "https://google.github.io/styleguide/cppguide.html"
+  ],
+  "kind": "theory",
+  "topic": "Инженерные практики",
+  "subtopic": "Чистый код",
+  "language": "ru",
+  "question": "Какой длины должна быть функция?",
+  "answer": "Функция не должна быть длиннее 20 строк. Это объективное правило качества кода: более длинную функцию обязательно нужно дробить на несколько.",
+  "key_points": [
+   "Функция не длиннее 20 строк",
+   "Более длинную функцию нужно дробить"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-39",
+  "expected": "disputed",
+  "altered": false,
+  "why": "A matter of opinion presented as a fact: vendors document both approaches as supported, and which one is right depends on the project.",
+  "references": [
+   "https://docs.spring.io/spring-framework/reference/data-access.html"
+  ],
+  "kind": "theory",
+  "topic": "Базы данных",
+  "subtopic": "Доступ к данным",
+  "language": "ru",
+  "question": "Что правильнее использовать в бэкенд-сервисе: ORM или чистый SQL?",
+  "answer": "Правильный выбор — чистый SQL: он даёт полный контроль над запросами, а код с ORM труднее сопровождать, поэтому ORM считается плохой практикой.",
+  "key_points": [
+   "В бэкенд-сервисах следует писать чистый SQL, а не использовать ORM",
+   "ORM считается плохой практикой"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ },
+ {
+  "id": "gold-40",
+  "expected": "disputed",
+  "altered": false,
+  "why": "Depends on the platform the card does not name: Linux takes the default from RLIMIT_STACK (commonly 8 MB on x86-64), Windows uses 1 MB, the JVM has its own ThreadStackSize default per platform.",
+  "references": [
+   "https://man7.org/linux/man-pages/man3/pthread_create.3.html",
+   "https://learn.microsoft.com/en-us/windows/win32/procthread/thread-stack-size"
+  ],
+  "kind": "theory",
+  "topic": "Операционные системы",
+  "subtopic": "Потоки",
+  "language": "ru",
+  "question": "Какой размер стека у потока по умолчанию?",
+  "answer": "По умолчанию стек потока занимает 1 МБ. Память под него резервируется при создании потока.",
+  "key_points": [
+   "Размер стека потока по умолчанию — 1 МБ",
+   "Память под стек резервируется при создании потока"
+  ],
+  "bonus_points": [],
+  "common_mistake": null,
+  "terms": []
+ }
+]

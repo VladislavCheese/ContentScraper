@@ -13,17 +13,36 @@ import httpx
 
 from content_scraper.contract import Source
 from content_scraper.models import Status
-from content_scraper.pipeline import CardsRun, NoAccess, Stages, build_cards, process, soft_questions
+from content_scraper.pipeline import (
+    VERDICTS,
+    CardsRun,
+    NoAccess,
+    Stages,
+    build_cards,
+    process,
+    soft_questions,
+    stored_verdicts,
+    verify_again,
+    verify_cards,
+    verify_gold,
+)
 from content_scraper.registry import Registry
 from content_scraper.sources.krasavchik import Krasavchik, UnknownPost
 from content_scraper.stages.card_prompts import BEHAVIOURAL_TOPIC
 from content_scraper.stages.cards import CardBuilder
-from content_scraper.stages.extract import DEFAULT_MODEL, ClaudeCodeExtractor, ExtractError, claude_code_output
+from content_scraper.stages.extract import (
+    DEFAULT_MODEL,
+    ClaudeCodeExtractor,
+    ExtractError,
+    claude_code_output,
+    claude_code_web_output,
+)
 from content_scraper.stages.owner_notes import OwnerNotesReader
 from content_scraper.stages.publish_notion import NotionPublisher
 from content_scraper.stages.publish_soft import SoftSkillsPublisher
 from content_scraper.stages.soft import SoftSkills
 from content_scraper.stages.transcribe import MlxWhisper, WhisperTranscriber
+from content_scraper.stages.verify import CardVerifier, report_lines
 from content_scraper.store import Store
 
 TOKEN_VARIABLE = "BOOSTY_ACCESS_TOKEN"
@@ -36,6 +55,9 @@ SOFT_TIMEOUT_SECONDS = 1800.0
 CARDS_EFFORT = "high"
 CARDS_TIMEOUT_SECONDS = 1800.0
 CARDS_WORKERS = 4
+VERIFY_EFFORT = "high"
+VERIFY_TIMEOUT_SECONDS = 2700.0
+VERIFY_WORKERS = 4
 WITH_TRANSCRIPT = (Status.TRANSCRIBED, Status.EXTRACTED, Status.PUBLISHED)
 CLAUDE_EXECUTABLE = "claude"
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
@@ -189,6 +211,67 @@ def build_card_base(store: Store, registry: Registry, regroup: bool, workers: in
     return build_cards(rows, builder, store, regroup, datetime.now(UTC), owner_pages), builder.model_calls
 
 
+def card_verifier(workers: int) -> CardVerifier:
+    claude = shutil.which(CLAUDE_EXECUTABLE)
+    if claude is None:
+        raise MissingToken(f"{CLAUDE_EXECUTABLE} is not installed: the verification step runs through it")
+
+    def ask(system_prompt: str, schema: dict, request: str, label: str) -> tuple[object, frozenset[str]]:
+        return claude_code_web_output(
+            executable=claude,
+            model=DEFAULT_MODEL,
+            effort=VERIFY_EFFORT,
+            timeout_seconds=VERIFY_TIMEOUT_SECONDS,
+            system_prompt=system_prompt,
+            schema=schema,
+            request=request,
+            label=label,
+        )
+
+    return CardVerifier(ask, workers=workers, now=lambda: datetime.now(UTC))
+
+
+def verify_card_base(store: Store, registry: Registry, args: argparse.Namespace) -> int:
+    if args.report:
+        stored = store.stored_card_file()
+        if stored is None:
+            raise MissingToken(f"{store.cards_path} is not there: run the cards command first")
+        print("\n".join(report_lines(stored.cards, stored_verdicts(store, VERDICTS))))
+        return 0
+    verifier = card_verifier(args.workers)
+    if args.gold:
+        agreement, refused = verify_gold(verifier, store)
+        print(
+            f"gold set: {agreement.agreed} of {agreement.checked} verdicts agree, "
+            f"{agreement.altered_caught} of {agreement.altered_checked} altered cards caught, model calls: {verifier.model_calls}"
+        )
+        for identifier, expected, got in agreement.misses:
+            print(f"  {identifier}: expected {expected.value}, got {got.value}")
+        return _refusals(refused)
+    built, _ = build_card_base(store, registry, False, args.workers)
+    if args.repeat is not None:
+        repeated = verify_again(built, verifier, store, args.repeat)
+        print(
+            f"repeat run: {len(repeated.differing)} of {repeated.compared} verdicts differ, model calls: {verifier.model_calls}"
+        )
+        for identifier, before, after in repeated.differing:
+            print(f"  {identifier}: {before} the first time, {after} the second")
+        return _refusals(repeated.refused)
+    run = verify_cards(built, verifier, store, args.limit, datetime.now(UTC))
+    written = "rewritten" if run.file_rewritten else "unchanged"
+    print(
+        f"verification: {run.waiting} cards waited, {run.checked} checked, {len(run.refused)} refused, "
+        f"model calls: {verifier.model_calls}, {store.cards_path} {written}"
+    )
+    return _refusals(run.refused)
+
+
+def _refusals(refused: dict[str, str]) -> int:
+    for identifier, why in refused.items():
+        print(f"refused {identifier}: {why}", file=sys.stderr)
+    return 1 if refused else 0
+
+
 def _token(anonymous: bool) -> str | None:
     if anonymous:
         return None
@@ -220,6 +303,13 @@ def _parser() -> argparse.ArgumentParser:
     cards = commands.add_parser("cards")
     cards.add_argument("--regroup", action="store_true")
     cards.add_argument("--workers", type=int, default=CARDS_WORKERS)
+
+    verifying = commands.add_parser("verify")
+    verifying.add_argument("--workers", type=int, default=VERIFY_WORKERS)
+    verifying.add_argument("--limit", type=int)
+    verifying.add_argument("--gold", action="store_true")
+    verifying.add_argument("--repeat", type=int)
+    verifying.add_argument("--report", action="store_true")
 
     running = commands.add_parser("run")
     running.add_argument("url")
@@ -276,6 +366,14 @@ def main(argv: list[str] | None = None) -> int:
             for identifier, contradiction in run.contradictions.items():
                 print(f"contradiction in {identifier}: {contradiction}")
             return 0
+        if args.command == "verify":
+            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+            logging.getLogger("httpx").setLevel(logging.WARNING)
+            try:
+                return verify_card_base(store, registry, args)
+            except ExtractError as problem:
+                print(problem, file=sys.stderr)
+                return 1
         if args.command == "stats":
             for status, total in sorted(registry.counts_by_status().items()):
                 print(status, total, sep="\t")

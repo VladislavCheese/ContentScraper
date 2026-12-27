@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -24,8 +24,26 @@ from content_scraper.stages.cards import (
     with_one_explanation_per_term,
 )
 from content_scraper.stages.owner_notes import OwnerPage
+from content_scraper.stages.verify import (
+    CardVerifier,
+    GoldAgreement,
+    Verdict,
+    batches,
+    gold_agreement,
+    gold_card,
+    gold_entries,
+    pending,
+    repeat_difference,
+    repeat_sample,
+    verified,
+)
 from content_scraper.stages.soft import SoftSkills
 from content_scraper.store import Store
+
+
+VERDICTS = "verification"
+GOLD_VERDICTS = "verification_gold"
+REPEAT_VERDICTS = "verification_repeat"
 
 
 class NoAccess(Exception):
@@ -42,6 +60,24 @@ class CardsRun:
     owner_cards: dict[str, int]
     skipped_blocks: dict[str, int]
     pairs: tuple[tuple[str, str], ...]
+    unverified: tuple[Card, ...]
+    retired: tuple[Retired, ...]
+    outline: tuple[TopicOutline, ...]
+
+
+@dataclass(frozen=True)
+class VerifyRun:
+    waiting: int
+    checked: int
+    refused: dict[str, str]
+    file_rewritten: bool
+
+
+@dataclass(frozen=True)
+class RepeatRun:
+    compared: int
+    differing: tuple[tuple[str, str, str], ...]
+    refused: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -277,10 +313,7 @@ def build_cards(
     cards = tuple(sorted(with_one_explanation_per_term(cards), key=lambda card: card.id))
     retired = retired_cards(ledger)
     outline = tuple(TopicOutline(topic=topic, subtopics=listed) for topic, listed in subtopics.items())
-    stored = store.stored_card_file()
-    rewritten = stored is None or (stored.cards, stored.retired, stored.outline) != (cards, retired, outline)
-    if rewritten:
-        store.save_cards(cards, retired, outline, now)
+    rewritten = _saved_when_changed(store, verified(cards, stored_verdicts(store, VERDICTS)), retired, outline, now)
     titles = {page.page_id: page.title for page in owner_pages}
     cards_of_page: dict[str, int] = {}
     for note in owner.notes:
@@ -297,4 +330,58 @@ def build_cards(
         owner_cards=cards_of_page,
         skipped_blocks=skipped_of_page,
         pairs=pairs,
+        unverified=cards,
+        retired=retired,
+        outline=outline,
     )
+
+
+def stored_verdicts(store: Store, kind: str) -> dict[str, Verdict]:
+    return {name: Verdict.model_validate(record) for name, record in store.load_records(kind).items()}
+
+
+def verify_cards(built: CardsRun, verifier: CardVerifier, store: Store, limit: int | None, now: datetime) -> VerifyRun:
+    flagged = store.cards_lessons_disagree_with()
+    waiting = pending(built.unverified, stored_verdicts(store, VERDICTS))
+    chosen = [card for batch in batches(waiting, flagged) for card in batch][:limit]
+    checked = verifier.check(chosen, flagged, _kept(store, VERDICTS))
+    cards = verified(built.unverified, stored_verdicts(store, VERDICTS))
+    return VerifyRun(
+        waiting=len(waiting),
+        checked=len(checked.verdicts),
+        refused=checked.refused,
+        file_rewritten=_saved_when_changed(store, cards, built.retired, built.outline, now),
+    )
+
+
+def verify_gold(verifier: CardVerifier, store: Store) -> tuple[GoldAgreement, dict[str, str]]:
+    entries = gold_entries()
+    waiting = pending([gold_card(entry) for entry in entries], stored_verdicts(store, GOLD_VERDICTS))
+    checked = verifier.check(waiting, (), _kept(store, GOLD_VERDICTS))
+    return gold_agreement(entries, stored_verdicts(store, GOLD_VERDICTS)), checked.refused
+
+
+def verify_again(built: CardsRun, verifier: CardVerifier, store: Store, size: int) -> RepeatRun:
+    first = stored_verdicts(store, VERDICTS)
+    sample = repeat_sample(built.unverified, first, size)
+    checked = verifier.check(pending(sample, stored_verdicts(store, REPEAT_VERDICTS)), (), _kept(store, REPEAT_VERDICTS))
+    compared, differing = repeat_difference(sample, first, stored_verdicts(store, REPEAT_VERDICTS))
+    return RepeatRun(
+        compared=compared,
+        differing=tuple((card_id, before.value, after.value) for card_id, before, after in differing),
+        refused=checked.refused,
+    )
+
+
+def _kept(store: Store, kind: str) -> Callable[[Verdict], None]:
+    return lambda verdict: store.save_record(kind, verdict.card_id, verdict.model_dump(mode="json"))
+
+
+def _saved_when_changed(
+    store: Store, cards: tuple[Card, ...], retired: tuple[Retired, ...], outline: tuple[TopicOutline, ...], now: datetime
+) -> bool:
+    stored = store.stored_card_file()
+    changed = stored is None or (stored.cards, stored.retired, stored.outline) != (cards, retired, outline)
+    if changed:
+        store.save_cards(cards, retired, outline, now)
+    return changed

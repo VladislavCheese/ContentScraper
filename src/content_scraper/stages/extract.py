@@ -7,6 +7,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from typing import Literal
+from urllib.parse import urldefrag
 
 import anthropic
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
@@ -18,6 +19,8 @@ DEFAULT_MODEL = "claude-opus-5-6"
 MAX_NEW_TOPIC_CHARS = 60
 VARIABLE_PREFIXES_HIDDEN_FROM_CLI = ("ANTHROPIC_", "CLAUDE")
 CLI_FAILURE_EXCERPT_CHARS = 500
+WEB_TOOLS = "WebSearch,WebFetch"
+FETCH_TOOL = "WebFetch"
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
@@ -295,6 +298,108 @@ def claude_code_output(
     if "structured_output" not in result:
         raise ExtractError(f"{label}: the Claude Code CLI returned no structured output: {_excerpt(str(result.get('result')))}")
     return result["structured_output"]
+
+
+def opened_page(url: str) -> str:
+    return urldefrag(url).url.rstrip("/")
+
+
+def claude_code_web_output(
+    *,
+    executable: str,
+    model: str,
+    effort: Effort,
+    timeout_seconds: float,
+    system_prompt: str,
+    schema: dict,
+    request: str,
+    label: str,
+) -> tuple[object, frozenset[str]]:
+    command = [
+        executable,
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        model,
+        "--effort",
+        effort,
+        "--system-prompt",
+        system_prompt,
+        "--json-schema",
+        json.dumps(schema),
+        "--tools",
+        WEB_TOOLS,
+        "--allowedTools",
+        WEB_TOOLS,
+        "--strict-mcp-config",
+        "--safe-mode",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ]
+    environment = {name: value for name, value in os.environ.items() if not name.startswith(VARIABLE_PREFIXES_HIDDEN_FROM_CLI)}
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory() as empty_directory:
+        try:
+            finished = subprocess.run(
+                command,
+                input=request,
+                capture_output=True,
+                encoding="utf-8",
+                cwd=empty_directory,
+                env=environment,
+                timeout=timeout_seconds,
+            )
+        except FileNotFoundError as error:
+            raise ExtractError(f"{label}: there is no Claude Code CLI at {executable}") from error
+        except subprocess.TimeoutExpired as error:
+            raise ExtractError(f"{label}: the Claude Code CLI did not finish in {timeout_seconds:g} seconds") from error
+    logger.info("%s: the Claude Code CLI took %.0f seconds", label, time.monotonic() - started)
+    try:
+        events = [json.loads(line) for line in finished.stdout.splitlines() if line.strip()]
+    except json.JSONDecodeError as error:
+        raise ExtractError(
+            f"{label}: the Claude Code CLI exited with {finished.returncode} and printed a line that is not JSON: "
+            f"{_excerpt(finished.stderr or finished.stdout)}"
+        ) from error
+    if finished.returncode != 0:
+        raise ExtractError(
+            f"{label}: the Claude Code CLI exited with {finished.returncode}: {_excerpt(finished.stderr or finished.stdout)}"
+        )
+    return web_run_output(events, label)
+
+
+def web_run_output(events: Sequence[object], label: str) -> tuple[object, frozenset[str]]:
+    asked: dict[str, str] = {}
+    opened: set[str] = set()
+    result: dict | None = None
+    for event in events:
+        if not isinstance(event, dict):
+            raise ExtractError(f"{label}: the Claude Code CLI printed an event that is not an object")
+        kind = event.get("type")
+        if kind == "assistant":
+            for block in event["message"]["content"]:
+                if block.get("type") == "tool_use" and block.get("name") == FETCH_TOOL:
+                    asked[block["id"]] = block["input"]["url"]
+        elif kind == "user":
+            content = event["message"]["content"]
+            if isinstance(content, list):
+                for block in content:
+                    if block.get("type") == "tool_result" and block.get("tool_use_id") in asked and not block.get("is_error"):
+                        opened.add(opened_page(asked[block["tool_use_id"]]))
+        elif kind == "result":
+            result = event
+    if result is None:
+        raise ExtractError(f"{label}: the Claude Code CLI printed no result")
+    if result.get("is_error") is not False or result.get("subtype") != "success":
+        raise ExtractError(
+            f"{label}: the Claude Code CLI run failed with subtype {result.get('subtype')!r}, "
+            f"is_error {result.get('is_error')!r}: {_excerpt(str(result.get('result')))}"
+        )
+    if "structured_output" not in result:
+        raise ExtractError(f"{label}: the Claude Code CLI returned no structured output: {_excerpt(str(result.get('result')))}")
+    return result["structured_output"], frozenset(opened)
 
 
 def _validated_reply[Payload](validate: Callable[[Payload], Reply], payload: Payload, label: str) -> Reply:

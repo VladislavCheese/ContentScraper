@@ -21,6 +21,7 @@ SOFT_QUESTIONS_FILE = "soft_questions.json"
 CARD_LEDGER_FILE = "cards_ledger.json"
 CARD_REPLIES_DIR = "cards_cache"
 OWNER_PAGES_DIR = "owner_notes"
+LESSONS_DIR = "study/lessons"
 CARD_LEDGER_VERSION = 1
 
 
@@ -161,6 +162,27 @@ class Store:
         unfinished = path.with_suffix(".unfinished")
         unfinished.write_text(json.dumps(reply, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(unfinished, path)
+
+    def load_records(self, kind: str) -> dict[str, object]:
+        return {
+            path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted((self._root / kind).glob("*.json"))
+        }
+
+    def save_record(self, kind: str, name: str, record: object) -> None:
+        path = self._root / kind / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        unfinished = path.with_suffix(".unfinished")
+        unfinished.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(unfinished, path)
+
+    def cards_lessons_disagree_with(self) -> frozenset[str]:
+        return frozenset(
+            covered["card_id"]
+            for path in sorted((self._root / LESSONS_DIR).glob("*.json"))
+            for lesson in [json.loads(path.read_text(encoding="utf-8"))]
+            if lesson["disagreements"]
+            for covered in lesson["covers"]
+        )
 
     def _path(self, kind: str, source: str, external_id: str) -> Path:
         return self._root / kind / source / f"{external_id}.json"
