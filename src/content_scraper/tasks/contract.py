@@ -237,6 +237,7 @@ class CodingTask(_Frozen):
     card_ids: tuple[str, ...]
     evidence: tuple[Evidence, ...]
     validation: CodingValidation
+    inferred: tuple[str, ...]
     state: State
     missing: tuple[str, ...]
 
@@ -298,6 +299,7 @@ class DesignTask(_Frozen):
     card_ids: tuple[str, ...]
     evidence: tuple[Evidence, ...]
     validation: DesignValidation
+    inferred: tuple[str, ...]
     state: State
     missing: tuple[str, ...]
 

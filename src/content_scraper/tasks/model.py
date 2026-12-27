@@ -110,13 +110,20 @@ class ClaudeCode:
         except subprocess.TimeoutExpired as error:
             raise ModelError(f"{question.label}: the Claude Code CLI did not finish in {self._timeout_seconds:g} seconds") from error
         logger.info("%s: the Claude Code CLI took %.0f seconds", question.label, time.monotonic() - started)
-        if finished.returncode != 0:
-            raise ModelError(f"{question.label}: the Claude Code CLI exited with {finished.returncode}: {(finished.stderr or finished.stdout)[:300]}")
         try:
             events = [json.loads(line) for line in finished.stdout.splitlines() if line.strip()]
         except json.JSONDecodeError as error:
-            raise ModelError(f"{question.label}: the Claude Code CLI printed a line that is not JSON") from error
+            raise ModelError(f"{question.label}: the Claude Code CLI exited with {finished.returncode} and printed a line that is not JSON") from error
+        if finished.returncode != 0:
+            raise ModelError(f"{question.label}: the Claude Code CLI exited with {finished.returncode}: {failure_of(events) or finished.stderr[:300]}")
         return frames_run_output(events, question.must_open, question.label)
+
+
+def failure_of(events: Sequence[object]) -> str:
+    results = [event for event in events if isinstance(event, dict) and event.get("type") == "result"]
+    if not results:
+        return ""
+    return f"subtype {results[-1].get('subtype')!r}: {str(results[-1].get('result'))[:300]}"
 
 
 def frames_run_output(events: Sequence[object], must_open: Sequence[str], label: str) -> object:

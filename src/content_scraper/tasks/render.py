@@ -218,9 +218,10 @@ def _fenced(content: str, language: str) -> str:
 
 
 def _state(task: CodingTask | DesignTask) -> str:
+    inferred = "".join(f"\n- восстановлено по контексту: {item}" for item in task.inferred)
     if not task.missing:
-        return "Состояние: условие полное."
-    return "Состояние: условие неполное. Не хватает:\n" + "\n".join(f"- {item}" for item in task.missing)
+        return f"Состояние: условие полное.{inferred}"
+    return "Состояние: условие неполное. Не хватает:\n" + "\n".join(f"- {item}" for item in task.missing) + inferred
 
 
 def _validation(differences: Sequence[Difference], task: CodingTask | DesignTask) -> list[str]:

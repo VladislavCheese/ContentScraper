@@ -219,6 +219,7 @@ class Builder:
                 card_ids=card_ids,
                 evidence=evidence,
                 validation=CodingValidation(screen_against_speech=draft.differences, build=build_check(draft.starter), audit=checked, sufficiency=sufficiency),
+                inferred=draft.inferred,
                 state=completeness,
                 missing=missing,
             )
@@ -248,6 +249,7 @@ class Builder:
             card_ids=card_ids,
             evidence=evidence,
             validation=DesignValidation(screen_against_speech=draft.differences, audit=checked, sufficiency=sufficiency),
+            inferred=draft.inferred,
             state=completeness,
             missing=missing,
         )

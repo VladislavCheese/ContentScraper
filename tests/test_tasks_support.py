@@ -99,6 +99,7 @@ def coding_task(task_id: str = "lc-0001", starter: str = GO_PROGRAM, missing: tu
             audit=agreed(),
             sufficiency=sufficiency(),
         ),
+        inferred=(),
         state=State.INCOMPLETE if missing else State.COMPLETE,
         missing=missing,
     )
@@ -152,6 +153,7 @@ def design_task(task_id: str = "sd-0001") -> DesignTask:
         card_ids=("q-0001",),
         evidence=(Evidence(frame="frames/post-1/media-1/t00070.jpg", at_seconds=70, shows="The starting board"),),
         validation=DesignValidation(screen_against_speech=(), audit=agreed(), sufficiency=sufficiency()),
+        inferred=(),
         state=State.COMPLETE,
         missing=(),
     )
@@ -173,6 +175,7 @@ def coding_reply(**changes: object) -> dict:
         "solution": {"outline": "One loop.", "complexity": None, "final_code": [], "candidate_progress": "Finished.", "feedback": []},
         "differences": [],
         "evidence": [{"frame": "t00000.jpg", "shows": "The starting file"}],
+        "inferred": [],
         "missing": [],
     }
     reply.update(changes)
@@ -204,6 +207,7 @@ def design_reply(**changes: object) -> dict:
         "solution": {"summary": "A reservation table.", "decisions": [], "diagrams": [], "texts": [], "criticism": [], "candidate_progress": "Reached the flow."},
         "differences": [],
         "evidence": [{"frame": "t00000.jpg", "shows": "The board"}],
+        "inferred": [],
         "missing": [],
     }
     reply.update(changes)

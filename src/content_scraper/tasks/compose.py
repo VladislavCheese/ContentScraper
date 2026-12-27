@@ -36,7 +36,8 @@ How to write:
 - `evaluated`: what the interviewer was checking, only as far as the recording shows it (remarks, hints, feedback).
 - `differences`: every place where the screen and the speech disagree about the task (a number, a name, a condition).
 - `evidence`: the frames that back the task, with what each shows.
-- `missing`: what was given in the recording but you could not recover. Empty when nothing is lost.
+- `inferred`: every part of the task that nobody said or showed outright and that you worked out from the context (the wording of a question known only from its answer, a condition implied by the solution). Keep such parts to the minimum the task cannot stand without.
+- `missing`: what was given in the recording but you could not recover and the reader needs to do the task (code that is cut off, a requirement that was read aloud from a document never shown). Empty when nothing is lost.
 Timings are seconds from the start of the recording."""
 
 CODING = """This is a coding task: code was given or asked for.
@@ -98,6 +99,7 @@ class CodingDraft(_Reply):
     solution: CodingSolutionDraft
     differences: tuple[Difference, ...]
     evidence: tuple[EvidenceDraft, ...]
+    inferred: tuple[str, ...]
     missing: tuple[str, ...]
 
     def cited_frames(self) -> list[str]:
@@ -168,6 +170,7 @@ class DesignDraft(_Reply):
     solution: DesignSolutionDraft
     differences: tuple[Difference, ...]
     evidence: tuple[EvidenceDraft, ...]
+    inferred: tuple[str, ...]
     missing: tuple[str, ...]
 
     def cited_frames(self) -> list[str]:
