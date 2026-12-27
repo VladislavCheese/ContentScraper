@@ -1,31 +1,41 @@
 import xml.etree.ElementTree as ET
 
 from content_scraper.tasks.contract import Arrow, Diagram, Edge, Node, NodeKind
-from content_scraper.tasks.diagram import Page, TextBlock, drawing_problems, drawio, laid_out, layers_of, mermaid
+from content_scraper.tasks.diagram import Page, TextBlock, cells_of, drawing_problems, drawio, laid_out, mermaid, ranks_of
 from test_tasks_support import diagram
 
 
-def cells_of(content: str, page: int) -> list[ET.Element]:
+def page_cells(content: str, page: int) -> list[ET.Element]:
     return ET.fromstring(content).findall("diagram")[page].findall("./mxGraphModel/root/mxCell")
 
 
-def test_layers_follow_the_arrows():
-    assert layers_of(["a", "b", "c", "d"], [("a", "b"), ("b", "c"), ("a", "d")]) == [["a"], ["b", "d"], ["c"]]
+def test_shapes_close_on_one_axis_share_a_line_and_the_rest_keep_their_order():
+    assert ranks_of({"a": 0.10, "b": 0.12, "c": 0.5, "d": 0.9, "e": 0.52}) == {"a": 0, "b": 0, "c": 1, "e": 1, "d": 2}
 
 
-def test_a_cycle_does_not_stop_the_layout():
-    layers = layers_of(["a", "b", "c"], [("a", "b"), ("b", "c"), ("c", "a")])
+def test_the_drawing_keeps_the_arrangement_of_the_frame():
+    layout = laid_out(diagram())
+    inner = layout.groups["inner"]
+    app, orders, db, bus = (layout.nodes[name] for name in ("app", "orders", "db", "bus"))
 
-    assert sorted(item for layer in layers for item in layer) == ["a", "b", "c"]
-    assert layers[0] == ["a"]
+    assert app.x + app.width < inner.x
+    assert orders.x + orders.width < db.x and db.x + db.width // 2 == bus.x + bus.width // 2
+    assert db.y + db.height < bus.y
 
 
-def test_unconnected_shapes_share_the_first_layer():
-    assert layers_of(["a", "b"], []) == [["a", "b"]]
+def test_two_shapes_read_at_one_spot_do_not_land_on_each_other():
+    stacked = Diagram(
+        title="Board",
+        frame="frames/t00001.jpg",
+        at_seconds=1,
+        groups=(),
+        nodes=(Node(id="a", label="A", kind=NodeKind.SERVICE, group=None, x=0.5, y=0.5), Node(id="b", label="B", kind=NodeKind.SERVICE, group=None, x=0.51, y=0.5)),
+        edges=(),
+        texts=(),
+    )
 
-
-def test_a_shape_pointing_at_itself_is_laid_out_once():
-    assert layers_of(["a"], [("a", "a")]) == [["a"]]
+    assert sorted(cells_of(stacked).values()) == [(0, 0), (0, 1)]
+    assert not overlap(laid_out(stacked).nodes["a"], laid_out(stacked).nodes["b"])
 
 
 def overlap(first, second) -> bool:
@@ -48,7 +58,7 @@ def test_a_group_without_members_is_not_drawn():
         frame="frames/t00001.jpg",
         at_seconds=1,
         groups=diagram().groups,
-        nodes=(Node(id="api", label="API", kind=NodeKind.SERVICE, group=None),),
+        nodes=(Node(id="api", label="API", kind=NodeKind.SERVICE, group=None, x=0.5, y=0.5),),
         edges=(),
         texts=(),
     )
@@ -71,14 +81,14 @@ def test_a_drawing_has_a_page_per_part_and_every_shape_and_arrow():
     assert drawing_problems(content, pages()) == []
     root = ET.fromstring(content)
     assert [page.get("name") for page in root.findall("diagram")] == ["Задача", "Дано", "Моё решение"]
-    board = cells_of(content, 1)
+    board = page_cells(content, 1)
     assert {cell.get("id") for cell in board if cell.get("vertex") == "1"} == {"g-inner", "n-app", "n-orders", "n-db", "n-bus", "note-1"}
     assert sum(1 for cell in board if cell.get("edge") == "1") == 3
-    assert [cell.get("id") for cell in cells_of(content, 2)] == ["0", "1"]
+    assert [cell.get("id") for cell in page_cells(content, 2)] == ["0", "1"]
 
 
 def test_shapes_sit_inside_their_group_and_an_arrow_inside_it_too():
-    board = {cell.get("id"): cell for cell in cells_of(drawio(pages()), 1)}
+    board = {cell.get("id"): cell for cell in page_cells(drawio(pages()), 1)}
 
     assert board["n-orders"].get("parent") == "g-inner"
     assert board["n-app"].get("parent") == "1"
@@ -90,8 +100,8 @@ def test_shapes_sit_inside_their_group_and_an_arrow_inside_it_too():
 
 def test_text_with_markup_characters_survives_as_text():
     content = drawio(pages())
-    task = {cell.get("id"): cell for cell in cells_of(content, 0)}
-    board = {cell.get("id"): cell for cell in cells_of(content, 1)}
+    task = {cell.get("id"): cell for cell in page_cells(content, 0)}
+    board = {cell.get("id"): cell for cell in page_cells(content, 1)}
 
     assert "&lt;сервис&gt; &amp; API<br>вторая строка" in task["text-1"].get("value")
     assert "<pre>CREATE TABLE t (\n  id int\n);</pre>" in task["text-2"].get("value")
@@ -130,7 +140,7 @@ def test_mermaid_keeps_a_plain_line_and_escapes_quotes():
         frame="frames/t00001.jpg",
         at_seconds=1,
         groups=(),
-        nodes=(Node(id="a", label='The "A"', kind=NodeKind.OTHER, group=None), Node(id="b", label="", kind=NodeKind.WORKER, group=None)),
+        nodes=(Node(id="a", label='The "A"', kind=NodeKind.OTHER, group=None, x=0.2, y=0.5), Node(id="b", label="", kind=NodeKind.WORKER, group=None, x=0.8, y=0.5)),
         edges=(Edge(source="a", target="b", label="", arrow=Arrow.NONE),),
         texts=(),
     )

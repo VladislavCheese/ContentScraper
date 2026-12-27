@@ -111,10 +111,10 @@ def diagram(title: str = "Starting board") -> Diagram:
         at_seconds=70,
         groups=(Group(id="inner", label="Internal network"),),
         nodes=(
-            Node(id="app", label="Mobile app", kind=NodeKind.CLIENT, group=None),
-            Node(id="orders", label="Order service", kind=NodeKind.SERVICE, group="inner"),
-            Node(id="db", label="Orders DB", kind=NodeKind.DATABASE, group="inner"),
-            Node(id="bus", label="Broker", kind=NodeKind.QUEUE, group="inner"),
+            Node(id="app", label="Mobile app", kind=NodeKind.CLIENT, group=None, x=0.1, y=0.5),
+            Node(id="orders", label="Order service", kind=NodeKind.SERVICE, group="inner", x=0.4, y=0.5),
+            Node(id="db", label="Orders DB", kind=NodeKind.DATABASE, group="inner", x=0.7, y=0.3),
+            Node(id="bus", label="Broker", kind=NodeKind.QUEUE, group="inner", x=0.71, y=0.7),
         ),
         edges=(
             Edge(source="app", target="orders", label="POST /orders", arrow=Arrow.FORWARD),
@@ -186,7 +186,7 @@ def design_reply(**changes: object) -> dict:
         "title": "Starting board",
         "frame": "t00000.jpg",
         "groups": [],
-        "nodes": [{"id": "app", "label": "App", "kind": "client", "group": None}, {"id": "api", "label": "API", "kind": "service", "group": None}],
+        "nodes": [{"id": "app", "label": "App", "kind": "client", "group": None, "x": 0.2, "y": 0.5}, {"id": "api", "label": "API", "kind": "service", "group": None, "x": 0.6, "y": 0.5}],
         "edges": [{"source": "app", "target": "api", "label": "", "arrow": "forward"}],
         "texts": [],
     }

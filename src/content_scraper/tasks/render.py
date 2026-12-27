@@ -161,7 +161,7 @@ def design_task_pages(task: DesignTask) -> tuple[Page, ...]:
     blocks += [TextBlock(f"Дано: {text.what}", text.content, True) for text in task.supplied_texts]
     pages = [Page("Задача", tuple(blocks), None)]
     pages += [Page(_page_name("Дано", diagram, position), (), diagram) for position, diagram in enumerate(task.supplied_diagrams, start=1)]
-    pages.append(Page("Моё решение", (), None))
+    pages.append(Page("Моё решение", (TextBlock("Моё решение", "Рисуйте здесь. Фигуры со страницы «Дано» можно скопировать сюда.", False),), None))
     return tuple(pages)
 
 

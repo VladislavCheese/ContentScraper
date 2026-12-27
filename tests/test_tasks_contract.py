@@ -80,7 +80,7 @@ def test_an_edge_cannot_leave_the_diagram():
             frame="frames/t00001.jpg",
             at_seconds=1,
             groups=(),
-            nodes=(Node(id="api", label="API", kind=NodeKind.SERVICE, group=None),),
+            nodes=(Node(id="api", label="API", kind=NodeKind.SERVICE, group=None, x=0.5, y=0.5),),
             edges=(Edge(source="api", target="db", label="", arrow=Arrow.FORWARD),),
             texts=(),
         )
@@ -93,7 +93,7 @@ def test_a_node_cannot_sit_in_an_unknown_group():
             frame="frames/t00001.jpg",
             at_seconds=1,
             groups=(),
-            nodes=(Node(id="api", label="API", kind=NodeKind.SERVICE, group="zone"),),
+            nodes=(Node(id="api", label="API", kind=NodeKind.SERVICE, group="zone", x=0.5, y=0.5),),
             edges=(),
             texts=(),
         )

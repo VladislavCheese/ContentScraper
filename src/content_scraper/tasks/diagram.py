@@ -9,9 +9,10 @@ HOST = "content-scraper"
 PAGE_WIDTH = 1169
 PAGE_HEIGHT = 827
 MARGIN = 40
-COLUMN_GAP = 90
-ROW_GAP = 40
-GROUP_PADDING = 30
+COLUMN_GAP = 110
+ROW_GAP = 80
+SAME_LINE = 0.05
+GROUP_PADDING = 25
 GROUP_HEADER = 30
 NODE_HEIGHT = 60
 MIN_NODE_WIDTH = 120
@@ -37,7 +38,8 @@ NODE_STYLES = {
     NodeKind.OTHER: "rounded=0;whiteSpace=wrap;html=1;",
 }
 TALL_KINDS = frozenset({NodeKind.DATABASE, NodeKind.STORAGE, NodeKind.EXTERNAL, NodeKind.BALANCER})
-EDGE_STYLE = "edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;"
+WIDE_KINDS = frozenset({NodeKind.EXTERNAL, NodeKind.BALANCER, NodeKind.CACHE})
+EDGE_STYLE = "html=1;rounded=0;labelBackgroundColor=#FFFFFF;"
 ARROW_STYLES = {
     Arrow.FORWARD: "endArrow=classic;",
     Arrow.BOTH: "endArrow=classic;startArrow=classic;",
@@ -91,124 +93,82 @@ class Layout:
     height: int
 
 
-def layers_of(ids: Sequence[str], edges: Sequence[tuple[str, str]]) -> list[list[str]]:
-    following: dict[str, list[str]] = {item: [] for item in ids}
-    for source, target in edges:
-        if source != target and target not in following[source]:
-            following[source].append(target)
-    state: dict[str, int] = {}
-    forward: list[tuple[str, str]] = []
-
-    def visit(start: str) -> None:
-        stack = [(start, iter(following[start]))]
-        state[start] = 1
-        while stack:
-            current, rest = stack[-1]
-            advanced = False
-            for target in rest:
-                if state.get(target) == 1:
-                    continue
-                forward.append((current, target))
-                if target not in state:
-                    state[target] = 1
-                    stack.append((target, iter(following[target])))
-                    advanced = True
-                    break
-            if not advanced:
-                state[current] = 2
-                stack.pop()
-
-    for item in ids:
-        if item not in state:
-            visit(item)
-    depth = {item: 0 for item in ids}
-    for _ in ids:
-        moved = False
-        for source, target in forward:
-            if depth[target] < depth[source] + 1:
-                depth[target] = depth[source] + 1
-                moved = True
-        if not moved:
-            break
-    layers: list[list[str]] = [[] for _ in range(max(depth.values(), default=-1) + 1)]
-    for item in ids:
-        layers[depth[item]].append(item)
-    order = {item: position for layer in layers for position, item in enumerate(layer)}
-    before: dict[str, list[str]] = {item: [] for item in ids}
-    for source, target in forward:
-        before[target].append(source)
-    for layer in layers[1:]:
-        layer.sort(key=lambda item: (sum(order[source] for source in before[item]) / len(before[item]) if before[item] else order[item], order[item]))
-        for position, item in enumerate(layer):
-            order[item] = position
-    return layers
-
-
-def _placed(layers: Sequence[Sequence[str]], sizes: dict[str, tuple[int, int]], left: int, top: int) -> tuple[dict[str, Box], int, int]:
-    boxes: dict[str, Box] = {}
-    x = left
-    bottom = top
-    for layer in layers:
-        width = max(sizes[item][0] for item in layer)
-        y = top
-        for item in layer:
-            item_width, item_height = sizes[item]
-            boxes[item] = Box(x + (width - item_width) // 2, y, item_width, item_height)
-            y += item_height + ROW_GAP
-        bottom = max(bottom, y - ROW_GAP)
-        x += width + COLUMN_GAP
-    return boxes, x - COLUMN_GAP - left if layers else 0, bottom - top
-
-
 def node_size(label: str, kind: NodeKind) -> tuple[int, int]:
     longest = max((len(line) for line in label.splitlines()), default=0)
-    width = min(MAX_NODE_WIDTH, max(MIN_NODE_WIDTH, longest * LABEL_CHAR_WIDTH + 30))
+    roomy = kind in WIDE_KINDS
+    width = min(MAX_NODE_WIDTH, max(MIN_NODE_WIDTH, longest * LABEL_CHAR_WIDTH + (90 if roomy else 30)))
     lines = max(1, sum(max(1, -(-len(line) * LABEL_CHAR_WIDTH // (width - 30))) for line in label.splitlines()))
     height = max(NODE_HEIGHT + (20 if kind in TALL_KINDS else 0), lines * 18 + 24)
     return width, height
 
 
+def ranks_of(positions: dict[str, float]) -> dict[str, int]:
+    ranks: dict[str, int] = {}
+    rank = -1
+    last: float | None = None
+    for item, position in sorted(positions.items(), key=lambda pair: pair[1]):
+        if last is None or position - last > SAME_LINE:
+            rank += 1
+            last = position
+        ranks[item] = rank
+    return ranks
+
+
+def cells_of(diagram: Diagram) -> dict[str, tuple[int, int]]:
+    columns = ranks_of({node.id: node.x for node in diagram.nodes})
+    rows = ranks_of({node.id: node.y for node in diagram.nodes})
+    taken: set[tuple[int, int]] = set()
+    cells: dict[str, tuple[int, int]] = {}
+    for node in sorted(diagram.nodes, key=lambda item: (columns[item.id], item.y)):
+        column, row = columns[node.id], rows[node.id]
+        while (column, row) in taken:
+            row += 1
+        taken.add((column, row))
+        cells[node.id] = (column, row)
+    return cells
+
+
 def laid_out(diagram: Diagram, top: int = MARGIN) -> Layout:
-    owner = {node.id: node.group for node in diagram.nodes}
+    cells = cells_of(diagram)
     sizes = {node.id: node_size(node.label, node.kind) for node in diagram.nodes}
-    pairs = [(edge.source, edge.target) for edge in diagram.edges]
-    inner: dict[str, dict[str, Box]] = {}
-    cluster_sizes: dict[str, tuple[int, int]] = {}
-    clusters: list[str] = []
+    widths: dict[int, int] = {}
+    heights: dict[int, int] = {}
+    for node_id, (column, row) in cells.items():
+        widths[column] = max(widths.get(column, 0), sizes[node_id][0])
+        heights[row] = max(heights.get(row, 0), sizes[node_id][1])
+    lefts = _offsets(widths, MARGIN + GROUP_PADDING, COLUMN_GAP)
+    tops = _offsets(heights, top + GROUP_HEADER + GROUP_PADDING, ROW_GAP)
+    absolute = {
+        node_id: Box(lefts[column] + (widths[column] - sizes[node_id][0]) // 2, tops[row] + (heights[row] - sizes[node_id][1]) // 2, *sizes[node_id])
+        for node_id, (column, row) in cells.items()
+    }
+    groups: dict[str, Box] = {}
+    nodes = dict(absolute)
     for group in diagram.groups:
-        members = [node.id for node in diagram.nodes if node.group == group.id]
+        members = [absolute[node.id] for node in diagram.nodes if node.group == group.id]
         if not members:
             continue
-        layers = layers_of(members, [(source, target) for source, target in pairs if owner[source] == group.id and owner[target] == group.id])
-        boxes, width, height = _placed(layers, sizes, GROUP_PADDING, GROUP_HEADER + GROUP_PADDING)
-        inner[group.id] = boxes
-        cluster_sizes[_cluster(group.id)] = (width + 2 * GROUP_PADDING, height + GROUP_HEADER + 2 * GROUP_PADDING)
-        clusters.append(_cluster(group.id))
-    free = [node.id for node in diagram.nodes if node.group is None or node.group not in inner]
-    for node_id in free:
-        cluster_sizes[node_id] = sizes[node_id]
-
-    def top_level(node_id: str) -> str:
-        group = owner[node_id]
-        return _cluster(group) if group is not None and group in inner else node_id
-
-    outer_ids = _in_first_appearance([top_level(node.id) for node in diagram.nodes])
-    outer_edges = [(top_level(source), top_level(target)) for source, target in pairs if top_level(source) != top_level(target)]
-    outer_boxes, width, height = _placed(layers_of(outer_ids, outer_edges), cluster_sizes, MARGIN, top)
-    nodes = {node_id: outer_boxes[node_id] for node_id in free}
-    groups: dict[str, Box] = {}
-    for group_id, boxes in inner.items():
-        groups[group_id] = outer_boxes[_cluster(group_id)]
-        nodes.update(boxes)
-    return Layout(nodes, groups, width + 2 * MARGIN, top + height + MARGIN)
+        left = min(box.x for box in members) - GROUP_PADDING
+        upper = min(box.y for box in members) - GROUP_PADDING - GROUP_HEADER
+        right = max(box.x + box.width for box in members) + GROUP_PADDING
+        lower = max(box.y + box.height for box in members) + GROUP_PADDING
+        groups[group.id] = Box(left, upper, right - left, lower - upper)
+        for node in diagram.nodes:
+            if node.group == group.id:
+                box = absolute[node.id]
+                nodes[node.id] = Box(box.x - left, box.y - upper, box.width, box.height)
+    width = max(box.x + box.width for box in absolute.values()) + GROUP_PADDING + MARGIN
+    height = max(box.y + box.height for box in absolute.values()) + GROUP_PADDING + MARGIN
+    return Layout(nodes, groups, width, height)
 
 
-def _cluster(group_id: str) -> str:
-    return f"\x00group:{group_id}"
-
-
-def _in_first_appearance(items: Sequence[str]) -> list[str]:
-    return list(dict.fromkeys(items))
+def _offsets(sizes: dict[int, int], start: int, gap: int) -> dict[int, int]:
+    offsets: dict[int, int] = {}
+    position = start
+    for index in sorted(sizes):
+        offsets[index] = position
+        position += sizes[index] + gap
+    return offsets
 
 
 def drawio(pages: Sequence[Page]) -> str:

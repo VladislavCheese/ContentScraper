@@ -49,7 +49,7 @@ CODING = """This is a coding task: code was given or asked for.
 DESIGN = """This is a design task: a system, a schema or an API is designed in discussion.
 - `functional`, `non_functional`: the requirements as given, each in one sentence, with the numbers. `numbers`: every figure given for sizing (users, requests per second, data size, latency, retention).
 - `supplied_diagrams`, `supplied_texts`: what the interviewer supplied at the start or handed over on the way - a diagram, an API, a schema, a template of the board, code - taken from the frames. A diagram the candidate drew is not supplied; it goes to `solution.diagrams`.
-- A diagram is reproduced as a structure: `nodes` (every box, cylinder, cloud or other shape with a label; `kind` is the closest of the offered kinds), `edges` (every arrow or line between two nodes with its label and direction: forward from source to target, both, or none for a plain line), `groups` (frames, zones or lanes that contain nodes, such as a network boundary), `texts` (free text blocks on the diagram that are not shapes). Node and group ids are short latin slugs unique within the diagram. Take the frame where the diagram is most complete and name it. Leave out the user interface of the drawing tool and its palette of unused shapes.
+- A diagram is reproduced as a structure: `nodes` (every box, cylinder, cloud or other shape with a label; `kind` is the closest of the offered kinds), `edges` (every arrow or line between two nodes with its label and direction: forward from source to target, both, or none for a plain line), `groups` (frames, zones or lanes that contain nodes, such as a network boundary), `texts` (free text blocks on the diagram that are not shapes). Node and group ids are short latin slugs unique within the diagram. For every node give `x` and `y`: where the centre of the shape is on the frame, as fractions of the frame's width and height from its top left corner (0.5 and 0.5 is the middle); shapes that stand in one column on the frame get the same x, shapes in one row the same y, so that the drawing can be laid out as it was on the screen. A shape without a caption keeps an empty label; what it stands for goes to `inferred`. Take the frame where the diagram is most complete and name it. Leave out the user interface of the drawing tool and its palette of unused shapes.
 - `steering`: the interviewer's steering questions in the order they came, each with its second and what it was probing. `phases`: the stages the discussion went through, with their seconds.
 - `solution.summary`: the design the candidate reached. `solution.decisions`: the decisions with their reasons as argued in the recording. `solution.diagrams`: the candidate's diagram in its final state. `solution.texts`: schemas, APIs or code the candidate wrote. `solution.criticism`: what the interviewer criticised or doubted. `solution.candidate_progress`: how far the discussion got."""
 
@@ -115,6 +115,8 @@ class NodeDraft(_Reply):
     label: str
     kind: NodeKind
     group: str | None
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
 
 
 class EdgeDraft(_Reply):

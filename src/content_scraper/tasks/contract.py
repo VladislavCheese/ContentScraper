@@ -159,6 +159,8 @@ class Node(_Frozen):
     label: str
     kind: NodeKind
     group: str | None
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
 
 
 class Edge(_Frozen):

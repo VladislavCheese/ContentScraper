@@ -277,7 +277,7 @@ def _diagram(diagram: DiagramDraft, prefix: str) -> Diagram:
         frame=f"{prefix}{diagram.frame}",
         at_seconds=seconds_of(diagram.frame),
         groups=tuple(Group(id=group.id, label=group.label) for group in diagram.groups),
-        nodes=tuple(Node(id=node.id, label=node.label, kind=node.kind, group=node.group) for node in diagram.nodes),
+        nodes=tuple(Node(id=node.id, label=node.label, kind=node.kind, group=node.group, x=node.x, y=node.y) for node in diagram.nodes),
         edges=tuple(Edge(source=edge.source, target=edge.target, label=edge.label, arrow=edge.arrow) for edge in diagram.edges),
         texts=diagram.texts,
     )
