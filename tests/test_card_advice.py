@@ -1,7 +1,8 @@
 import pytest
 from test_card_support import CONFLICT, LATER, Base, FakeModel, note, soft, told
+from test_verification import Checks, FakeWeb, verify
 
-from content_scraper.cards import CardKind, Origin, Retired, load_cards
+from content_scraper.cards import CardKind, Origin, Retired, Verification, load_cards
 from content_scraper.stages import card_prompts as prompts
 from content_scraper.stages.extract import ExtractError
 from content_scraper.store import Store
@@ -210,3 +211,28 @@ def test_a_card_from_notes_found_to_repeat_a_behavioural_card_is_retired_into_it
     assert [occurrence.post_id for occurrence in base.by_id()["q-0001"].occurrences] == ["alpha", "beta"]
     assert (run.retired_ids, run.notes_joined) == (("q-0002",), 1)
 
+
+def test_advice_about_the_person_needs_no_check_and_work_with_a_technology_is_checked_against_sources(base, model):
+    web = FakeWeb()
+    checks = Checks(web)
+    model.advice_fields[KAFKA] = {"topic": "Go", "subtopic": "Map"}
+    base.interview(
+        "alpha",
+        "2026-03-10",
+        notes=(note("What is a map?"),),
+        told=(
+            told(YOURSELF),
+            told(KAFKA, "experience", "stack_experience"),
+            told(ON_CALL, "to_company", "team_and_process"),
+            told(RELEASES, "to_company", "team_and_process"),
+        ),
+    )
+
+    run = verify(base, model, checks)
+
+    cards = base.cards()
+    assert sorted(question for call in web.calls for question in call) == [KAFKA, "What is a map?"]
+    assert cards[KAFKA].verification is Verification.CONFIRMED
+    assert cards[YOURSELF].verification is Verification.NOT_APPLICABLE
+    assert cards["What would you ask the company about team_and_process?"].verification is Verification.NOT_APPLICABLE
+    assert (run.refused, checks.recording.calls) == ({}, [])

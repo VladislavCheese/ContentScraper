@@ -421,7 +421,7 @@ def test_a_disputed_card_keeps_its_text_and_says_why_in_one_line(desk, web):
 
 
 def test_a_behavioural_card_is_not_checked_against_sources_and_the_other_kinds_are(desk, web):
-    told = card("q-0001", "Tell me about a conflict.", kind=CardKind.BEHAVIOURAL)
+    told = card("q-0001", "Tell me about a conflict.", kind=CardKind.BEHAVIOURAL).model_copy(update={"answer_post_id": "p1"})
     preferred = card("q-0002", "Do you prefer an ORM?", kind=CardKind.EXPERIENCE)
     drawn = card("q-0003", "Design a URL shortener.", kind=CardKind.DESIGN)
     coded = card("q-0004", "Reverse a linked list.", kind=CardKind.CODE)
@@ -669,7 +669,7 @@ def test_the_report_counts_verdicts_by_origin_and_topic_and_lists_what_was_wrong
         card("q-0002", NIL_MAP),
         card("q-0003", CHANNEL),
         card("q-0004", "owner?", origin=Origin.OWNER_NOTE),
-        card("q-0005", "Tell me about a conflict.", kind=CardKind.BEHAVIOURAL),
+        card("q-0005", "Tell me about a conflict.", kind=CardKind.BEHAVIOURAL).model_copy(update={"answer_post_id": "p1"}),
     )
 
     lines = report_lines(tuple(checked.values()))

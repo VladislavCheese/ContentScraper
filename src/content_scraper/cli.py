@@ -707,6 +707,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"owner notes: {sum(run.owner_cards.values())} cards, {sum(run.skipped_blocks.values())} blocks skipped, "
                 f"{len(run.pairs)} pairs with interview cards"
             )
+            print(
+                f"experience and screening questions: {run.advice_cards} cards, {run.notes_joined} notes joined cards that "
+                f"were already there; questions to the company: {run.company_cards} cards"
+            )
             for title, skipped in run.skipped_blocks.items():
                 print(f"  {title}: {run.owner_cards.get(title, 0)} cards, {skipped} blocks skipped")
             for identifier, contradiction in run.contradictions.items():

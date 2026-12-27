@@ -29,6 +29,7 @@ from content_scraper.cards import (
     fingerprint,
 )
 from content_scraper.stages import verify_prompts as prompts
+from content_scraper.stages.card_prompts import NO_ANSWER_GIVEN
 from content_scraper.stages.extract import ExtractError, opened_page
 
 logger = logging.getLogger(__name__)
@@ -198,12 +199,21 @@ def verification_of(card: Card, verdict: Verdict) -> Verification:
     return Verification.DISPUTED
 
 
+def advises(card: Card) -> bool:
+    asked_about_the_person = card.kind is CardKind.BEHAVIOURAL and card.origin is Origin.INTERVIEW
+    return asked_about_the_person and card.answer_post_id is None and card.answer != NO_ANSWER_GIVEN
+
+
 def retold(card: Card) -> bool:
-    return card.kind is CardKind.BEHAVIOURAL and card.origin is Origin.INTERVIEW
+    return card.kind is CardKind.BEHAVIOURAL and card.origin is Origin.INTERVIEW and not advises(card)
 
 
 def own_story(card: Card) -> bool:
     return card.origin is Origin.OWNER_NOTE and card.kind not in CHECKED_KINDS
+
+
+def states_nothing_to_check(card: Card) -> bool:
+    return own_story(card) or advises(card)
 
 
 def applies(card: Card, verdict: Verdict | None) -> bool:
@@ -290,7 +300,7 @@ def verified(
     fixed_terms: dict[tuple[str, str], Term] = {}
     checked: dict[str, Card] = {}
     for card in sorted(cards, key=lambda card: card.id):
-        if own_story(card):
+        if states_nothing_to_check(card):
             checked[card.id] = Card.model_validate(card.model_dump() | {"verification": Verification.NOT_APPLICABLE})
             continue
         found = standing(card, verdicts.get(card.id), reviews.get(card.id), audits.get(card.id))

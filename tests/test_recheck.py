@@ -4,6 +4,7 @@ from test_verification import BLOG, CHECKED_AT, RECHECKED_AT, SPEC, Checks, Desk
 
 from content_scraper.cards import Card, CardKind, Origin, Term, Verification
 from content_scraper.pipeline import AUDITS, REVIEWS, note_fixes, stored_audits, stored_reviews
+from content_scraper.stages.card_prompts import NO_ANSWER_GIVEN
 from content_scraper.store import Store
 from content_scraper.stages.verify import REVIEW_BATCH, Edit, EditedField, edited, waiting_for_audit
 
@@ -306,12 +307,12 @@ def test_what_was_not_said_is_taken_out_and_the_card_says_what(desk):
     assert (checked.verification_note, checked.sources) == ("Took out a deadline the candidate never named.", (POST,))
 
 
-def test_cards_of_one_recording_share_a_call_and_an_answer_from_several_recordings_gets_them_all(desk):
+def test_cards_of_one_recording_share_a_call_and_a_question_nobody_answered_gets_every_recording(desk):
     desk.spoken = {"p1": ["first recording"], "p2": ["second recording"]}
     cards = (
         told("q-0001", "First?"),
         told("q-0002", "Second?", "p1", "p2"),
-        told("q-0003", "Third?", "p2", "p1", answer_post_id=None),
+        told("q-0003", "Third?", "p2", "p1", answer_post_id=None).model_copy(update={"answer": NO_ANSWER_GIVEN}),
     )
 
     checked = desk.retold(*cards)
@@ -353,6 +354,17 @@ def test_a_recording_without_a_transcript_leaves_the_card_unchecked(desk):
 
     assert "recording p1 has no transcript" in desk.refused["q-0001"]
     assert (checked.verification, desk.recording.calls) == (Verification.UNCHECKED, [])
+
+
+def test_advice_on_a_question_about_the_person_is_not_applicable_and_nobody_is_asked(desk, web):
+    advice = told("q-0001", "Tell me about yourself.", answer_post_id=None)
+
+    desk.review(advice)
+    desk.audited(advice)
+    checked = desk.retold(advice)["q-0001"]
+
+    assert (checked.verification, checked.verified_on, checked.sources) == (Verification.NOT_APPLICABLE, None, ())
+    assert (web.calls, desk.second.calls, desk.audit.calls, desk.recording.calls) == ([], [], [], [])
 
 
 def test_the_owner_own_stories_are_not_applicable_and_nobody_is_asked(desk, web):
