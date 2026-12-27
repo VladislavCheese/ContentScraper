@@ -19,6 +19,7 @@ POLL_SECONDS = 50
 POLL_GRACE_SECONDS = 15
 RETRY_SECONDS = 5.0
 ACTIVITY_SECONDS = 4.0
+NOT_HEARD = "Не расслышал ответ, запиши его ещё раз."
 CAME_WHILE_BUSY = (
     "Это сообщение пришло, пока я готовил ответ на предыдущее, поэтому оно не засчитано. "
     "Если это ответ на то, что сейчас на экране, пришли его ещё раз."
@@ -249,7 +250,7 @@ class Bot:
             self._api.download(message["voice"]["file_id"], recording)
             said = self._ear.hear(recording, listening.language, listening.hint)
         if not said.strip():
-            self._api.send_text(chat_id, "Не расслышал ответ, запиши его ещё раз.", ())
+            self._api.send_text(chat_id, NOT_HEARD, ())
             return None
         return said
 

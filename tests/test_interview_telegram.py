@@ -26,6 +26,7 @@ from content_scraper.interview.speech import SpeechError
 from content_scraper.study.texts import ASK_TO_RETELL, WRITING_LESSON
 from content_scraper.interview.telegram import (
     CAME_WHILE_BUSY,
+    NOT_HEARD,
     FENCE,
     MESSAGE_CHARS,
     OWNER_VARIABLE,
@@ -550,3 +551,17 @@ def test_the_owner_sees_that_the_bot_is_busy_from_the_first_second_and_for_as_lo
     assert len(telegram.sent("sendChatAction")) >= before_the_answer + 4
     assert {payload["action"] for payload in telegram.sent("sendChatAction")} == {"typing"}
     assert EN.closing in telegram.texts()
+
+
+def test_in_local_mode_a_recording_without_speech_is_asked_for_again_and_is_not_an_answer(tmp_path):
+    recording = tmp_path / "silence.ogg"
+    recording.write_bytes(VOICE_BYTES)
+    shown: list[str] = []
+    model = one_question_interview()
+    desk = desk_over(tmp_path, (map_card(),), model)
+
+    converse(desk, FakeEar(heard=""), FakeVoice(), ["/language en", "/length 1"], "/begin", [f"{recording}\n"], shown.append)
+
+    assert NOT_HEARD in shown
+    assert model.turn_requests == []
+    assert desk.listening() is not None

@@ -22,7 +22,7 @@ from content_scraper.interview.plan import LANGUAGES, InterviewKind
 from content_scraper.interview.selfcheck import Surroundings, check, real_surroundings
 from content_scraper.interview.speech import Ear, SpeechError, Voice
 from content_scraper.interview.storage import SessionStore
-from content_scraper.interview.telegram import API_BASE, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
+from content_scraper.interview.telegram import API_BASE, NOT_HEARD, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
 from content_scraper.stages.transcribe import MlxWhisper
 from content_scraper.study.claude_tutor import ClaudeCodeTutor
 from content_scraper.study.tutor import TutorError
@@ -147,6 +147,9 @@ def converse(
                 aloud = listening is not None and recording is not None
                 if aloud:
                     said = ear.hear(recording, listening.language, listening.hint)
+                    if not said.strip():
+                        show(NOT_HEARD)
+                        continue
                     if not desk.studying():
                         show(f"[распознано] {said}")
                 heard = time.monotonic()
