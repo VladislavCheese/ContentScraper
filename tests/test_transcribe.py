@@ -129,6 +129,18 @@ def test_audio_and_recorded_files_are_fetched_with_the_signed_query(tmp_path):
     assert [call[0].name for call in recognizer.calls] == ["a1.mp3", "f1.m4a"]
 
 
+def test_an_attachment_of_any_type_is_left_to_the_attachments_step(tmp_path):
+    seen: list[str] = []
+    stage, recognizer = _stage(tmp_path, {"https://cdn.example/tiny": b"tiny-bytes"}, seen)
+    page = {"type": "file", "id": "f1", "title": "task.html", "url": "https://cdn.example/f1"}
+    untitled = {"type": "file", "id": "f2", "title": "README", "url": "https://cdn.example/f2"}
+
+    transcripts = stage.transcribe(_post(_video("v1", tiny="https://cdn.example/tiny"), page, untitled))
+
+    assert [transcript.media_id for transcript in transcripts] == ["v1"]
+    assert seen == ["https://cdn.example/tiny"]
+
+
 def test_post_without_recordings_has_no_transcripts(tmp_path):
     stage, recognizer = _stage(tmp_path, {}, [])
 
@@ -184,6 +196,7 @@ def test_refused_download_names_the_media_without_its_url_and_leaves_no_file(tmp
         stage.transcribe(_post(audio))
 
     assert str(failure.value) == "media a1: HTTP 403"
+    assert failure.value.status == 403
     assert list(tmp_path.rglob("*.*")) == []
     assert recognizer.calls == []
 

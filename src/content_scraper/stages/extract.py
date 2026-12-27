@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -12,8 +13,9 @@ from urllib.parse import urldefrag
 import anthropic
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
-from content_scraper.models import CatalogEntry, FetchedPost, Note, Transcript
+from content_scraper.models import CatalogEntry, FetchedPost, Maker, Note, Transcript
 
+PROMPT_VERSION_CHARS = 12
 API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
 DEFAULT_MODEL = "claude-opus-5-6"
 MAX_NEW_TOPIC_CHARS = 60
@@ -86,6 +88,10 @@ REPLY_SCHEMA = {
 
 class ExtractError(Exception):
     pass
+
+
+def prompt_version(system_prompt: str, schema: dict) -> str:
+    return hashlib.sha256(json.dumps([system_prompt, schema], sort_keys=True).encode()).hexdigest()[:PROMPT_VERSION_CHARS]
 
 
 class ReplyNote(BaseModel):
@@ -180,6 +186,7 @@ class ClaudeExtractor(NotesExtractor):
         super().__init__(part_chars=part_chars, overlap_chars=overlap_chars)
         self._client = client
         self._model = model
+        self.maker = Maker(model=model, prompt=prompt_version(SYSTEM_PROMPT, REPLY_SCHEMA))
         self._effort = effort
         self._max_tokens = max_tokens
 
@@ -216,6 +223,7 @@ class ClaudeCodeExtractor(NotesExtractor):
         super().__init__(part_chars=part_chars, overlap_chars=overlap_chars)
         self._executable = executable
         self._model = model
+        self.maker = Maker(model=model, prompt=prompt_version(SYSTEM_PROMPT, REPLY_SCHEMA))
         self._effort = effort
         self._timeout_seconds = timeout_seconds
 

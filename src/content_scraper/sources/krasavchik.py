@@ -1,9 +1,10 @@
 import re
+from datetime import datetime
 
 import httpx
 
 from content_scraper.models import CatalogEntry, FetchedPost
-from content_scraper.sources.boosty import BoostyBlog
+from content_scraper.sources.boosty import BoostyBlog, links_valid
 from content_scraper.sources.krasavchik_map import SOURCE_NAME, load_catalog
 
 BLOG = "itkrasavchik"
@@ -40,3 +41,6 @@ class Krasavchik:
 
     def fetch(self, entry: CatalogEntry) -> FetchedPost:
         return self._blog.post(entry.external_id)
+
+    def current(self, post: FetchedPost, now: datetime) -> bool:
+        return links_valid(post, now)

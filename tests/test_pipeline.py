@@ -2,7 +2,21 @@ from datetime import date
 
 import pytest
 
-from content_scraper.models import CatalogEntry, FetchedPost, Note, Status, Transcript, TranscriptSegment
+from content_scraper.ingest import StepFailed
+from content_scraper.models import (
+    CatalogEntry,
+    Classification,
+    ClassifiedBy,
+    FetchedPost,
+    Kind,
+    Maker,
+    Note,
+    Stage,
+    Status,
+    Step,
+    Transcript,
+    TranscriptSegment,
+)
 from content_scraper.pipeline import NoAccess, Stages, process
 from content_scraper.registry import Registry
 from content_scraper.store import Store
@@ -17,6 +31,7 @@ ENTRY = CatalogEntry(
     url=f"https://example/{POST_ID}",
     access_level="Красавчик",
 )
+ALL_STEPS = ["fetch", "classify", "assets", "transcribe", "extract", "publish", "soft", "experience"]
 NOTE = Note(topic="Kafka", question="What is zero-copy?", answer="Short answer.", correction=None)
 
 
@@ -42,6 +57,29 @@ class Recorder:
             skipped_block_types=(),
         )
 
+    maker = Maker(model="fake-model", prompt="fake-prompt")
+    kind = Classification(Kind.INTERVIEW, Stage.TECHNICAL, "a fake", ClassifiedBy.MODEL)
+    links_are_current = True
+
+    def current(self, post: FetchedPost, now) -> bool:
+        return self.links_are_current
+
+    def classify(self, posts):
+        self.calls.append("classify")
+        return {entry.external_id: self.kind for entry, _ in posts}
+
+    def collect(self, post: FetchedPost) -> dict:
+        self.calls.append("assets")
+        return {"version": 1, "post_id": post.external_id, "images": [], "attachments": []}
+
+    def answers(self, entry, transcripts):
+        self.calls.append("soft")
+        return ()
+
+    def experience_notes(self, entry, stage, transcripts, recorded_questions):
+        self.calls.append("experience")
+        return ()
+
     def transcribe(self, post: FetchedPost) -> tuple[Transcript, ...]:
         self.calls.append("transcribe")
         return (Transcript(media_id="v1", language="ru", segments=(TranscriptSegment(0.0, 1.0, "speech"),)),)
@@ -64,7 +102,20 @@ class Recorder:
 
 
 def _stages(recorder: Recorder) -> Stages:
-    return Stages(source=recorder, transcriber=recorder, extractor=recorder, publisher=recorder)
+    class Experience:
+        maker = recorder.maker
+        extract = staticmethod(recorder.experience_notes)
+
+    return Stages(
+        source=recorder,
+        classifier=recorder,
+        collector=recorder,
+        transcriber=recorder,
+        extractor=recorder,
+        publisher=recorder,
+        soft=recorder,
+        experience=Experience(),
+    )
 
 
 @pytest.fixture
@@ -82,29 +133,29 @@ def registry(store) -> Registry:
 def test_a_post_goes_through_every_step_once(registry, store):
     recorder = Recorder()
 
-    assert process(ENTRY, _stages(recorder), registry, store, again=False) == 1
+    assert process(ENTRY, _stages(recorder), registry, store, None).classification == recorder.kind
 
-    assert recorder.calls == ["fetch", "transcribe", "extract", "publish"]
+    assert recorder.calls == ALL_STEPS
     assert recorder.topics_given == ("Kafka", "Kotlin")
     assert recorder.published == [(ENTRY, (NOTE,))]
     assert registry.find("fake", POST_ID).status == Status.PUBLISHED
 
     recorder.calls.clear()
-    assert process(ENTRY, _stages(recorder), registry, store, again=False) == 1
+    assert process(ENTRY, _stages(recorder), registry, store, None).steps == ()
     assert recorder.calls == []
 
 
 def test_a_failed_step_is_the_only_one_repeated(registry, store):
     recorder = Recorder(publish_fails=True)
-    with pytest.raises(RuntimeError):
-        process(ENTRY, _stages(recorder), registry, store, again=False)
+    with pytest.raises(StepFailed):
+        process(ENTRY, _stages(recorder), registry, store, None)
     assert registry.find("fake", POST_ID).status == Status.EXTRACTED
 
     recorder.calls.clear()
     recorder.publish_fails = False
-    process(ENTRY, _stages(recorder), registry, store, again=False)
+    process(ENTRY, _stages(recorder), registry, store, None)
 
-    assert recorder.calls == ["publish"]
+    assert recorder.calls == ["publish", "soft", "experience"]
     assert registry.find("fake", POST_ID).status == Status.PUBLISHED
 
 
@@ -112,7 +163,7 @@ def test_a_post_the_subscription_does_not_open_stops_at_fetch(registry, store):
     recorder = Recorder(has_access=False)
 
     with pytest.raises(NoAccess):
-        process(ENTRY, _stages(recorder), registry, store, again=False)
+        process(ENTRY, _stages(recorder), registry, store, None)
 
     assert recorder.calls == ["fetch"]
     assert registry.find("fake", POST_ID).status == Status.NO_ACCESS
@@ -120,9 +171,9 @@ def test_a_post_the_subscription_does_not_open_stops_at_fetch(registry, store):
 
 def test_again_repeats_every_step_for_a_published_post(registry, store):
     recorder = Recorder()
-    process(ENTRY, _stages(recorder), registry, store, again=False)
+    process(ENTRY, _stages(recorder), registry, store, None)
     recorder.calls.clear()
 
-    process(ENTRY, _stages(recorder), registry, store, again=True)
+    process(ENTRY, _stages(recorder), registry, store, Step.FETCH)
 
-    assert recorder.calls == ["fetch", "transcribe", "extract", "publish"]
+    assert recorder.calls == [step for step in ALL_STEPS if step != "classify"]

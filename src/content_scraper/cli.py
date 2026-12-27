@@ -46,6 +46,7 @@ from content_scraper.stages.soft import SoftSkills
 from content_scraper.stages.transcribe import MlxWhisper, WhisperTranscriber
 from content_scraper.stages.verify import CardVerifier, report_lines
 from content_scraper.store import Store
+from content_scraper.ingest import StepFailed, fetch
 
 TOKEN_VARIABLE = "BOOSTY_ACCESS_TOKEN"
 COOKIE_VARIABLE = "BOOSTY_AUTH_COOKIE"
@@ -91,18 +92,18 @@ def fetch_posts(
     rows = registry.select(since=since, tag=tag, statuses=wanted)
     if limit is not None:
         rows = rows[:limit]
-    outcome = {Status.FETCHED: 0, Status.NO_ACCESS: 0}
+    outcome = {Status.FETCHED: 0, Status.NO_ACCESS: 0, Status.DISCOVERED: 0}
     for position, row in enumerate(rows):
         if position > 0:
             time.sleep(pause_seconds)
-        post = source.fetch(row.entry)
-        if post.has_access:
-            store.save_post(source.name, post)
-            registry.record_outcome(row.entry, Status.FETCHED, len(post.media), len(post.text), datetime.now())
-            outcome[Status.FETCHED] += 1
-        else:
-            registry.record_outcome(row.entry, Status.NO_ACCESS, 0, 0, datetime.now())
+        try:
+            fetch(row.entry, source, registry, store)
+        except NoAccess:
             outcome[Status.NO_ACCESS] += 1
+        except StepFailed:
+            outcome[Status.DISCOVERED] += 1
+        else:
+            outcome[Status.FETCHED] += 1
     return outcome
 
 
@@ -172,7 +173,7 @@ def publish_soft_skills(store: Store, registry: Registry) -> int:
         )
 
     rows = registry.select(since=None, tag=None, statuses=WITH_TRANSCRIPT)
-    questions, interviews = soft_questions(rows, SoftSkills(ask), store)
+    questions, interviews = soft_questions(rows, SoftSkills(ask, DEFAULT_MODEL), store)
     with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True) as http:
         SoftSkillsPublisher(http, token, page_id).publish_questions(questions, interviews)
     return len(questions)

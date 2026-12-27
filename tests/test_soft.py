@@ -52,7 +52,7 @@ def entry(question: str, sources: list[int], text: str = "I talk to the person f
 def test_an_interview_gives_its_behavioural_answers():
     model = FakeModel({"notes": [reply_note("How do you handle a conflict?", advice="Name the result.")]})
 
-    answers = SoftSkills(model).answers(interview("2026-03-10", "alpha"), (transcript("en", "How do you handle a conflict?"),))
+    answers = SoftSkills(model, "test-model").answers(interview("2026-03-10", "alpha"), (transcript("en", "How do you handle a conflict?"),))
 
     assert answers == (answer("How do you handle a conflict?", advice="Name the result."),)
     ((system_prompt, request),) = model.requests
@@ -63,7 +63,7 @@ def test_an_interview_gives_its_behavioural_answers():
 def test_an_interview_that_is_not_in_english_is_not_sent_to_the_model():
     model = FakeModel()
 
-    answers = SoftSkills(model).answers(interview("2026-03-10", "alpha"), (transcript("ru", "Расскажите о конфликте."),))
+    answers = SoftSkills(model, "test-model").answers(interview("2026-03-10", "alpha"), (transcript("ru", "Расскажите о конфликте."),))
 
     assert answers == ()
     assert model.requests == []
@@ -76,7 +76,7 @@ def test_a_long_recording_goes_in_parts_and_a_repeated_question_is_kept_once():
         {"notes": [reply_note("How do you prioritise"), reply_note("How do you give feedback?")]},
     )
 
-    answers = SoftSkills(model, part_chars=250, overlap_chars=60).answers(
+    answers = SoftSkills(model, "test-model", part_chars=250, overlap_chars=60).answers(
         interview("2026-03-10", "alpha"), (transcript("en", *lines),)
     )
 
@@ -94,7 +94,7 @@ def test_the_same_question_from_several_interviews_becomes_one_with_all_of_them(
         }
     )
 
-    questions = SoftSkills(model).merged(
+    questions = SoftSkills(model, "test-model").merged(
         {
             "alpha": (answer("How do you handle a conflict?"), answer("How do you give feedback?")),
             "beta": (answer("Tell me about a conflict with a colleague."),),
@@ -115,13 +115,13 @@ def test_a_merge_that_loses_repeats_or_invents_a_note_is_an_error(sources):
     model = FakeModel({"themes": [{"title": "Conflict", "entries": [entry("Q?", numbers) for numbers in sources]}]})
 
     with pytest.raises(ExtractError):
-        SoftSkills(model).merged({"alpha": (answer("Q one?"), answer("Q two?"))})
+        SoftSkills(model, "test-model").merged({"alpha": (answer("Q one?"), answer("Q two?"))})
 
 
 def test_nothing_to_merge_asks_nothing():
     model = FakeModel()
 
-    assert SoftSkills(model).merged({}) == ()
+    assert SoftSkills(model, "test-model").merged({}) == ()
     assert model.requests == []
 
 
@@ -135,8 +135,8 @@ def test_answers_are_taken_once_per_interview_and_kept_between_runs(tmp_path: Pa
     first = FakeModel({"notes": [reply_note("How do you handle a conflict?")]}, {"notes": []}, merge)
     second = FakeModel(merge)
 
-    questions, interviews = soft_questions(rows, SoftSkills(first), store)
-    again, _ = soft_questions(rows, SoftSkills(second), store)
+    questions, interviews = soft_questions(rows, SoftSkills(first, "test-model"), store)
+    again, _ = soft_questions(rows, SoftSkills(second, "test-model"), store)
 
     assert [question.asked_at for question in questions] == [("alpha",)]
     assert interviews == {"alpha": alpha}

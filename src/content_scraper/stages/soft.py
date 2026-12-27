@@ -2,8 +2,14 @@ from collections.abc import Callable
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
-from content_scraper.models import CatalogEntry, SoftAnswer, SoftQuestion, Transcript
-from content_scraper.stages.extract import ExtractError, _overlapping_parts, _question_key, _transcript_lines
+from content_scraper.models import CatalogEntry, Maker, SoftAnswer, SoftQuestion, Transcript
+from content_scraper.stages.extract import (
+    ExtractError,
+    _overlapping_parts,
+    _question_key,
+    _transcript_lines,
+    prompt_version,
+)
 
 INTERVIEW_LANGUAGE = "en"
 MAX_THEME_CHARS = 60
@@ -160,8 +166,9 @@ class _MergeReply(_Strict):
 
 
 class SoftSkills:
-    def __init__(self, ask: Ask, *, part_chars: int = 90_000, overlap_chars: int = 6_000):
+    def __init__(self, ask: Ask, model: str, *, part_chars: int = 90_000, overlap_chars: int = 6_000):
         self._ask = ask
+        self.maker = Maker(model=model, prompt=prompt_version(ANSWERS_PROMPT, ANSWERS_SCHEMA))
         self._part_chars = part_chars
         self._overlap_chars = overlap_chars
 

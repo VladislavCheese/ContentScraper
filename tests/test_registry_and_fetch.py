@@ -1,11 +1,13 @@
 from datetime import date, datetime
 
+import httpx
 import pytest
 
 from content_scraper.cli import MissingToken, boosty_token, fetch_posts, sync_catalog
-from content_scraper.models import CatalogEntry, FetchedPost, Note, Status, Transcript, TranscriptSegment
+from content_scraper.models import CatalogEntry, FetchedPost, Note, Status, Step, StepState, Transcript, TranscriptSegment
 from content_scraper.registry import Registry
-from content_scraper.sources.krasavchik import UnknownPost, post_id_from_url
+from content_scraper.sources.boosty import TokenRejected
+from content_scraper.sources.krasavchik import Krasavchik, UnknownPost, post_id_from_url
 from content_scraper.store import Store
 
 NOW = datetime(2026, 12, 25, 12, 0, 0)
@@ -82,7 +84,7 @@ def test_catalog_sync_adds_each_entry_once_and_refreshes_its_description(registr
 
 def test_selection_is_newest_first_and_filters_by_date_tag_and_status(registry):
     registry.add_catalog(ENTRIES, NOW)
-    registry.record_outcome(ENTRIES[1], Status.NO_ACCESS, 0, 0, NOW)
+    registry.record_no_access(ENTRIES[1], NOW)
 
     assert [row.entry.external_id for row in registry.select()] == [OPEN_ID, CLOSED_ID, OLD_ID]
     assert [row.entry.external_id for row in registry.select(since=date(2025, 1, 1))] == [OPEN_ID, CLOSED_ID]
@@ -96,7 +98,7 @@ def test_fetch_stores_only_posts_with_access_and_never_repeats_them(registry, st
 
     outcome = fetch_posts(source, registry, store, since=date(2025, 1, 1), tag="интервью", limit=None, retry_no_access=False, pause_seconds=0)
 
-    assert outcome == {Status.FETCHED: 1, Status.NO_ACCESS: 1}
+    assert outcome == {Status.FETCHED: 1, Status.NO_ACCESS: 1, Status.DISCOVERED: 0}
     assert store.load_post("fake", OPEN_ID).text == "question and answer"
     with pytest.raises(FileNotFoundError):
         store.load_post("fake", CLOSED_ID)
@@ -107,6 +109,41 @@ def test_fetch_stores_only_posts_with_access_and_never_repeats_them(registry, st
     source.fetched.clear()
     fetch_posts(source, registry, store, since=date(2025, 1, 1), tag="интервью", limit=None, retry_no_access=False, pause_seconds=0)
     assert source.fetched == []
+
+
+def test_a_dead_token_stops_the_fetch_and_marks_no_post_as_closed(registry, store):
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/user/current":
+            return httpx.Response(401, json={"error": "unauthorized"})
+        return httpx.Response(200, json={"id": OPEN_ID, "title": "t", "hasAccess": False, "signedQuery": "", "data": []})
+
+    registry.add_catalog(ENTRIES, NOW)
+    source = Krasavchik(httpx.Client(transport=httpx.MockTransport(respond)), "dead-token")
+
+    with pytest.raises(TokenRejected):
+        fetch_posts(source, registry, store, since=None, tag=None, limit=None, retry_no_access=False, pause_seconds=0)
+
+    assert registry.counts_by_status() == {Status.DISCOVERED: 3}
+    assert all(row.steps == () for row in registry.select())
+
+
+def test_a_post_that_cannot_be_fetched_is_recorded_and_the_next_one_is_fetched(registry, store):
+    class Flaky(FakeSource):
+        def fetch(self, entry: CatalogEntry) -> FetchedPost:
+            if entry.external_id == OPEN_ID:
+                raise httpx.ConnectError("connection refused")
+            return super().fetch(entry)
+
+    source = Flaky(ENTRIES, {OPEN_ID, CLOSED_ID, OLD_ID})
+    sync_catalog(source, registry, NOW)
+
+    outcome = fetch_posts(source, registry, store, since=None, tag=None, limit=None, retry_no_access=False, pause_seconds=0)
+
+    assert outcome == {Status.FETCHED: 2, Status.NO_ACCESS: 0, Status.DISCOVERED: 1}
+    failed = registry.find("fake", OPEN_ID)
+    assert failed.status == Status.DISCOVERED
+    assert (failed.steps[0].step, failed.steps[0].state) == (Step.FETCH, StepState.FAILED)
+    assert failed.steps[0].reason == "ConnectError: the network request did not go through"
 
 
 def test_posts_without_access_are_asked_again_only_on_request(registry, store):
