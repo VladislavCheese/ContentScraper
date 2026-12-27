@@ -183,6 +183,8 @@ A key point is covered when the answer states its main claim, in any wording and
 
 mistakes: statements in the answer that are factually wrong, each as one short sentence in Russian that names the wrong statement and gives the right one. An omission is not a mistake.
 
+When the request carries a correction, the card was checked against primary sources and the correction says what used to be claimed here and is wrong. An answer that repeats that old claim states a mistake, however close its wording is to a key point: list it in mistakes.
+
 {JUDGEMENT_FORM}""")
 
 STORY_PROMPT, SPOKEN_STORY_PROMPT = _typed_and_spoken(f"""\
@@ -354,10 +356,12 @@ class ClaudeCodeTutor:
             raise TutorError(f"retelling: the model reply does not match the schema: {error}") from error
 
     def judge_answer(self, card: Card, answer: str) -> Judgement:
+        corrected = [f"<correction>\n{card.verification_note}\n</correction>"] if card.verification is Verification.CORRECTED else []
         request = "\n\n".join(
             [
                 _card_for_judging(card),
                 f"<reference_answer>\n{card.answer}\n</reference_answer>",
+                *corrected,
                 f"<answer>\n{answer}\n</answer>",
                 "Check the answer against the key points.",
             ]

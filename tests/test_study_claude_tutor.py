@@ -256,6 +256,21 @@ def test_the_prompts_teach_the_corrected_version_and_name_what_was_said_wrong():
     assert "do not repeat them in disagreements" in REFRESHER_PROMPT
 
 
+def test_the_check_of_an_answer_to_a_corrected_card_knows_what_was_corrected_and_counts_the_old_claim_as_a_mistake(fake_cli):
+    reply = _result({"points": BOTH_BONUS, "bonus": [], "mistakes": [], "comment": ""})
+    fake_cli.will_print(reply, reply)
+    fixed = card("map-3", verification=Verification.CORRECTED, verification_note="The card said eight slots; the source says it depends on the version.")
+    tutor = ClaudeCodeTutor(fake_cli.executable)
+
+    tutor.judge_answer(fixed, "Eight slots.")
+    tutor.judge_answer(card("map-4"), "Eight slots.")
+
+    first, second = fake_cli.calls()
+    assert "<correction>\nThe card said eight slots; the source says it depends on the version.\n</correction>" in first["stdin"]
+    assert "<correction>" not in second["stdin"]
+    assert "An answer that repeats that old claim states a mistake" in ANSWER_PROMPT
+
+
 def test_the_lesson_prompt_asks_for_what_the_owner_asked():
     assert "official documentation, the language specification, an RFC" in LESSON_PROMPT
     assert "are not sources" in LESSON_PROMPT
