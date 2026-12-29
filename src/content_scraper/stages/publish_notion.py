@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import time
 import uuid
@@ -6,6 +7,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date
 from functools import cached_property
+from itertools import count
 
 import httpx
 
@@ -20,6 +22,20 @@ MAX_PAYLOAD_BYTES = 500_000
 MAX_ATTEMPTS = 5
 RETRIED_STATUSES = frozenset({429, 529})
 DROPPED_READ_PAUSE_SECONDS = 5
+DROPPED_WRITE_PAUSE_SECONDS = 10
+MAX_FRUITLESS_PASSES = 5
+MAX_PASSES = 40
+QUERY_PATH_END = "/query"
+
+log = logging.getLogger(__name__)
+
+
+class NotionUnreachable(Exception):
+    pass
+
+
+class OutcomeUnknown(Exception):
+    pass
 
 
 def answered(send: Callable[[], httpx.Response], is_a_read: bool, sleep: Callable[[float], None]) -> httpx.Response:
@@ -32,6 +48,10 @@ def answered(send: Callable[[], httpx.Response], is_a_read: bool, sleep: Callabl
                 raise
             sleep(DROPPED_READ_PAUSE_SECONDS)
             attempt += 1
+
+
+def reads_only(method: str, path: str) -> bool:
+    return method == "GET" or path.endswith(QUERY_PATH_END)
 
 SECTION_TITLE = "Вопросы с собеседований"
 NEW_TOPICS_TITLE = "Новые темы"
@@ -319,6 +339,7 @@ class NotionPublisher:
         self._headers = {"Authorization": f"Bearer {token}", "Notion-Version": API_VERSION}
         self._root_page_id = root_page_id
         self._sleep = sleep
+        self._writes_answered = 0
 
     def topics(self) -> tuple[str, ...]:
         return tuple(self._topic_pages(self._children(self._root_page_id)))
@@ -327,6 +348,28 @@ class NotionPublisher:
         by_topic: dict[str, list[dict]] = {}
         for note in notes:
             by_topic.setdefault(note.topic, []).append(_toggle(note))
+        self._from_what_notion_holds(lambda: self._publish(entry, by_topic))
+
+    def _from_what_notion_holds[Result](self, one_pass: Callable[[], Result]) -> Result:
+        fruitless = 0
+        for started in count(1):
+            answered_before = self._writes_answered
+            try:
+                return one_pass()
+            except OutcomeUnknown as dropped:
+                fruitless = 0 if self._writes_answered > answered_before else fruitless + 1
+                if fruitless == MAX_FRUITLESS_PASSES:
+                    raise NotionUnreachable(
+                        f"Notion did not answer {dropped} and {MAX_FRUITLESS_PASSES} passes in a row wrote nothing"
+                    ) from dropped
+                if started == MAX_PASSES:
+                    raise NotionUnreachable(
+                        f"Notion did not answer {dropped} and the publication was not finished in {MAX_PASSES} passes"
+                    ) from dropped
+                log.warning("Notion did not answer %s: reading again what it holds before writing on", dropped)
+                self._sleep(DROPPED_WRITE_PAUSE_SECONDS)
+
+    def _publish(self, entry: CatalogEntry, by_topic: dict[str, list[dict]]) -> None:
         root = self._children(self._root_page_id)
         pages = self._topic_pages(root)
         for title, page_id in pages.items():
@@ -348,14 +391,24 @@ class NotionPublisher:
     def _call(self, method: str, path: str, body: dict | None = None, params: dict | None = None) -> dict:
         content = None if body is None else _encode(body)
         headers = self._headers if body is None else {**self._headers, "Content-Type": "application/json"}
+        read = reads_only(method, path)
         attempt = 1
         while True:
-            response = answered(
-                lambda: self._http.request(method, f"{API_ROOT}{path}", headers=headers, content=content, params=params),
-                method == "GET",
-                self._sleep,
-            )
+            try:
+                response = answered(
+                    lambda: self._http.request(method, f"{API_ROOT}{path}", headers=headers, content=content, params=params),
+                    read,
+                    self._sleep,
+                )
+            except httpx.TransportError as dropped:
+                if read:
+                    raise NotionUnreachable(
+                        f"Notion did not answer {method} {path} in {MAX_ATTEMPTS} attempts: {type(dropped).__name__}"
+                    ) from dropped
+                raise OutcomeUnknown(f"{method} {path}") from dropped
             if response.status_code == 200:
+                if not read:
+                    self._writes_answered += 1
                 return response.json()
             if response.status_code not in RETRIED_STATUSES or attempt == MAX_ATTEMPTS:
                 raise NotionError(f"{method} {path} -> {response.status_code}: {response.text}")

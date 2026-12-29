@@ -804,14 +804,15 @@ def test_a_read_that_the_network_dropped_is_repeated_and_the_publication_goes_on
     assert len(pauses) == 2
 
 
-def test_a_write_that_the_network_dropped_is_not_sent_twice():
+def test_a_write_that_the_network_dropped_is_not_sent_again_until_the_page_is_read_anew():
     notion = knowledge_base()
     network = DroppedRequests(notion, "PATCH", 1)
     pauses: list[float] = []
     stage = NotionPublisher(httpx.Client(transport=network.transport()), TOKEN, notion.root, sleep=pauses.append)
 
-    with pytest.raises(httpx.ReadTimeout):
-        stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?"),))
+    stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?"),))
 
-    assert network.seen.count("PATCH") == 1
-    assert pauses == []
+    dropped = network.seen.index("PATCH")
+    assert network.seen[dropped + 1] == "GET"
+    assert len(pauses) == 1
+    assert section_of(notion, KOTLIN) == [SECTION, heading("2026-03-10", "alpha"), "toggle: Вопрос?", "  paragraph: Ответ."]

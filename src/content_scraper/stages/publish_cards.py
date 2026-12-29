@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Retired, Stage, Verification
 from content_scraper.stages.publish_notion import (
@@ -14,6 +14,7 @@ from content_scraper.stages.publish_notion import (
     _text_blocks,
     _title,
     _whole,
+    reads_only,
 )
 
 DATABASE_TITLE = "Карточки с собеседований"
@@ -118,7 +119,6 @@ VERIFICATION_VIEW = "Проверка"
 PART_SEPARATOR = " · "
 TITLE_SEPARATOR = " — "
 PRINT_CHARS = 10
-QUERY_PATH_END = "/query"
 
 
 @dataclass(frozen=True)
@@ -229,6 +229,15 @@ def _plain(rich_text: list[dict]) -> str:
     return "".join(item["plain_text"] for item in rich_text)
 
 
+@dataclass
+class _Begun:
+    created: set[str] = field(default_factory=set)
+    updated: set[str] = field(default_factory=set)
+    retired: set[str] = field(default_factory=set)
+    views: set[str] = field(default_factory=set)
+    database: bool = False
+
+
 class CardBasePublisher(NotionPublisher):
     write_requests = 0
     read_requests = 0
@@ -236,49 +245,52 @@ class CardBasePublisher(NotionPublisher):
     def publish(self, cards: Sequence[Card], retired: Sequence[Retired]) -> Published:
         asked = sorted((card for card in cards if card.origin is Origin.INTERVIEW), key=lambda card: card.id)
         wanted = {card.id: (row_properties(card), row_sections(card)) for card in asked}
-        database_id, source_id, database_created = self._database()
-        properties = self._schema(source_id)
-        views_created = self._views(database_id, source_id, properties)
-        rows = self._rows(source_id)
         successors = {entry.id: entry.successor for entry in retired}
-        unknown = sorted(set(rows) - set(wanted) - set(successors))
-        if unknown:
-            raise UnexpectedLayout(f"rows of cards that are neither in the base nor retired: {', '.join(unknown)}")
-        created, updated = [], []
-        for card_id, (values, sections) in wanted.items():
-            prints = {PROPERTIES_PRINT: _print(values)} | {key: _print(blocks) for key, blocks in sections.items()}
-            row = rows.get(card_id)
-            if row is None:
-                rows[card_id] = self._create(source_id, values, sections, prints)
-                created.append(card_id)
-            elif row.prints != prints or row.retired:
-                self._update(row, values, sections, prints)
-                updated.append(card_id)
-        marked = []
-        for card_id, successor in successors.items():
-            row = rows.get(card_id)
-            if row is not None and card_id not in wanted and not (row.retired and row.successor == successor):
-                self._retire(row, successor, rows.get(successor))
-                marked.append(card_id)
+        begun = _Begun()
+        rows = self._from_what_notion_holds(lambda: self._written(wanted, successors, begun))
         return Published(
-            rows=len(rows),
-            created=tuple(created),
-            updated=tuple(updated),
-            retired=tuple(marked),
-            views_created=views_created,
-            database_created=database_created,
+            rows=rows,
+            created=tuple(card_id for card_id in wanted if card_id in begun.created),
+            updated=tuple(card_id for card_id in wanted if card_id in begun.updated - begun.created),
+            retired=tuple(card_id for card_id in successors if card_id in begun.retired),
+            views_created=tuple(name for name in (TOPIC_VIEW, VERIFICATION_VIEW) if name in begun.views),
+            database_created=begun.database,
             write_requests=self.write_requests,
             read_requests=self.read_requests,
         )
 
+    def _written(self, wanted: Mapping[str, tuple[dict, dict[str, list[dict]]]], successors: Mapping[str, str], begun: _Begun) -> int:
+        database_id, source_id = self._database(begun)
+        properties = self._schema(source_id)
+        self._views(database_id, source_id, properties, begun)
+        rows = self._rows(source_id)
+        unknown = sorted(set(rows) - set(wanted) - set(successors))
+        if unknown:
+            raise UnexpectedLayout(f"rows of cards that are neither in the base nor retired: {', '.join(unknown)}")
+        for card_id, (values, sections) in wanted.items():
+            prints = {PROPERTIES_PRINT: _print(values)} | {key: _print(blocks) for key, blocks in sections.items()}
+            row = rows.get(card_id)
+            if row is None:
+                begun.created.add(card_id)
+                rows[card_id] = self._create(source_id, values, sections, prints)
+            elif row.prints != prints or row.retired:
+                begun.updated.add(card_id)
+                self._update(row, values, sections, prints)
+        for card_id, successor in successors.items():
+            row = rows.get(card_id)
+            if row is not None and card_id not in wanted and not (row.retired and row.successor == successor):
+                begun.retired.add(card_id)
+                self._retire(row, successor, rows.get(successor))
+        return len(rows)
+
     def _call(self, method: str, path: str, body: dict | None = None, params: dict | None = None) -> dict:
-        if method == "GET" or path.endswith(QUERY_PATH_END):
+        if reads_only(method, path):
             self.read_requests += 1
         else:
             self.write_requests += 1
         return super()._call(method, path, body, params)
 
-    def _database(self) -> tuple[str, str, bool]:
+    def _database(self, begun: _Begun) -> tuple[str, str]:
         found = [
             block
             for block in self._children(self._root_page_id)
@@ -292,6 +304,7 @@ class CardBasePublisher(NotionPublisher):
                 raise UnexpectedLayout(f"database {DATABASE_TITLE!r} exists but this integration did not create it")
             database = self._call("GET", f"/databases/{block['id']}")
         else:
+            begun.database = True
             database = self._call(
                 "POST",
                 "/databases",
@@ -305,7 +318,7 @@ class CardBasePublisher(NotionPublisher):
         sources = database["data_sources"]
         if len(sources) != 1:
             raise UnexpectedLayout(f"database {DATABASE_TITLE!r} has {len(sources)} data sources, expected one")
-        return database["id"], sources[0]["id"], not found
+        return database["id"], sources[0]["id"]
 
     def _schema(self, source_id: str) -> dict[str, dict]:
         properties = self._call("GET", f"/data_sources/{source_id}")["properties"]
@@ -315,7 +328,7 @@ class CardBasePublisher(NotionPublisher):
                 raise UnexpectedLayout(f"database {DATABASE_TITLE!r} has no {kind} property {name!r}")
         return properties
 
-    def _views(self, database_id: str, source_id: str, properties: dict[str, dict]) -> tuple[str, ...]:
+    def _views(self, database_id: str, source_id: str, properties: dict[str, dict], begun: _Begun) -> None:
         names = set()
         params = {"database_id": database_id, "page_size": str(MAX_ARRAY_ITEMS)}
         while True:
@@ -336,9 +349,9 @@ class CardBasePublisher(NotionPublisher):
             },
             VERIFICATION_VIEW: {"type": "board", "configuration": {"type": "board", "group_by": grouped(VERIFICATION)}},
         }
-        created = []
         for name, view in wanted.items():
             if name not in names:
+                begun.views.add(name)
                 self._call(
                     "POST",
                     "/views",
@@ -350,8 +363,6 @@ class CardBasePublisher(NotionPublisher):
                         **view,
                     },
                 )
-                created.append(name)
-        return tuple(created)
 
     def _rows(self, source_id: str) -> dict[str, _Row]:
         rows: dict[str, _Row] = {}

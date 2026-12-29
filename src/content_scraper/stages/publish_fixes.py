@@ -12,6 +12,7 @@ from content_scraper.stages.publish_notion import (
     _items,
     _title,
     _whole,
+    reads_only,
 )
 
 PAGE_TITLE = "Правки к моим заметкам"
@@ -35,7 +36,6 @@ REMOVE_FROM_THE_NOTE = "В заметке лишнее"
 REMOVED = ": «{old}»"
 SOURCE = "Источник: "
 ITEMS_PER_REQUEST = 40
-QUERY_PATH_END = "/query"
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,7 @@ class NoteFixesPublisher(NotionPublisher):
         )
 
     def _call(self, method: str, path: str, body: dict | None = None, params: dict | None = None) -> dict:
-        if method == "GET" or path.endswith(QUERY_PATH_END):
+        if reads_only(method, path):
             self.read_requests += 1
         else:
             self.write_requests += 1
