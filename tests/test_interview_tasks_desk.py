@@ -113,3 +113,13 @@ def test_the_report_and_the_answer_follow_whichever_finished_last(tmp_path):
     list(desk.handle("A hash table with buckets of eight entries."))
     assert "Разбор задачи" not in said(desk, "/report")[0]
     assert "Укажи номер вопроса" in said(desk, "/answer")[0]
+
+
+def test_a_change_of_kind_drops_the_choice_of_a_task_of_the_other_kind_and_says_so(tmp_path):
+    desk = desk_with_tasks(tmp_path, ScriptedTaskModel([]))
+    said(desk, "/kind coding", "/task lc-0001")
+    assert said(desk, "/kind coding") == ["Настройки: live coding по задачам из записей; задача: lc-0001; вид: любой; язык кода: любой; время: как в записи; голос: off"]
+    changed = said(desk, "/kind sysdesign")
+    assert changed[0] == "Задача lc-0001 — не по system design, её выбор сброшен: /task — выбрать другую."
+    assert "задача: любая" in changed[1]
+    assert said(desk, "/begin")[0].endswith("Подходящих задач: 1.")

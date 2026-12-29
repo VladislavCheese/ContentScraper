@@ -40,6 +40,7 @@ TASK_KIND_NAMES = {
     TaskKind.SYSDESIGN: "system design по задачам из записей",
 }
 TASK_KINDS = frozenset(kind.value for kind in TaskKind)
+TASK_KIND_SHORT = {TaskKind.CODING: "с кодом", TaskKind.SYSDESIGN: "по system design"}
 ANY = "any"
 AS_RECORDED = "recorded"
 COMMANDS = """\
@@ -371,6 +372,12 @@ class Desk:
         self._store.set_setting("kind", argument)
         self._store.set_setting("topics", "[]")
         self._store.set_setting("subtopic", "")
+        chosen = self._setting("task")
+        if argument in TASK_KINDS and chosen and self._tasks.available():
+            belongs_to = self._tasks.kind_of_task(chosen)
+            if belongs_to is not None and belongs_to.value != argument:
+                self._store.set_setting("task", "")
+                yield Out(f"Задача {chosen} — не {TASK_KIND_SHORT[TaskKind(argument)]}, её выбор сброшен: /task — выбрать другую.")
         yield self._changed()
 
     def _set_language(self, argument: str) -> Iterator[Out]:

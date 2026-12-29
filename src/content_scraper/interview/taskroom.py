@@ -243,6 +243,10 @@ class TaskRoom:
         files = reference_files(task, self._home)
         yield Out(render_reference(task, self._home, files), files=files, in_the_chat=render_reference(task, self._home, None))
 
+    def kind_of_task(self, task_id: str) -> TaskKind | None:
+        task = task_by_id(self._file()).get(task_id)
+        return None if task is None else kind_of(task)
+
     def _file(self) -> TaskFile:
         return load_tasks(self._home / TASKS_FILE)
 
