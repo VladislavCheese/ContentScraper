@@ -356,8 +356,11 @@ class Desk:
     def _story(self, argument: str) -> Iterator[Out]:
         yield from self._classroom.hear(REWRITE_STORY_COMMAND, spoken=False)
 
+    def settings_text(self) -> str:
+        return f"Настройки: {self._settings_line()}"
+
     def _changed(self) -> Out:
-        return Out(f"Настройки: {self._settings_line()}")
+        return Out(self.settings_text())
 
     def _set_kind(self, argument: str) -> Iterator[Out]:
         if (busy := self._busy()) is not None:

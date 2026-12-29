@@ -88,3 +88,19 @@ def test_in_the_bot_a_refused_setting_leaves_the_previous_one(tmp_path):
     assert said(desk, "/task sd-0001") == ["Задача sd-0001 — не с кодом. С кодом: lc-0001, lc-0002."]
     assert said(desk, "/code cobol") == ["Задач на cobol в банке нет. Языки кода: Go."]
     assert "задача: lc-0001; вид: любой; язык кода: go" in said(desk, "/voice off")[-1]
+
+
+def test_the_dialogue_shows_settings_once_and_after_a_change_and_the_log_goes_to_a_file(monkeypatch, capsys, tmp_path):
+    desk = desk_over(tmp_path, (map_card(), GOROUTINE), one_question())
+
+    code, out, err = launched(
+        monkeypatch, capsys, tmp_path, desk, *INTERVIEW, "--questions", "1", "--topic", "Go", typed="/voice off\nIt is a hash table.\n"
+    )
+
+    assert code == 0
+    settings = [line for line in out.splitlines() if line.startswith("Настройки: ")]
+    assert settings == ["Настройки: техническое по темам; темы: Go; вопросов: 1; язык: en; голос: off"] * 2
+    assert out.index(settings[0]) < out.index("Tell me, How is a map implemented in Go?")
+    assert "[ход:" not in out and " INFO " not in out and err == ""
+    log = (tmp_path / "interview" / "local.log").read_text(encoding="utf-8")
+    assert log.count("turn: recognition") == 3

@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import itertools
 import logging
 import os
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -86,9 +87,31 @@ def build_desk(args: argparse.Namespace) -> Desk:
     )
 
 
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOCAL_LOG = "local.log"
+
+logger = logging.getLogger(__name__)
+
+
 def set_up_logging() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+@contextlib.contextmanager
+def log_kept_out_of_the_dialogue(data_directory: Path) -> Iterator[None]:
+    log = database_path(data_directory).parent / LOCAL_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(log, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        with contextlib.redirect_stderr(handler.stream):
+            yield
+    finally:
+        root.removeHandler(handler)
+        handler.close()
 
 
 def run_bot(args: argparse.Namespace) -> None:
@@ -144,21 +167,28 @@ def study_commands(args: argparse.Namespace) -> list[str]:
 
 
 def run_local(args: argparse.Namespace, lines: Iterable[str]) -> None:
-    if args.mode == "study":
-        converse(build_desk(args), Ear(MlxWhisper), Voice(), study_commands(args), "/study", lines, print)
-    else:
-        converse(build_desk(args), Ear(MlxWhisper), Voice(), settings_commands(args), "/begin", lines, print)
+    with log_kept_out_of_the_dialogue(args.data_dir):
+        if args.mode == "study":
+            converse(build_desk(args), Ear(MlxWhisper), Voice(), study_commands(args), "/study", lines, print)
+        else:
+            converse(build_desk(args), Ear(MlxWhisper), Voice(), settings_commands(args), "/begin", lines, print)
 
 
 def converse(
     desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], first: str, lines: Iterable[str], show: Callable[[str], None]
 ) -> None:
     desk.notices_to(show)
+    settings_changed = False
     for command in settings:
         for out in desk.handle(command):
             if out.refused:
                 raise Refused(out.text)
-            show(out.text)
+            if out.text == desk.settings_text():
+                settings_changed = True
+            else:
+                show(out.text)
+    if settings_changed:
+        show(desk.settings_text())
     with tempfile.TemporaryDirectory() as scratch:
         spoken_reply = Path(scratch) / "reply.ogg"
         for typed, line in enumerate(itertools.chain([first], lines)):
@@ -190,10 +220,7 @@ def converse(
             except (ModelFailed, SpeechError, TutorError) as error:
                 show(f"Не получилось, ход не засчитан: {error}")
             finished = time.monotonic()
-            show(
-                f"[ход: распознавание {heard - started:.1f} с, модель {finished - heard - spoke:.1f} с, "
-                f"голосовой ответ {spoke:.1f} с]\n"
-            )
+            logger.info("turn: recognition %.1f s, model %.1f s, voice reply %.1f s", heard - started, finished - heard - spoke, spoke)
 
 
 def run_check(data_directory: Path, surroundings: Surroundings, show: Callable[[str], None]) -> int:
@@ -240,7 +267,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("an interview over cards needs --language and one of --questions and --minutes")
     if args.mode == "local" and args.kind in TASK_KINDS and args.questions is not None:
         parser.error("a task is as long as its recording or as --minutes says, --questions does not apply")
-    set_up_logging()
+    if args.mode in ("bot", "check"):
+        set_up_logging()
+    else:
+        logging.getLogger().setLevel(logging.INFO)
+        logging.getLogger("httpx").setLevel(logging.WARNING)
     os.environ.setdefault(HUB_OFFLINE_VARIABLE, "1")
     try:
         if args.mode == "check":
