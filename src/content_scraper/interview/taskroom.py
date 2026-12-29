@@ -248,6 +248,11 @@ class TaskRoom:
         task = task_by_id(self._file()).get(task_id)
         return None if task is None else kind_of(task)
 
+    def open_question(self) -> Iterator[Out]:
+        state = self._opened()[0]
+        asked = next(said for said in reversed(state.said) if said.role is Role.INTERVIEWER and said.move in ASKS)
+        yield Out(asked.text, spoken_in=state.language)
+
     def why_not(self, setting: str, value: str, kind: TaskKind | None) -> str | None:
         tasks = task_by_id(self._file())
         if setting == "task":

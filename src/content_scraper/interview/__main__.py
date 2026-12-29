@@ -174,10 +174,7 @@ def run_local(args: argparse.Namespace, lines: Iterable[str]) -> None:
             converse(build_desk(args), Ear(MlxWhisper), Voice(), settings_commands(args), "/begin", lines, print)
 
 
-def converse(
-    desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], first: str, lines: Iterable[str], show: Callable[[str], None]
-) -> None:
-    desk.notices_to(show)
+def set_up(desk: Desk, settings: Iterable[str], show: Callable[[str], None]) -> None:
     settings_changed = False
     for command in settings:
         for out in desk.handle(command):
@@ -189,9 +186,20 @@ def converse(
                 show(out.text)
     if settings_changed:
         show(desk.settings_text())
+
+
+def converse(
+    desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], first: str, lines: Iterable[str], show: Callable[[str], None]
+) -> None:
+    desk.notices_to(show)
+    open_already = list(desk.continued())
+    for out in open_already:
+        show(out.text)
+    if not open_already:
+        set_up(desk, settings, show)
     with tempfile.TemporaryDirectory() as scratch:
         spoken_reply = Path(scratch) / "reply.ogg"
-        for typed, line in enumerate(itertools.chain([first], lines)):
+        for typed, line in enumerate(itertools.chain([] if open_already else [first], lines), start=1 if open_already else 0):
             line = line.strip()
             if not line:
                 continue

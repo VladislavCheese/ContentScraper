@@ -104,3 +104,42 @@ def test_the_dialogue_shows_settings_once_and_after_a_change_and_the_log_goes_to
     assert "[ход:" not in out and " INFO " not in out and err == ""
     log = (tmp_path / "interview" / "local.log").read_text(encoding="utf-8")
     assert log.count("turn: recognition") == 3
+
+
+def test_after_a_break_the_command_says_once_that_the_interview_continues_and_repeats_the_open_question(monkeypatch, capsys, tmp_path):
+    model = one_question()
+    options = (*INTERVIEW, "--questions", "1", "--topic", "Go")
+    launched(monkeypatch, capsys, tmp_path, desk_over(tmp_path, (map_card(), GOROUTINE), model), *options)
+
+    again = desk_over(tmp_path, (map_card(), GOROUTINE), model)
+    code, out, err = launched(monkeypatch, capsys, tmp_path, again, *options, typed="It is a hash table.\n")
+
+    assert code == 0
+    assert "Сначала закончи" not in out and "Настройки" not in out
+    assert out.startswith("Интервью не закончено, продолжаем его. Закончить: /end.\nTell me, How is a map implemented in Go?\n")
+    assert out.count("Tell me, How is a map implemented in Go?") == 1
+    assert "Interview debrief" in out and again.listening() is None
+
+
+def test_after_a_break_an_open_task_is_continued_whatever_the_command_asked_for(monkeypatch, capsys, tmp_path):
+    model = ScriptedTaskModel([])
+    launched(monkeypatch, capsys, tmp_path, desk_with_tasks(tmp_path, model), "local", "--kind", "coding", "--task", "lc-0002")
+
+    again = desk_with_tasks(tmp_path, model)
+    code, out, err = launched(monkeypatch, capsys, tmp_path, again, *INTERVIEW, "--questions", "1")
+
+    assert code == 0
+    assert out == "Задача не закончена, продолжаем её. Сдать: /submit, закончить: /end.\nWhat will this program print?\n"
+    assert again.listening() is not None
+
+
+def test_after_a_break_the_study_step_is_shown_again_once(monkeypatch, capsys, tmp_path):
+    tutor = ScriptedTutor()
+    launched(monkeypatch, capsys, tmp_path, desk_over(tmp_path, (map_card(),), one_question(), tutor=tutor), "study", "--learn", "1")
+
+    again = desk_over(tmp_path, (map_card(),), one_question(), tutor=tutor)
+    code, out, err = launched(monkeypatch, capsys, tmp_path, again, "study", "--learn", "1")
+
+    assert code == 0
+    assert out.count("Урок: Go · Runtime") == 1 and "Сначала закончи" not in out
+    assert len(tutor.lessons_written) == 1

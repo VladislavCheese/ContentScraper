@@ -356,6 +356,16 @@ class Desk:
     def _story(self, argument: str) -> Iterator[Out]:
         yield from self._classroom.hear(REWRITE_STORY_COMMAND, spoken=False)
 
+    def continued(self) -> Iterator[Out]:
+        if self._interview is not None:
+            yield Out("Интервью не закончено, продолжаем его. Закончить: /end.")
+            yield Out(self._interview.listening_to(), spoken_in=self._interview.state.plan.language)
+        elif self._tasks.active():
+            yield Out("Задача не закончена, продолжаем её. Сдать: /submit, закончить: /end.")
+            yield from self._tasks.open_question()
+        elif self._classroom.active():
+            yield from self._classroom.start()
+
     def settings_text(self) -> str:
         return f"Настройки: {self._settings_line()}"
 
