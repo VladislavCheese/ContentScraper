@@ -13,15 +13,21 @@ from content_scraper.interview.records import (
     ItemVerdict,
     KeyPointResult,
     Move,
+    NothingToJudge,
     QuestionResult,
     SessionState,
+    SpokenLength,
     StanceDelivery,
+    StanceTold,
     StoryDelivery,
+    StoryTold,
     Verdict,
 )
 from content_scraper.interview.selection import PERSONAL_KINDS
 
 PASSED_FROM_SHARE = 0.8
+SHORT_UNDER_WORDS = 40
+LONG_OVER_WORDS = 350
 PARTIAL_FROM_SHARE = 0.5
 COMMON_MISTAKE_COSTS = 0.25
 VERDICT_FROM_SCORE = ((0.8, Verdict.HIRE), (0.65, Verdict.LEAN_HIRE), (0.45, Verdict.LEAN_NO), (0.0, Verdict.NO))
@@ -84,6 +90,7 @@ def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict, owner
         raise ModelBrokeContract(f"question {position + 1}: the difference from the written story is told exactly when there is a story")
     if (verdict.delivery is not None) != (card.kind in PERSONAL_KINDS):
         raise ModelBrokeContract(f"question {position + 1}: delivery is judged for behavioural and experience questions only")
+    answer = _answer_text(asked)
     mistake = verdict.fell_into_common_mistake
     if mistake and card.common_mistake is None:
         raise ModelBrokeContract(f"question {position + 1}: a common mistake is marked and the card names none")
@@ -92,7 +99,7 @@ def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict, owner
         card_id=card.id,
         fingerprint=asked.fingerprint,
         question=card.question,
-        answer_text=_answer_text(asked),
+        answer_text=answer,
         spoken=answered_aloud(asked),
         key_points=tuple(
             KeyPointResult(text=point, covered=covered) for point, covered in zip(card.key_points, verdict.key_points)
@@ -103,7 +110,7 @@ def _judged(position: int, asked: Asked, card: Card, verdict: ItemVerdict, owner
         fell_into_common_mistake=mistake,
         grade=grade(verdict.key_points, mistake),
         remark=verdict.remark.strip(),
-        delivery=verdict.delivery,
+        delivery=_delivery(verdict.delivery, answer),
         story_difference=difference or None,
     )
 
@@ -174,7 +181,24 @@ def _fitted(
     )
 
 
-def _delivery_line(delivery: StoryDelivery | StanceDelivery, language: str) -> str:
+def words_in(answer: str) -> int:
+    return len(answer.split())
+
+
+def spoken_length(words: int) -> SpokenLength:
+    if words < SHORT_UNDER_WORDS:
+        return SpokenLength.SHORT
+    return SpokenLength.LONG if words > LONG_OVER_WORDS else SpokenLength.FINE
+
+
+def _delivery(told: StoryTold | StanceTold | NothingToJudge | None, answer: str) -> StoryDelivery | StanceDelivery | None:
+    if told is None or isinstance(told, NothingToJudge):
+        return None
+    counted = StoryDelivery if isinstance(told, StoryTold) else StanceDelivery
+    return counted(**told.model_dump(), length=spoken_length(words_in(answer)))
+
+
+def _delivery_line(delivery: StoryDelivery | StanceDelivery, answer: str, language: str) -> str:
     phrases = PHRASES[language]
     if isinstance(delivery, StoryDelivery):
         missing = [name for part, name in phrases.structure_parts.items() if not getattr(delivery, part)]
@@ -184,7 +208,8 @@ def _delivery_line(delivery: StoryDelivery | StanceDelivery, language: str) -> s
     else:
         missing = [name for part, name in phrases.stance_parts.items() if not getattr(delivery, part)]
         parts = [f"{phrases.stance_missing}: {', '.join(missing)}" if missing else phrases.stance_complete]
-    parts.append(phrases.lengths[delivery.length])
+    words = words_in(answer)
+    parts.append(f"{phrases.words_in_the_answer}: {words}, {phrases.lengths[spoken_length(words)]}")
     line = f"{phrases.delivery}: {'; '.join(parts)}."
     return f"{line} {delivery.remark.strip()}" if delivery.remark.strip() else line
 
@@ -219,7 +244,7 @@ def render_report(assessment: Assessment, cards: Mapping[str, Card]) -> str:
         if result.remark:
             lines.append(result.remark)
         if result.delivery is not None:
-            lines.append(_delivery_line(result.delivery, assessment.language))
+            lines.append(_delivery_line(result.delivery, result.answer_text, assessment.language))
         if result.story_difference is not None:
             lines.append(f"{phrases.story_difference}: {result.story_difference}")
         if result.grade is not Grade.SKIPPED and _corrected(cards.get(result.card_id)):

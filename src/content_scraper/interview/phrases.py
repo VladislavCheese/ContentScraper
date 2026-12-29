@@ -27,6 +27,7 @@ class Phrases:
     stance_missing: str
     stance_complete: str
     lengths: dict[str, str]
+    words_in_the_answer: str
     study: str
     nothing_to_study: str
     reference_hint: str
@@ -71,6 +72,7 @@ PHRASES = {
         stance_missing="в ответе не хватает",
         stance_complete="отвечено прямо, с причинами и конкретикой",
         lengths={"short": "слишком коротко", "fine": "длина в норме", "long": "слишком длинно"},
+        words_in_the_answer="слов в ответе",
         study="Повторить",
         nothing_to_study="Повторять нечего: все ответы засчитаны.",
         reference_hint="Эталонный ответ на вопрос: /answer и его номер.",
@@ -116,6 +118,7 @@ PHRASES = {
         stance_missing="the answer lacks",
         stance_complete="direct, with reasons and specifics",
         lengths={"short": "too short", "fine": "length is fine", "long": "too long"},
+        words_in_the_answer="words in the answer",
         study="To study",
         nothing_to_study="Nothing to study: every answer was accepted.",
         reference_hint="Reference answer to a question: /answer and its number.",

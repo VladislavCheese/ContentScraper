@@ -110,8 +110,10 @@ def fitting(request: TaskAssessRequest, outcome: Outcome = Outcome.PARTLY, alrea
     )
 
 
-def turn(intent: Intent, record: tuple[int, ...] = (), assumption: str | None = None, covered: tuple[int, ...] = ()) -> TaskTurnReply:
-    return TaskTurnReply(intent=intent, record=record, assumption=assumption, covered=covered)
+def turn(
+    intent: Intent, record: tuple[int, ...] = (), assumption: str | None = None, covered: tuple[int, ...] = (), declined: tuple[int, ...] = ()
+) -> TaskTurnReply:
+    return TaskTurnReply(intent=intent, record=record, assumption=assumption, covered=covered, declined=declined)
 
 
 def working(covered: tuple[int, ...] = ()) -> TaskTurnReply:

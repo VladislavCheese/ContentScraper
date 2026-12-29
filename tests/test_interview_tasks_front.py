@@ -95,9 +95,9 @@ def args(**given):
 
 
 def test_the_command_line_of_a_task_sets_the_choice_and_the_time():
-    assert settings_commands(args()) == ["/kind coding", "/task any", "/form any", "/code any", "/time recorded", "/voice off"]
+    assert settings_commands(args()) == ["/task any", "/kind coding", "/task any", "/form any", "/code any", "/time recorded", "/voice off"]
     chosen = args(kind="sysdesign", task="sd-0003", minutes=10, voice=True)
-    assert settings_commands(chosen) == ["/kind sysdesign", "/task sd-0003", "/form any", "/code any", "/time 10", "/voice on"]
+    assert settings_commands(chosen) == ["/task any", "/kind sysdesign", "/task sd-0003", "/form any", "/code any", "/time 10", "/voice on"]
 
 
 def test_the_command_line_tells_task_options_from_interview_options(tmp_path, capsys):

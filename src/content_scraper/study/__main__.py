@@ -61,6 +61,8 @@ def main(
             state.choose_topics(topic_choices(cards, [ALL_TOPICS] if args.all else args.topics))
             say(report.topics_list(cards, state.all(), state.chosen_topics()))
         elif args.command == "limit":
+            if args.new_per_day < 0:
+                raise StudyCommandError(f"Лимит новых карточек в день — целое число от нуля, а не {args.new_per_day}. Сейчас: {state.new_per_day()}.")
             state.set_new_per_day(args.new_per_day)
             say(f"Новых карточек в день: {state.new_per_day()}.")
         elif args.command == "queue":

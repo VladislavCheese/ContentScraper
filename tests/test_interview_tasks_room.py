@@ -311,9 +311,29 @@ def test_the_interviewer_skips_what_the_candidate_covered_and_asks_the_next_ques
     report = ending[-1]
     assert f"сам — What happens when two couriers pick one cell? Проверялось: {PROBES[0]}" in report
     assert f"после вопроса — How many cells does one locker need? Проверялось: {PROBES[1]}" in report
-    assert "сам: 1, после вопроса: 1, не дошли: 0" in report
+    assert "сам: 1, после вопроса: 1, сказал, что не знает: 0, не дошли: 0" in report
     assert "- q-0001 — How is a unique constraint enforced?" in report
     assert [section.name for section in model.assess_requests[0].rubric.sections] == ["phases", "criticism", "numbers", "evaluated", "unasked"]
+
+
+def test_a_question_the_candidate_already_said_they_cannot_answer_is_not_asked_and_counts_as_not_covered(tmp_path):
+    model = ScriptedTaskModel([turn(Intent.WORKING, declined=(0,)), turn(Intent.STUCK), answered()])
+    room, _ = begun(tmp_path, [lockers()], model, DESIGN)
+    assert texts(room.hear("I do not know what happens when two couriers race.", spoken=True)) == [EN.go_on]
+    assert [question.number for question in model.turn_requests[0].steering] == [0, 1]
+    assert texts(room.hear("What next?", spoken=True)) == ["How many cells does one locker need?"]
+    assert [question.number for question in model.turn_requests[1].steering] == [1]
+    report = texts(room.hear("About forty.", spoken=True))[-1]
+    assert f"сказал, что не знает — What happens when two couriers pick one cell? Проверялось: {PROBES[0]}" in report
+    assert "сам: 0, после вопроса: 1, сказал, что не знает: 1, не дошли: 0" in report
+    assert f"It probed: {PROBES[0]} The candidate: said they could not answer it, so it was not asked." in "\n".join(model.assess_requests[0].reference)
+
+
+def test_a_reply_that_names_one_question_both_answered_and_declined_is_sent_back(tmp_path):
+    model = ScriptedTaskModel([turn(Intent.WORKING, covered=(0,), declined=(0,)), working(covered=(0,))])
+    room, _ = begun(tmp_path, [lockers()], model, DESIGN)
+    list(room.hear("Two couriers race, so I take a unique index.", spoken=True))
+    assert model.turn_requests[1].rejected_because == "steering questions [0] are named both answered and declined"
 
 
 def test_a_stalled_candidate_gets_the_next_steering_question(tmp_path):
@@ -400,3 +420,18 @@ def test_what_the_statement_already_says_is_neither_counted_nor_listed_as_not_as
     assert "No third-party packages." not in report.split("Уточнений из записи")[1]
     assert "Example. Given" not in report
     assert "remark on unasked" not in report
+
+
+def test_an_assumption_of_whoever_composed_the_task_is_never_listed_as_a_clarification_from_the_recording(tmp_path):
+    task = reading()
+    sufficiency = task.validation.sufficiency.model_copy(update={"assumptions": ("The text never says. I assumed the slice fits in memory.",)})
+    task = task.model_copy(update={"validation": task.validation.model_copy(update={"sufficiency": sufficiency})})
+    model = ScriptedTaskModel([asks(4), asks(1), answered()], debriefs=[lambda request: fitting(request, already_given=())])
+    room, _ = begun(tmp_path, [task], model)
+    assert texts(room.hear("Does it fit in memory?", spoken=False)) == ["The text never says. I assumed the slice fits in memory."]
+    list(room.hear("May the slice be nil?", spoken=False))
+    report = texts(room.hear("It prints zero.", spoken=False))[-1]
+    unasked = model.assess_requests[0].rubric.sections[-1]
+    assert not any("assumed" in item.text for item in unasked.items) and len(unasked.items) == 3
+    assert "Уточнений из записи, которых нет в условии: спрошено 1 из 4." in report
+    assert "I assumed" not in report.split("Уточнений из записи")[1]

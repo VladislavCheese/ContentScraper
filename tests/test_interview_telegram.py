@@ -443,7 +443,8 @@ def test_local_mode_asks_before_it_reads_the_next_line_and_takes_typed_and_recor
     assert [language for _, language in voice.spoken] == ["en", "en", "en"]
     assert any(line.startswith("Interview debrief") for line in shown)
     assert any(line.startswith("Question 2. What is a goroutine?") for line in shown)
-    assert sum(line.startswith("[ход:") for line in shown) == 4
+    assert not any(line.startswith("[ход:") for line in shown)
+    assert sum(line.startswith("Настройки: ") for line in shown) == 1
 
 
 def test_a_lesson_is_split_between_paragraphs_and_never_inside_a_code_block():

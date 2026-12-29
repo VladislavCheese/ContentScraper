@@ -21,6 +21,7 @@ class Out:
     choices: tuple[str, ...] = ()
     files: tuple[Path, ...] = ()
     in_the_chat: str | None = None
+    refused: bool = False
 
 
 @dataclass(frozen=True)
@@ -137,24 +138,37 @@ class SpokenLength(StrEnum):
     LONG = "long"
 
 
-class StoryDelivery(_Frozen):
+class StoryTold(_Frozen):
     form: Literal["story"]
     situation: bool
     task: bool
     action: bool
     result: bool
     concrete_result: bool
-    length: SpokenLength
     remark: str
 
 
-class StanceDelivery(_Frozen):
+class StanceTold(_Frozen):
     form: Literal["stance"]
     direct: bool
     reasons: bool
     concrete: bool
-    length: SpokenLength
     remark: str
+
+
+class NothingToJudge(_Frozen):
+    form: Literal["plain"]
+
+
+Told = Annotated[StoryTold | StanceTold | NothingToJudge, Field(discriminator="form")]
+
+
+class StoryDelivery(StoryTold):
+    length: SpokenLength
+
+
+class StanceDelivery(StanceTold):
+    length: SpokenLength
 
 
 Delivery = Annotated[StoryDelivery | StanceDelivery, Field(discriminator="form")]
@@ -166,7 +180,7 @@ class ItemVerdict(_Frozen):
     bonus_points: tuple[bool, ...]
     fell_into_common_mistake: bool
     remark: str
-    delivery: Delivery | None
+    delivery: Told | None
     story_difference: str | None
 
 

@@ -22,6 +22,7 @@ from content_scraper.study.state import (
     CardState,
     LearnerState,
     ReviewEntry,
+    Stage,
     Step,
     SyncReport,
     bonus_results,
@@ -290,6 +291,7 @@ class StudyEngine:
                 said = []
             self._notify(texts.WRITING_REFRESHER if form is LessonForm.REFRESHER else texts.WRITING_LESSON)
             taught = self._write(cards, form)
+        cards = self._within_the_daily_limit(cards)
         for card in cards:
             self._lessons_seen[card.id] += 1
         if form is LessonForm.REFRESHER:
@@ -306,6 +308,17 @@ class StudyEngine:
             LESSON_LANGUAGE,
             _speech_hints(cards, taught.text),
         )
+
+    def _within_the_daily_limit(self, cards: Sequence[Card]) -> tuple[Card, ...]:
+        room = self.new_left_today()
+        taken: list[Card] = []
+        for card in cards:
+            if self._state.get(card.id).stage is Stage.NEW:
+                if room == 0:
+                    continue
+                room -= 1
+            taken.append(card)
+        return tuple(taken)
 
     def _form(self, card: Card) -> LessonForm:
         if card.origin is Origin.OWNER_NOTE and not self._state.get(card.id).back_to_lesson:

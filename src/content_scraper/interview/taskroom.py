@@ -40,6 +40,7 @@ from content_scraper.tasks.contract import TASKS_FILE, CodingForm, CodingTask, D
 from content_scraper.tasks.diagram import Page, TextBlock, drawio, mermaid
 
 TASKS_DIRECTORY = "tasks"
+KIND_SHORT = {TaskKind.CODING: "с кодом", TaskKind.SYSDESIGN: "по system design"}
 WORK_DIRECTORY = "work"
 DESIGN_DRAWING = "design.drawio"
 MY_PAGE = "Моё решение"
@@ -247,6 +248,25 @@ class TaskRoom:
         task = task_by_id(self._file()).get(task_id)
         return None if task is None else kind_of(task)
 
+    def open_question(self) -> Iterator[Out]:
+        state = self._opened()[0]
+        asked = next(said for said in reversed(state.said) if said.role is Role.INTERVIEWER and said.move in ASKS)
+        yield Out(asked.text, spoken_in=state.language)
+
+    def why_not(self, setting: str, value: str, kind: TaskKind | None) -> str | None:
+        tasks = task_by_id(self._file())
+        if setting == "task":
+            if value not in tasks:
+                return f"Задачи {value} в банке нет. Есть: {', '.join(sorted(tasks))}."
+            if kind is not None and kind_of(tasks[value]) is not kind:
+                same_kind = sorted(task_id for task_id, task in tasks.items() if kind_of(task) is kind)
+                return f"Задача {value} — не {KIND_SHORT[kind]}. {KIND_SHORT[kind].capitalize()}: {', '.join(same_kind)}."
+        if setting == "code":
+            languages = sorted({task.programming_language for task in tasks.values() if isinstance(task, CodingTask)})
+            if value.casefold() not in {language.casefold() for language in languages}:
+                return f"Задач на {value} в банке нет. Языки кода: {', '.join(languages)}."
+        return None
+
     def _file(self) -> TaskFile:
         return load_tasks(self._home / TASKS_FILE)
 
@@ -351,8 +371,8 @@ class TaskRoom:
     def _steering_left(self, state: TaskSessionState, task: Task) -> list[int]:
         if not isinstance(task, DesignTask):
             return []
-        done = {*state.steering_prompted, *state.steering_alone}
-        return [number for number in range(len(task.steering)) if number not in done]
+        settled = {*state.steering_prompted, *state.steering_alone, *state.steering_declined}
+        return [number for number in range(len(task.steering)) if number not in settled]
 
     def _request(self, state: TaskSessionState, task: Task, rejected_because: str | None) -> TaskTurnRequest:
         steering = task.steering if isinstance(task, DesignTask) else ()
@@ -389,6 +409,7 @@ class TaskRoom:
         phrases = TASK_PHRASES[state.language]
         entries = self._entries(state, task)
         state.steering_alone.extend(number for number in reply.covered if number not in state.steering_alone)
+        state.steering_declined.extend(number for number in reply.declined if number not in state.steering_declined)
         if reply.intent is Intent.ASKS and reply.record:
             state.told.extend(number for number in reply.record if number not in state.told)
             yield self._say(state, Move.FROM_RECORD, "\n".join(entries[number].for_candidate for number in reply.record))
@@ -435,7 +456,7 @@ class TaskRoom:
     def _behind(self, state: TaskSessionState, task: DesignTask, now: datetime) -> bool:
         if not task.steering:
             return False
-        done = len({*state.steering_prompted, *state.steering_alone}) / len(task.steering)
+        done = len({*state.steering_prompted, *state.steering_alone, *state.steering_declined}) / len(task.steering)
         elapsed = (now - state.started_at) / (state.deadline - state.started_at)
         return done + PACE_SLACK < elapsed
 
@@ -507,4 +528,8 @@ def _misfit(reply: TaskTurnReply, request: TaskTurnRequest) -> str | None:
         return "a question the record does not answer needs the assumption left to the candidate, in one line"
     if not set(reply.covered) <= offered:
         return f"steering questions {sorted(set(reply.covered) - offered)} were not offered"
+    if not set(reply.declined) <= offered:
+        return f"steering questions {sorted(set(reply.declined) - offered)} were not offered"
+    if set(reply.covered) & set(reply.declined):
+        return f"steering questions {sorted(set(reply.covered) & set(reply.declined))} are named both answered and declined"
     return None

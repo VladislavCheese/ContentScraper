@@ -134,7 +134,7 @@ def test_a_lesson_is_written_with_web_tools_and_keeps_only_pages_it_opened(fake_
         Source(title="The Go Programming Language Specification", url=f"{SPEC}#Map_types"),
         Source(title="Go maps in action", url=BLOG),
     )
-    assert draft.disagreements == ("Карточка 1 говорит одно, спецификация другое.",)
+    assert draft.disagreements == (f"Карточка «{MAP_CARD.question}» говорит одно, спецификация другое.",)
     (call,) = fake_cli.calls()
     arguments = call["arguments"]
     assert _option(arguments, "--tools") == "WebSearch,WebFetch"
@@ -158,7 +158,7 @@ def test_a_refresher_of_the_owner_notes_is_written_with_its_own_prompt_and_the_s
 
     draft = tutor.write_refresher("Go", "map", [note])
 
-    assert draft.text == "Урок про map." and draft.disagreements == ("Карточка 1 устарела.",)
+    assert draft.text == "Урок про map." and draft.disagreements == ("Карточка «Что такое map?» устарела.",)
     (call,) = fake_cli.calls()
     assert _option(call["arguments"], "--system-prompt") == REFRESHER_PROMPT
     assert _option(call["arguments"], "--tools") == "WebSearch,WebFetch"
@@ -463,3 +463,17 @@ def test_the_spoken_note_forgives_recognition_noise_and_not_substance():
         assert forgiven in SPOKEN_NOTE
     for kept in ("not to substance", "only when the reader voiced it", "stays wrong", "Do not complete a thought"):
         assert kept in SPOKEN_NOTE
+
+
+def test_a_lesson_never_points_at_a_card_by_a_number_the_reader_cannot_see(fake_cli):
+    second = card("map-2", question="Is a map safe for concurrent writes?")
+    stream = _lesson_stream([{"title": "Go maps in action", "url": BLOG}], _fetch("call-1", BLOG), disagreements=("В карточке №2 и в card 1 сказано иначе; карточка 7 тут ни при чём.",))
+    fake_cli.will_print(stream.replace(" Урок про map. ", "Как сказано в карточке 2, map не потокобезопасен."))
+
+    draft = ClaudeCodeTutor(fake_cli.executable).write_lesson("Go", "map", [MAP_CARD, second])
+
+    assert draft.text == "Как сказано в карточке «Is a map safe for concurrent writes?», map не потокобезопасен."
+    assert draft.disagreements == (f"В карточке «Is a map safe for concurrent writes?» и в card «{MAP_CARD.question}» сказано иначе; карточка 7 тут ни при чём.",)
+    for prompt in (LESSON_PROMPT, REFRESHER_PROMPT):
+        assert "naming the card by the wording of its question" in prompt
+        assert "never by its number: the reader sees no numbers" in prompt

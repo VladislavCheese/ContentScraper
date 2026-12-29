@@ -45,6 +45,8 @@ assumption: only with asks and an empty record, otherwise null. One line in the 
 
 covered: for system design, the numbers of the offered steering questions that the candidate has already answered on their own in the conversation so far. The answer must have substance: naming the topic in passing is not enough. For live coding always empty.
 
+declined: for system design, the numbers of the offered steering questions the candidate has already said they cannot answer: "I do not know", "I do not remember", "no idea" about exactly what the question asks. A question is never both covered and declined. For live coding always empty.
+
 A line marked hand_in is a solution or a diagram the candidate handed in, as text.
 
 {SPOKEN_LINES}
@@ -93,12 +95,13 @@ def task_turn_schema(request: TaskTurnRequest) -> dict:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["intent", "record", "assumption", "covered"],
+        "required": ["intent", "record", "assumption", "covered", "declined"],
         "properties": {
             "intent": {"type": "string", "enum": [intent.value for intent in Intent]},
             "record": _numbers([entry.number for entry in request.record]),
             "assumption": {"type": ["string", "null"]},
             "covered": _numbers([question.number for question in request.steering]),
+            "declined": _numbers([question.number for question in request.steering]),
         },
     }
 

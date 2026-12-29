@@ -24,9 +24,9 @@ from content_scraper.interview.records import (
     Decision,
     Intent,
     ItemVerdict,
-    SpokenLength,
-    StanceDelivery,
-    StoryDelivery,
+    NothingToJudge,
+    StanceTold,
+    StoryTold,
     TurnReply,
     TurnRequest,
 )
@@ -124,12 +124,16 @@ def following_up(
     )
 
 
-def told_well() -> StoryDelivery:
-    return StoryDelivery(form="story", situation=True, task=True, action=True, result=True, concrete_result=True, length=SpokenLength.FINE, remark="")
+def told_well() -> StoryTold:
+    return StoryTold(form="story", situation=True, task=True, action=True, result=True, concrete_result=True, remark="")
 
 
-def put_well() -> StanceDelivery:
-    return StanceDelivery(form="stance", direct=True, reasons=True, concrete=True, length=SpokenLength.FINE, remark="")
+def put_well() -> StanceTold:
+    return StanceTold(form="stance", direct=True, reasons=True, concrete=True, remark="")
+
+
+def nothing_to_judge() -> NothingToJudge:
+    return NothingToJudge(form="plain")
 
 
 def verdict_on(
@@ -138,7 +142,7 @@ def verdict_on(
     *,
     mistake: bool = False,
     remark: str = "",
-    delivery: StoryDelivery | StanceDelivery | None = None,
+    delivery: StoryTold | StanceTold | NothingToJudge | None = None,
     bonus: Sequence[bool] = (),
     story_difference: str | None = None,
 ) -> ItemVerdict:

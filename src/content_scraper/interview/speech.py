@@ -1,8 +1,14 @@
+import select
 import subprocess
+import sys
 import tempfile
+import termios
+import time
 import wave
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from typing import TextIO
 
 import numpy
 
@@ -11,6 +17,8 @@ from content_scraper.stages.transcribe import WHISPER_SAMPLE_RATE, Recognizer
 WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 VOICES = {"ru": "Milena", "en": "Samantha"}
 SAY = "/usr/bin/say"
+AFPLAY = "/usr/bin/afplay"
+KEY_POLL_SECONDS = 0.05
 FFMPEG = "ffmpeg"
 VOICE_BITRATE = "32k"
 FAILURE_EXCERPT_CHARS = 300
@@ -86,11 +94,70 @@ class Voice:
 
     def speak(self, text: str, language: str, target: Path) -> None:
         with tempfile.TemporaryDirectory() as scratch:
-            script = Path(scratch) / "script.txt"
             spoken = Path(scratch) / "spoken.aiff"
-            script.write_text(text.translate(NOT_FOR_SAY), encoding="utf-8")
-            _run([self._say, "-v", VOICES[language], "-o", str(spoken), "-f", str(script)], "speaking a reply")
+            said_into(spoken, text, language, self._say)
             _run(
                 [self._ffmpeg, "-y", "-loglevel", "error", "-i", str(spoken), "-ac", "1", "-c:a", "libopus", "-b:a", VOICE_BITRATE, str(target)],
                 "encoding a voice reply",
             )
+
+
+def said_into(spoken: Path, text: str, language: str, say: str) -> None:
+    with tempfile.TemporaryDirectory() as scratch:
+        script = Path(scratch) / "script.txt"
+        script.write_text(text.translate(NOT_FOR_SAY), encoding="utf-8")
+        _run([say, "-v", VOICES[language], "-o", str(spoken), "-f", str(script)], "speaking a reply")
+
+
+@contextmanager
+def first_key_of(typed: TextIO) -> Iterator[Callable[[float], bool]]:
+    if not typed.isatty():
+        yield _no_key_within
+        return
+    terminal = typed.fileno()
+    line_by_line = termios.tcgetattr(terminal)
+    key_by_key = termios.tcgetattr(terminal)
+    key_by_key[3] &= ~termios.ICANON
+    key_by_key[6][termios.VMIN] = 1
+    key_by_key[6][termios.VTIME] = 0
+    termios.tcsetattr(terminal, termios.TCSANOW, key_by_key)
+    try:
+        yield lambda seconds: bool(select.select([terminal], [], [], seconds)[0])
+    finally:
+        termios.tcsetattr(terminal, termios.TCSANOW, line_by_line)
+
+
+def _no_key_within(seconds: float) -> bool:
+    time.sleep(seconds)
+    return False
+
+
+def _first_key_of_the_terminal() -> AbstractContextManager[Callable[[float], bool]]:
+    return first_key_of(sys.stdin)
+
+
+class Loudspeaker:
+    def __init__(
+        self,
+        say: str = SAY,
+        player: str = AFPLAY,
+        first_key: Callable[[], AbstractContextManager[Callable[[float], bool]]] = _first_key_of_the_terminal,
+    ):
+        self._say = say
+        self._player = player
+        self._first_key = first_key
+
+    def speak(self, text: str, language: str, target: Path) -> None:
+        spoken = target.with_suffix(".aiff")
+        said_into(spoken, text, language, self._say)
+        try:
+            playing = subprocess.Popen([self._player, str(spoken)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except FileNotFoundError as error:
+            raise SpeechError(f"playing a reply: there is no {self._player} on this machine") from error
+        try:
+            with self._first_key() as pressed_within:
+                while playing.poll() is None:
+                    if pressed_within(KEY_POLL_SECONDS):
+                        playing.terminate()
+        finally:
+            playing.wait()
