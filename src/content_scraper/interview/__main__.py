@@ -22,7 +22,7 @@ from content_scraper.interview.drawings import render_page
 from content_scraper.interview.engine import ModelFailed
 from content_scraper.interview.plan import LANGUAGES, InterviewKind
 from content_scraper.interview.selfcheck import Surroundings, check, check_tasks, real_surroundings
-from content_scraper.interview.speech import Ear, SpeechError, Voice
+from content_scraper.interview.speech import Ear, Loudspeaker, SpeechError, Voice
 from content_scraper.interview.storage import SessionStore
 from content_scraper.interview.taskstore import TaskStore
 from content_scraper.interview.telegram import API_BASE, NOT_HEARD, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
@@ -169,9 +169,9 @@ def study_commands(args: argparse.Namespace) -> list[str]:
 def run_local(args: argparse.Namespace, lines: Iterable[str]) -> None:
     with log_kept_out_of_the_dialogue(args.data_dir):
         if args.mode == "study":
-            converse(build_desk(args), Ear(MlxWhisper), Voice(), study_commands(args), "/study", lines, print)
+            converse(build_desk(args), Ear(MlxWhisper), Loudspeaker(), study_commands(args), "/study", lines, print)
         else:
-            converse(build_desk(args), Ear(MlxWhisper), Voice(), settings_commands(args), "/begin", lines, print)
+            converse(build_desk(args), Ear(MlxWhisper), Loudspeaker(), settings_commands(args), "/begin", lines, print)
 
 
 def set_up(desk: Desk, settings: Iterable[str], show: Callable[[str], None]) -> None:
@@ -189,7 +189,7 @@ def set_up(desk: Desk, settings: Iterable[str], show: Callable[[str], None]) -> 
 
 
 def converse(
-    desk: Desk, ear: Ear, voice: Voice, settings: Iterable[str], first: str, lines: Iterable[str], show: Callable[[str], None]
+    desk: Desk, ear: Ear, voice: Voice | Loudspeaker, settings: Iterable[str], first: str, lines: Iterable[str], show: Callable[[str], None]
 ) -> None:
     desk.notices_to(show)
     open_already = list(desk.continued())

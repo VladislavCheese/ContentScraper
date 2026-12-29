@@ -143,3 +143,20 @@ def test_after_a_break_the_study_step_is_shown_again_once(monkeypatch, capsys, t
     assert code == 0
     assert out.count("Урок: Go · Runtime") == 1 and "Сначала закончи" not in out
     assert len(tutor.lessons_written) == 1
+
+
+class PlayedAloud:
+    replies: list[tuple[str, str]] = []
+
+    def speak(self, text: str, language: str, target) -> None:
+        self.replies.append((text, language))
+
+
+def test_with_voice_the_terminal_plays_the_reply_instead_of_only_writing_a_file(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(launch, "Loudspeaker", PlayedAloud)
+    desk = desk_over(tmp_path, (map_card(), GOROUTINE), one_question())
+
+    code, out, err = launched(monkeypatch, capsys, tmp_path, desk, *INTERVIEW, "--questions", "1", "--topic", "Go", "--voice")
+
+    assert code == 0
+    assert PlayedAloud.replies == [("Hello. Let's get started. Tell me, How is a map implemented in Go?", "en")]

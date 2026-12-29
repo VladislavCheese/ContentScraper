@@ -1,12 +1,16 @@
+import io
 import math
 import struct
 import subprocess
+import time
 import wave
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from content_scraper.interview.speech import FFMPEG, Ear, SpeechError, Voice, to_whisper_wav
+from content_scraper.interview.speech import FFMPEG, Ear, Loudspeaker, SpeechError, Voice, first_key_of, to_whisper_wav
 from content_scraper.models import TranscriptSegment
 from content_scraper.stages.transcribe import WHISPER_SAMPLE_RATE, Recognition
 
@@ -151,3 +155,53 @@ def test_a_short_word_said_at_a_normal_level_is_recognised(tmp_path):
 
     assert ear.hear(recording_of(tmp_path, "word.wav", said), "ru", None) == "It is a hash table of buckets."
     assert len(heard) == 1
+
+
+def player_script(directory: Path, body: str) -> str:
+    script = directory / "player.sh"
+    script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return str(script)
+
+
+@contextmanager
+def no_key() -> Iterator[Callable[[float], bool]]:
+    def waited(seconds: float) -> bool:
+        time.sleep(seconds)
+        return False
+
+    yield waited
+
+
+@contextmanager
+def a_key_at_once() -> Iterator[Callable[[float], bool]]:
+    yield lambda seconds: True
+
+
+def test_in_the_terminal_a_reply_is_played_and_the_next_step_waits_for_its_end(tmp_path):
+    played = tmp_path / "played.txt"
+    player = player_script(tmp_path, f'sleep 0.3; file "$1" > {played}')
+
+    Loudspeaker(player=player, first_key=no_key).speak("What is a `goroutine`?", "en", tmp_path / "reply.ogg")
+
+    assert "AIFF" in played.read_text(encoding="utf-8")
+
+
+def test_the_first_key_of_the_owner_stops_the_playback(tmp_path):
+    finished = tmp_path / "finished.txt"
+    player = player_script(tmp_path, f"sleep 20; touch {finished}")
+    started = time.monotonic()
+
+    Loudspeaker(player=player, first_key=a_key_at_once).speak("What is a goroutine?", "en", tmp_path / "reply.ogg")
+
+    assert time.monotonic() - started < 10 and not finished.exists()
+
+
+def test_a_missing_player_is_an_error_that_names_it(tmp_path):
+    with pytest.raises(SpeechError, match="there is no /nonexistent/afplay"):
+        Loudspeaker(player="/nonexistent/afplay", first_key=no_key).speak("Hello.", "en", tmp_path / "reply.ogg")
+
+
+def test_without_a_terminal_there_is_no_key_to_wait_for():
+    with first_key_of(io.StringIO("typed ahead")) as pressed:
+        assert pressed(0.01) is False
