@@ -650,3 +650,41 @@ def test_code_in_a_note_does_not_decide_its_language():
 
     assert language_of(note_text) == "ru"
     assert language_of(f"How does it look? Usually through `Репозиторий`.\n\n{code}") == "en"
+
+
+def test_a_question_copied_from_the_text_of_the_post_is_asked_in_other_words(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),), text=f"0:00 - {NIL_MAP}", speech="so what about a nil map")
+
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert (card.id, card.question) == ("q-0001", "What does such a write lead to?")
+    assert f"Language: en\nQuestion: {NIL_MAP}" in model.asked("own_words")[0]
+
+    base.build(model)
+
+    assert len(model.asked("own_words")) == 1
+    assert [card.id for card in load_cards(base.store.cards_path).cards] == ["q-0001"]
+
+
+def test_a_question_asked_in_the_recording_in_the_same_words_as_in_the_post_is_kept(base, model):
+    base.interview(
+        "alpha", "2026-03-10", notes=(note(NIL_MAP),), text=f"0:00 - {NIL_MAP}", speech=f"okay {NIL_MAP.lower()} tell me"
+    )
+
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert card.question == NIL_MAP
+    assert model.asked("own_words") == []
+
+
+@pytest.mark.parametrize(
+    "reworded", ["So tell me, what happens when you write to a nil map in Go?", "Что будет при записи в nil map?"]
+)
+def test_other_words_that_still_copy_the_post_or_change_the_language_are_refused(base, model, reworded):
+    model.own_words[NIL_MAP] = reworded
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),), text=f"0:00 - {NIL_MAP}")
+
+    with pytest.raises(ExtractError, match="q-0001"):
+        base.build(model)

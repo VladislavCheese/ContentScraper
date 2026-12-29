@@ -228,12 +228,12 @@ def build_cards(
             recordings.append(Recording(entry=entry, transcripts=transcripts, notes=notes, soft=soft))
             told_by_key.update({asked.key: asked for asked in told})
 
-    facts = builder.facts(
-        [
-            (recording.entry, store.load_post(recording.entry.source, recording.entry.external_id).text)
-            for recording in recordings
-        ]
-    )
+    written = {
+        recording.entry.external_id: store.load_post(recording.entry.source, recording.entry.external_id).text
+        for recording in recordings
+    }
+    spoken = {recording.entry.external_id: " ".join(_transcript_lines(recording.transcripts)) for recording in recordings}
+    facts = builder.facts([(recording.entry, written[recording.entry.external_id]) for recording in recordings])
     details = builder.details([recording for recording in recordings if recording.notes or recording.soft])
     occurrences = {
         recording.entry.external_id: asked_in(
@@ -444,7 +444,7 @@ def build_cards(
         for asked in group
         if origin[asked] is Origin.INTERVIEW
     )
-    cards = pointing_at_the_same_question(cards, pairs)
+    cards = builder.in_own_words(pointing_at_the_same_question(cards, pairs), written, spoken)
     cards = tuple(sorted(with_one_explanation_per_sense(cards, builder.senses(cards)), key=lambda card: card.id))
     retired = retired_cards(ledger)
     outline = tuple(TopicOutline(topic=topic, subtopics=listed) for topic, listed in subtopics.items())

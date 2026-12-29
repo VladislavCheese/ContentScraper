@@ -51,6 +51,7 @@ class FakeModel:
         self.repeats: dict[str, str] = {}
         self.senses: dict[str, list[list[int]]] = {}
         self.sum_in_words = "a fixed sum"
+        self.own_words: dict[str, str] = {}
         self.mistake_without_correction = False
         self.answers_one_card_of_a_batch = False
         self.fail_on: str | None = None
@@ -73,6 +74,7 @@ class FakeModel:
             prompts.REPEATS_PROMPT: "repeats",
             prompts.SENSES_PROMPT: "senses",
             prompts.NO_SUMS_PROMPT: "no_sums",
+            prompts.OWN_WORDS_PROMPT: "own_words",
         }[system_prompt]
         if name == self.fail_on:
             raise ExtractError(f"{label}: the model is down")
@@ -222,6 +224,14 @@ class FakeModel:
             "questions": [
                 {"number": int(number), "card": held.get(self.repeats.get(question, ""))}
                 for number, question in re.findall(r"^(\d+)\. (.*)$", asked, re.M)
+            ]
+        }
+
+    def _own_words(self, request: str) -> dict:
+        return {
+            "questions": [
+                {"number": int(number), "question": self.own_words.get(question, "What does such a write lead to?")}
+                for number, question in re.findall(r'<question number="(\d+)">\nLanguage: \w+\nQuestion: (.*)\n', request)
             ]
         }
 

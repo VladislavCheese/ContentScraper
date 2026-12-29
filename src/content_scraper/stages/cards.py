@@ -69,6 +69,8 @@ COMPANY_BATCH = 1
 REPEATS_BATCH = 40
 SENSES_BATCH = 20
 NO_SUMS_BATCH = 4
+OWN_WORDS_BATCH = 10
+COPIED_WORDS = 8
 MAX_NOTES_OF_A_COMPANY_QUESTION = 3
 CODE_IN_TEXT = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 STAGE_ON_A_CARD = {
@@ -365,6 +367,10 @@ class _SensesReply(_Strict):
 
 class _RetellingReply(_Strict):
     answer: str
+
+
+class _QuestionReply(_Strict):
+    question: str
 
 
 def note_key(pool: str, post_id: str, question: str) -> str:
@@ -901,6 +907,31 @@ class CardBuilder:
                 )
         return OwnerNotes(notes=tuple(notes), skipped_blocks=skipped)
 
+    def in_own_words(self, cards: Sequence[Card], written: Mapping[str, str], spoken: Mapping[str, str]) -> tuple[Card, ...]:
+        only_written = {post_id: _runs(text) - _runs(spoken[post_id]) for post_id, text in written.items()}
+        copied: dict[str, tuple[Card, set[tuple[str, ...]]]] = {}
+        for card in cards:
+            if card.origin is not Origin.INTERVIEW:
+                continue
+            of_its_posts = {run for occurrence in card.occurrences for run in only_written[occurrence.post_id]}
+            if _runs(CODE_IN_TEXT.sub(" ", card.question)) & of_its_posts:
+                copied[card.id] = (card, of_its_posts)
+        replies = self._answered(
+            prompt=prompts.OWN_WORDS_PROMPT,
+            schema=prompts.OWN_WORDS_SCHEMA,
+            list_name="questions",
+            tag="question",
+            model=_QuestionReply,
+            sections={card_id: f"Language: {card.language}\nQuestion: {card.question}" for card_id, (card, _) in copied.items()},
+            batch_size=OWN_WORDS_BATCH,
+            label="questions copied from post texts",
+            preface="",
+            check=lambda card_id, reply: _check_own_words(*copied[card_id], reply),
+        )
+        return tuple(
+            card.model_copy(update={"question": replies[card.id].question}) if card.id in replies else card for card in cards
+        )
+
     def _without_sums(self, retold: Mapping[str, str]) -> dict[str, str]:
         replies = self._answered(
             prompt=prompts.NO_SUMS_PROMPT,
@@ -1127,6 +1158,18 @@ def _validated[Item: BaseModel](model: type[Item], payload: object, label: str) 
         return model.model_validate(payload)
     except ValidationError as error:
         raise ExtractError(f"{label}: the model reply does not match the schema: {error}") from error
+
+
+def _runs(text: str) -> set[tuple[str, ...]]:
+    words = _words(text)
+    return {tuple(words[start : start + COPIED_WORDS]) for start in range(len(words) - COPIED_WORDS + 1)}
+
+
+def _check_own_words(card: Card, of_its_posts: set[tuple[str, ...]], reply: _QuestionReply) -> None:
+    if not reply.question.strip() or language_of(reply.question) != card.language:
+        raise ExtractError(f"card {card.id}: the question in other words is empty or in another language")
+    if _runs(CODE_IN_TEXT.sub(" ", reply.question)) & of_its_posts:
+        raise ExtractError(f"card {card.id}: the question still repeats {COPIED_WORDS} words of the post text in a row")
 
 
 def _check_without_sums(card_id: str, reply: _RetellingReply) -> None:
