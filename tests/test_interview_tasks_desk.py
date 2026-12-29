@@ -29,7 +29,7 @@ def said(desk, *lines) -> list[str]:
 
 def test_live_coding_is_a_kind_of_its_own_with_its_own_settings(tmp_path):
     desk = desk_with_tasks(tmp_path, ScriptedTaskModel([]))
-    assert said(desk, "/kind coding", "/form read", "/code go", "/length 12m")[-1] == (
+    assert said(desk, "/kind coding", "/form read", "/code go", "/time 12")[-1] == (
         "Настройки: live coding по задачам из записей; задача: любая; вид: read; язык кода: go; время: 12 мин; голос: off"
     )
     opening = said(desk, "/begin")

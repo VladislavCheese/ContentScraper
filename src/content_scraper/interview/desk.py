@@ -27,7 +27,7 @@ from content_scraper.study.engine import REWRITE_STORY_COMMAND, SKIP_COMMAND
 from content_scraper.study.tutor import Tutor
 
 TOPIC_BUTTONS = 20
-DEFAULTS = {"kind": "technical", "language": "ru", "topics": "[]", "subtopic": "", "length": "5", "voice": "off", "task": "", "form": "", "code": ""}
+DEFAULTS = {"kind": "technical", "language": "ru", "topics": "[]", "subtopic": "", "length": "5", "voice": "off", "task": "", "form": "", "code": "", "time": ""}
 KIND_NAMES = {
     InterviewKind.TECHNICAL: "техническое по темам",
     InterviewKind.DESIGN: "system design",
@@ -41,6 +41,7 @@ TASK_KIND_NAMES = {
 }
 TASK_KINDS = frozenset(kind.value for kind in TaskKind)
 ANY = "any"
+AS_RECORDED = "recorded"
 COMMANDS = """\
 Учёба:
 /learn — темы для учёбы
@@ -63,7 +64,7 @@ COMMANDS = """\
 
 Задачи (вид coding или sysdesign):
 /task — номер задачи или any, /form — вид задачи с кодом, /code — язык кода
-/length 30m — своё время вместо длины записи
+/time — время на задачу в минутах или recorded, как в записи
 /begin — получить задачу, /submit — сдать код или схему, /end — закончить
 /report — разбор, /answer — решение из записи и ссылка на неё"""
 IDLE = "Сейчас ничего не идёт. /begin — интервью или задача, /study — занятие, /start — все команды."
@@ -242,8 +243,7 @@ class Desk:
         )
 
     def _task_minutes(self) -> int | None:
-        length = self._setting("length")
-        return int(length.removesuffix("m")) if length.endswith("m") else None
+        return int(self._setting("time")) if self._setting("time") else None
 
     def _task_settings_line(self, kind: TaskKind) -> str:
         minutes = self._task_minutes()
@@ -298,6 +298,7 @@ class Desk:
             "/task": self._set_task,
             "/form": self._set_form,
             "/code": self._set_code,
+            "/time": self._set_time,
             "/submit": self._submit,
         }
         if name not in handlers:
@@ -465,6 +466,16 @@ class Desk:
 
     def _set_code(self, argument: str) -> Iterator[Out]:
         yield from self._set_task_filter("code", argument, None, "Язык кода, например /code go, или /code any.")
+
+    def _set_time(self, argument: str) -> Iterator[Out]:
+        if (busy := self._busy()) is not None:
+            yield busy
+            return
+        if argument != AS_RECORDED and (not argument.isascii() or not argument.isdigit() or int(argument) == 0):
+            yield Out("Время на задачу: минуты, например /time 30, или /time recorded — как в записи.", choices=("/time recorded", "/time 15", "/time 30", "/time 45"))
+            return
+        self._store.set_setting("time", "" if argument == AS_RECORDED else str(int(argument)))
+        yield self._changed()
 
     def _set_task_filter(self, name: str, argument: str, allowed: tuple[str, ...] | None, usage: str) -> Iterator[Out]:
         if (busy := self._busy()) is not None:

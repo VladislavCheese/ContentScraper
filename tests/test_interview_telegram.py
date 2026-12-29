@@ -51,6 +51,8 @@ class FakeTelegram:
         self.meanwhile: list[list[dict]] = []
         self.calls: list[tuple[str, dict]] = []
         self.voices: list[bytes] = []
+        self.files: list[tuple[str, bytes]] = []
+        self.file_bytes = VOICE_BYTES
         self.failing: set[str] = set()
         self._update_id = 100
         handler = self._handler()
@@ -102,7 +104,7 @@ class FakeTelegram:
 
             def do_GET(self) -> None:
                 if self.path == f"/file/bot{TOKEN}/voice/file_7.oga":
-                    self._reply(200, VOICE_BYTES, "audio/ogg")
+                    self._reply(200, fake.file_bytes, "audio/ogg")
                 else:
                     self._reply(404, b"{}")
 
@@ -118,6 +120,9 @@ class FakeTelegram:
                     return
                 if method == "sendVoice":
                     fake.voices.append(body)
+                    payload = {}
+                elif method in ("sendDocument", "sendPhoto"):
+                    fake.files.append((method, body))
                     payload = {}
                 else:
                     payload = json.loads(body)

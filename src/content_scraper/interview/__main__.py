@@ -16,16 +16,19 @@ import httpx
 
 from content_scraper.interview import database_path
 from content_scraper.interview.claude import ASSESS_EFFORT, ASSESS_MODEL, TURN_EFFORT, TURN_MODEL, ClaudeCodeInterviewer
-from content_scraper.interview.desk import Desk
+from content_scraper.interview.desk import ANY, AS_RECORDED, TASK_KINDS, Desk
+from content_scraper.interview.drawings import render_page
 from content_scraper.interview.engine import ModelFailed
 from content_scraper.interview.plan import LANGUAGES, InterviewKind
-from content_scraper.interview.selfcheck import Surroundings, check, real_surroundings
+from content_scraper.interview.selfcheck import Surroundings, check, check_tasks, real_surroundings
 from content_scraper.interview.speech import Ear, SpeechError, Voice
 from content_scraper.interview.storage import SessionStore
+from content_scraper.interview.taskstore import TaskStore
 from content_scraper.interview.telegram import API_BASE, NOT_HEARD, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
 from content_scraper.stages.transcribe import MlxWhisper
 from content_scraper.study.claude_tutor import ClaudeCodeTutor
 from content_scraper.study.tutor import TutorError
+from content_scraper.tasks.contract import CodingForm
 
 CLAUDE_EXECUTABLE = "claude"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -78,6 +81,8 @@ def build_desk(args: argparse.Namespace) -> Desk:
         rng=random.Random(),
         new_session_id=lambda: uuid.uuid4().hex,
         zone=zone,
+        task_store=TaskStore(database_path(args.data_dir)),
+        render=render_page,
     )
 
 
@@ -92,7 +97,20 @@ def run_bot(args: argparse.Namespace) -> None:
         Bot(TelegramApi(http, API_BASE, token), owner, build_desk(args), ear, Voice()).run()
 
 
+def task_commands(args: argparse.Namespace) -> list[str]:
+    return [
+        f"/kind {args.kind}",
+        f"/task {args.task if args.task is not None else ANY}",
+        f"/form {args.form if args.form is not None else ANY}",
+        f"/code {args.code if args.code is not None else ANY}",
+        f"/time {args.minutes if args.minutes is not None else AS_RECORDED}",
+        f"/voice {'on' if args.voice else 'off'}",
+    ]
+
+
 def settings_commands(args: argparse.Namespace) -> list[str]:
+    if args.kind in TASK_KINDS:
+        return task_commands(args)
     commands = [f"/kind {args.kind}", f"/language {args.language}"]
     if args.topic:
         commands.append(f"/topics {', '.join(args.topic)}")
@@ -174,6 +192,11 @@ def run_check(data_directory: Path, surroundings: Surroundings, show: Callable[[
         show(problem)
     if not problems:
         show(all_fine)
+    task_problems, tasks_fine = check_tasks(data_directory, surroundings)
+    for problem in task_problems:
+        show(problem)
+    if not task_problems:
+        show(tasks_fine)
     return 1 if problems else 0
 
 
@@ -188,11 +211,14 @@ def main(argv: list[str] | None = None) -> int:
     modes.add_parser("bot")
     modes.add_parser("check")
     local = modes.add_parser("local")
-    local.add_argument("--kind", choices=[kind.value for kind in InterviewKind], required=True)
-    local.add_argument("--language", choices=LANGUAGES, required=True)
+    local.add_argument("--kind", choices=[*(kind.value for kind in InterviewKind), *sorted(TASK_KINDS)], required=True)
+    local.add_argument("--language", choices=LANGUAGES)
+    local.add_argument("--task")
+    local.add_argument("--form", choices=[form.value for form in CodingForm])
+    local.add_argument("--code")
     local.add_argument("--topic", action="append")
     local.add_argument("--subtopic")
-    length = local.add_mutually_exclusive_group(required=True)
+    length = local.add_mutually_exclusive_group()
     length.add_argument("--questions", type=int)
     length.add_argument("--minutes", type=int)
     local.add_argument("--voice", action="store_true")
@@ -200,6 +226,10 @@ def main(argv: list[str] | None = None) -> int:
     study.add_argument("--learn")
     study.add_argument("--daily", type=int)
     args = parser.parse_args(argv)
+    if args.mode == "local" and args.kind not in TASK_KINDS and (args.language is None or (args.questions is None and args.minutes is None)):
+        parser.error("an interview over cards needs --language and one of --questions and --minutes")
+    if args.mode == "local" and args.kind in TASK_KINDS and args.questions is not None:
+        parser.error("a task is as long as its recording or as --minutes says, --questions does not apply")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     os.environ.setdefault(HUB_OFFLINE_VARIABLE, "1")
     try:

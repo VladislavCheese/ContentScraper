@@ -11,13 +11,18 @@ import httpx
 from pydantic import ValidationError
 
 from content_scraper.cards import CARDS_FILE, CARDS_VERSION, CardFile, load_cards
+from content_scraper.interview.taskroom import TASKS_DIRECTORY
 from content_scraper.interview.speech import FFMPEG, SAY, VOICES, WHISPER_MODEL
 from content_scraper.interview.telegram import API_BASE, OWNER_VARIABLE, TOKEN_VARIABLE, TelegramApi, TelegramError
 from content_scraper.study import STUDY_DIRECTORY
 from content_scraper.study.claude_tutor import ClaudeCodeTutor
 from content_scraper.study.engine import open_study
+from content_scraper.tasks.contract import TASKS_FILE, TASKS_VERSION, load_tasks
+from content_scraper.tasks.files import DRAWIO_APP
 
 CLAUDE_EXECUTABLE = "claude"
+GO = "go"
+GOFMT = "gofmt"
 WHISPER_CONFIG = "config.json"
 WHISPER_WEIGHTS = ("weights.safetensors", "weights.npz")
 TELEGRAM_TIMEOUT_SECONDS = 15.0
@@ -37,6 +42,7 @@ class Surroundings:
     cached_model_files: Callable[[str], Collection[str]]
     system_voices: Callable[[], str]
     bot_accepted: Callable[[str], None]
+    drawio_installed: Callable[[], bool]
 
 
 def cached_model_files(model: str) -> Collection[str]:
@@ -65,7 +71,7 @@ def bot_accepted(token: str) -> None:
 
 
 def real_surroundings(environment: Mapping[str, str]) -> Surroundings:
-    return Surroundings(environment, shutil.which, cached_model_files, system_voices, bot_accepted)
+    return Surroundings(environment, shutil.which, cached_model_files, system_voices, bot_accepted, DRAWIO_APP.exists)
 
 
 def _version_written(path: Path) -> object:
@@ -175,3 +181,27 @@ def check(data_directory: Path, surroundings: Surroundings) -> tuple[list[str], 
     cards = "" if file is None else f"карточки версии {file.version}, {len(file.cards)} шт."
     fine = [part for part in (cards, study, "программы, голоса и модель распознавания есть", telegram) if part]
     return problems, f"Всё на месте: {'; '.join(fine)}."
+
+
+def check_tasks(data_directory: Path, surroundings: Surroundings) -> tuple[list[str], str]:
+    problems: list[str] = []
+    path = data_directory / TASKS_DIRECTORY / TASKS_FILE
+    counted = ""
+    if not path.is_file():
+        problems.append(f"Нет банка задач {path}: режимы coding и sysdesign без него не начнутся, его собирает python -m content_scraper.tasks rebuild.")
+    else:
+        try:
+            file = load_tasks(path)
+            counted = f"задач с кодом {len(file.coding)}, по system design {len(file.design)}"
+        except ValidationError as error:
+            version = _version_written(path)
+            if version != TASKS_VERSION:
+                problems.append(f"Банк задач {path} версии {version}, а интервьюер читает версию {TASKS_VERSION}.")
+            else:
+                problems.append(f"Банк задач {path} не читается: {_issues(error)}")
+    absent = [program for program in (GO, GOFMT) if surroundings.which(program) is None]
+    if absent:
+        problems.append(f"Не установлено: {', '.join(absent)}. Решение на Go в режиме coding не будет проверено сборкой.")
+    if not surroundings.drawio_installed():
+        problems.append(f"Нет Draw.io в {DRAWIO_APP.parents[2]}: в режиме sysdesign не будет картинок схем, останутся файлы .drawio и .mmd.")
+    return problems, f"Для задач всё на месте: {counted}; go и Draw.io есть."

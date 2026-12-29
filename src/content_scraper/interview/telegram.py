@@ -113,6 +113,10 @@ def every(seconds: float, action: Callable[[], None]) -> Iterator[None]:
         worker.join()
 
 
+PICTURE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
+MAX_DOCUMENT_BYTES = 512 * 1024
+
+
 class TelegramApi:
     def __init__(self, http: httpx.Client, base_url: str, token: str):
         self._http = http
@@ -153,6 +157,11 @@ class TelegramApi:
     def send_voice(self, chat_id: int, recording: Path) -> None:
         with recording.open("rb") as voice:
             self._call("sendVoice", data={"chat_id": str(chat_id)}, files={"voice": (recording.name, voice, "audio/ogg")})
+
+    def send_file(self, chat_id: int, file: Path) -> None:
+        method, field = ("sendPhoto", "photo") if file.suffix.lower() in PICTURE_SUFFIXES else ("sendDocument", "document")
+        with file.open("rb") as content:
+            self._call(method, data={"chat_id": str(chat_id)}, files={field: (file.name, content)})
 
     def show_activity(self, chat_id: int, activity: str) -> None:
         self._call("sendChatAction", json={"chat_id": chat_id, "action": activity})
@@ -227,6 +236,10 @@ class Bot:
 
     def _turn(self, message: dict, chat_id: int) -> None:
         started = time.monotonic()
+        if "document" in message:
+            for out in self._handed_in(message["document"], chat_id):
+                self._send(chat_id, out)
+            return
         said = self._said(message, chat_id)
         if said is None:
             return
@@ -234,6 +247,14 @@ class Bot:
         for out in self._desk.handle(said, spoken="voice" in message):
             self._send(chat_id, out)
         logger.info("turn: speech %.1f s, reply %.1f s", heard - started, time.monotonic() - heard)
+
+    def _handed_in(self, document: dict, chat_id: int) -> list[Out]:
+        with tempfile.TemporaryDirectory() as scratch:
+            received = Path(scratch) / "document"
+            self._api.download(document["file_id"], received)
+            if received.stat().st_size > MAX_DOCUMENT_BYTES:
+                return [Out(f"Файл больше {MAX_DOCUMENT_BYTES // 1024} КБ, как решение или схему его не принимаю.")]
+            return list(self._desk.hand_in(document["file_name"], received.read_bytes()))
 
     def _said(self, message: dict, chat_id: int) -> str | None:
         if "text" in message:
@@ -262,6 +283,8 @@ class Bot:
     def _send(self, chat_id: int, out: Out) -> None:
         for part in message_parts(out.text):
             self._api.send_text(chat_id, part, out.choices)
+        for file in out.files:
+            self._api.send_file(chat_id, file)
         if out.spoken_in is None or not self._desk.voice_on():
             return
         self._api.show_activity(chat_id, "record_voice")
