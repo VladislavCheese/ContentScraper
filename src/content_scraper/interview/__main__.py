@@ -172,8 +172,6 @@ def converse(
                     if not said.strip():
                         show(NOT_HEARD)
                         continue
-                    if not desk.studying():
-                        show(f"[распознано] {said}")
                 heard = time.monotonic()
                 for out in desk.handle(said, spoken=aloud):
                     show(out.text)

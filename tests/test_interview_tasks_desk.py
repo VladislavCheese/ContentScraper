@@ -44,9 +44,9 @@ def test_a_task_is_named_solved_by_voice_and_debriefed_through_the_desk(tmp_path
     said(desk, "/kind coding", "/task lc-0002", "/begin")
     assert desk.listening().language == "en"
     assert "sum(nil)" in desk.listening().hint
-    assert texts(desk.handle("Any packages allowed?", spoken=True)) == ["No third-party packages."]
+    assert texts(desk.handle("Any packages allowed?", spoken=True)) == ["Распознано: Any packages allowed?", "No third-party packages."]
     ending = texts(desk.handle("It prints zero.", spoken=True))
-    assert ending[0] == EN.that_is_all
+    assert ending[:2] == ["Распознано: It prints zero.", EN.that_is_all]
     assert "Разбор задачи «Sum of a slice» (lc-0002)" in ending[-1]
     assert desk.listening() is None
     assert "Разбор задачи" in said(desk, "/report")[-1]

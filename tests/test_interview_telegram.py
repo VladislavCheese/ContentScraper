@@ -268,7 +268,8 @@ def test_a_voice_message_is_downloaded_recognised_in_the_interview_language_and_
     assert all("load factor" not in said for said in telegram.texts()[:4])
     assert [exchange.spoken for exchange in model.turn_requests[0].exchanges] == [False, True]
     assert telegram.sent("getFile") == [{"file_id": "voice-7"}]
-    assert EN.closing in telegram.texts()
+    heard = telegram.texts().index(f"Распознано: {setup.ear.heard}")
+    assert heard < telegram.texts().index(EN.closing)
     assert setup.desk.listening() is None
 
 
@@ -437,7 +438,8 @@ def test_local_mode_asks_before_it_reads_the_next_line_and_takes_typed_and_recor
     converse(desk, ear, voice, ["/language en", "/length 2", "/voice on"], "/begin", typed(), shown.append)
 
     assert ear.recordings == [(VOICE_BYTES, "en", "Here is the next question?")]
-    assert "[распознано] A lightweight thread." in shown
+    assert [line for line in shown if "A lightweight thread." in line][0] == "Распознано: A lightweight thread."
+    assert not any(line.startswith("[распознано]") for line in shown)
     assert [language for _, language in voice.spoken] == ["en", "en", "en"]
     assert any(line.startswith("Interview debrief") for line in shown)
     assert any(line.startswith("Question 2. What is a goroutine?") for line in shown)

@@ -152,25 +152,26 @@ class Desk:
     def voice_on(self) -> bool:
         return self._setting("voice") == "on"
 
-    def studying(self) -> bool:
-        return self._interview is None and self._classroom.active()
-
     def handle(self, text: str, spoken: bool = False) -> Iterator[Out]:
         text = text.strip()
         if text.startswith("/"):
             name, _, argument = text.partition(" ")
             yield from self._command(name.partition("@")[0].lower(), argument.strip())
-        elif self._interview is not None:
+        elif self._interview is None and not self._tasks.active() and not self._classroom.active():
+            yield Out(IDLE)
+        else:
+            if spoken:
+                yield Out(f"Распознано: {text}")
+            yield from self._heard(text, spoken)
+
+    def _heard(self, text: str, spoken: bool) -> Iterator[Out]:
+        if self._interview is not None:
             reply = self._interview.hear(text, spoken=spoken)
             yield from self._after(reply.text, reply.finished)
         elif self._tasks.active():
             yield from self._tasks.hear(text, spoken)
-        elif self._classroom.active():
-            if spoken:
-                yield Out(f"Распознано: {text}")
-            yield from self._classroom.hear(text, spoken)
         else:
-            yield Out(IDLE)
+            yield from self._classroom.hear(text, spoken)
 
     def hand_in(self, name: str, content: bytes) -> Iterator[Out]:
         if not self._tasks.active():
