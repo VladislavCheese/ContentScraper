@@ -22,6 +22,7 @@ from content_scraper.stages.cards import (
     TechnicalDraft,
     AskedExperience,
     asked_experience,
+    asked_in,
     asked_notes,
     asked_soft,
     owner_cards,
@@ -207,6 +208,7 @@ def build_cards(
 ) -> CardsRun:
     recordings = []
     told_by_key: dict[str, AskedExperience] = {}
+    kinds = {row.entry.external_id: row.classification for row in rows}
     for row in sorted(rows, key=lambda row: (row.entry.published_on, row.entry.external_id)):
         entry = row.entry
         source, post_id = entry.source, entry.external_id
@@ -234,14 +236,8 @@ def build_cards(
     )
     details = builder.details([recording for recording in recordings if recording.notes or recording.soft])
     occurrences = {
-        recording.entry.external_id: Occurrence(
-            post_id=recording.entry.external_id,
-            asked_on=recording.entry.published_on,
-            title=recording.entry.title,
-            url=recording.entry.url,
-            company=facts[recording.entry.external_id].company,
-            stage=facts[recording.entry.external_id].stage,
-            outcome=facts[recording.entry.external_id].outcome,
+        recording.entry.external_id: asked_in(
+            recording.entry, kinds[recording.entry.external_id], facts[recording.entry.external_id]
         )
         for recording in recordings
     }

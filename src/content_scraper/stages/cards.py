@@ -24,7 +24,17 @@ from content_scraper.cards import (
     Term,
     Verification,
 )
-from content_scraper.models import CatalogEntry, ExperienceCategory, ExperienceNote, Note, SoftAnswer, Transcript
+from content_scraper.models import (
+    CatalogEntry,
+    Classification,
+    ExperienceCategory,
+    ExperienceNote,
+    Kind,
+    Note,
+    SoftAnswer,
+    Transcript,
+)
+from content_scraper.models import Stage as PostStage
 from content_scraper.stages import card_prompts as prompts
 from content_scraper.stages.experience import MONEY_AMOUNT
 from content_scraper.stages.extract import ExtractError, _overlapping_parts, _question_key, _transcript_lines
@@ -58,6 +68,15 @@ ADVICE_BATCH = 6
 COMPANY_BATCH = 1
 REPEATS_BATCH = 40
 MAX_NOTES_OF_A_COMPANY_QUESTION = 3
+STAGE_ON_A_CARD = {
+    PostStage.RECRUITER: Stage.HR_SCREENING,
+    PostStage.TECHNICAL: Stage.TECHNICAL,
+    PostStage.SYSTEM_DESIGN: Stage.SYSTEM_DESIGN,
+    PostStage.LIVE_CODING: Stage.TECHNICAL,
+    PostStage.BEHAVIOURAL: Stage.BEHAVIOURAL,
+    PostStage.HIRING_MANAGER: Stage.HIRING_MANAGER,
+    PostStage.FINAL: Stage.FINAL,
+}
 AUTHOR = "author"
 UNKNOWN_CANDIDATE = "unknown"
 WORD = re.compile(r"\w+")
@@ -101,7 +120,6 @@ class AskedSoft:
 @dataclass(frozen=True)
 class InterviewFacts:
     company: str | None
-    stage: Stage | None
     outcome: Outcome
     candidate: str
 
@@ -467,6 +485,18 @@ def owner_cards(notes: Sequence[OwnerNote], identifiers: Sequence[str]) -> tuple
     )
 
 
+def asked_in(entry: CatalogEntry, classification: Classification | None, facts: InterviewFacts) -> Occurrence:
+    if classification is None:
+        raise ValueError(f"post {entry.external_id} gave questions but has no kind in the registry: classify it first")
+    post = {"post_id": entry.external_id, "asked_on": entry.published_on, "title": entry.title, "url": entry.url}
+    if classification.kind is Kind.MOCK:
+        return Occurrence(**post, company=facts.company, stage=Stage.MOCK, outcome=facts.outcome)
+    if classification.kind is Kind.INTERVIEW:
+        stage = None if classification.stage is None else STAGE_ON_A_CARD[classification.stage]
+        return Occurrence(**post, company=facts.company, stage=stage, outcome=facts.outcome)
+    return Occurrence(**post, company=None, stage=None, outcome=Outcome.UNKNOWN)
+
+
 class CardBuilder:
     def __init__(self, ask: Ask, cache: ReplyCache, *, workers: int):
         self._ask = ask
@@ -496,7 +526,6 @@ class CardBuilder:
         return {
             post_id: InterviewFacts(
                 company=reply.company,
-                stage=None if reply.stage is None else Stage(reply.stage),
                 outcome=interview_outcome(titles[post_id], Outcome(reply.outcome)),
                 candidate=reply.candidate,
             )

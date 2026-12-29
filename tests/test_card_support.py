@@ -4,12 +4,16 @@ from datetime import UTC, date, datetime
 from content_scraper.cards import load_cards
 from content_scraper.models import (
     CatalogEntry,
+    Classification,
+    ClassifiedBy,
     ExperienceCategory,
     ExperienceNote,
     FetchedPost,
+    Kind,
     Note,
     RegistryRow,
     SoftAnswer,
+    Stage,
     Status,
     Transcript,
     TranscriptSegment,
@@ -273,6 +277,8 @@ class Base:
         told: tuple[ExperienceNote, ...] = (),
         text: str = "A post.",
         speech: str = "speech",
+        kind: Kind | None = Kind.INTERVIEW,
+        stage: Stage | None = Stage.TECHNICAL,
     ) -> None:
         entry = CatalogEntry(
             source=SOURCE,
@@ -305,7 +311,15 @@ class Base:
         if told:
             self.store.save_experience_notes(SOURCE, slug, told)
         self.rows = [row for row in self.rows if row.entry.external_id != slug]
-        self.rows.append(RegistryRow(entry=entry, status=Status.PUBLISHED, media_count=1, text_chars=len(text)))
+        self.rows.append(
+            RegistryRow(
+                entry=entry,
+                status=Status.PUBLISHED,
+                media_count=1,
+                text_chars=len(text),
+                classification=None if kind is None else Classification(kind, stage, "set in a test", ClassifiedBy.OWNER),
+            )
+        )
 
     def build(self, model: FakeModel, *, regroup: bool = False, now: datetime = NOW):
         return build_cards(self.rows, CardBuilder(model, self.store, workers=1), self.store, regroup, now, self.pages)

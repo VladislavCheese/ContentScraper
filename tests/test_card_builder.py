@@ -17,6 +17,8 @@ from test_card_support import (
 )
 
 from content_scraper.cards import CardKind, Outcome, Retired, Stage, Verification, load_cards
+from content_scraper.models import Kind
+from content_scraper.models import Stage as PostStage
 from content_scraper.stages import card_prompts as prompts
 from content_scraper.stages.cards import interview_outcome, language_of, title_outcome
 from content_scraper.stages.extract import ExtractError
@@ -157,10 +159,10 @@ def test_contradicting_notes_of_one_card_are_reported(base, model):
     assert run.contradictions == {"q-0001": "The notes disagree on the bucket size."}
 
 
-def test_the_interview_facts_reach_every_occurrence(base, model):
+def test_the_company_and_the_outcome_of_an_interview_reach_every_occurrence(base, model):
     title = "Собес в Ехnеss (пройдено ✅)"
-    model.facts[title] = {"company": "Exness", "stage": "system design", "outcome": "rejected"}
-    base.interview("alpha", "2026-03-10", title=title, notes=(note(NIL_MAP),))
+    model.facts[title] = {"company": "Exness", "stage": "technical", "outcome": "rejected"}
+    base.interview("alpha", "2026-03-10", title=title, notes=(note(NIL_MAP),), stage=PostStage.SYSTEM_DESIGN)
 
     base.build(model)
 
@@ -168,6 +170,61 @@ def test_the_interview_facts_reach_every_occurrence(base, model):
     assert (occurrence.company, occurrence.stage, occurrence.outcome) == ("Exness", Stage.SYSTEM_DESIGN, Outcome.REJECTED)
     assert occurrence.asked_on == date(2026, 3, 10)
     assert occurrence.url == "https://example.test/posts/alpha"
+
+
+@pytest.mark.parametrize(
+    ("in_the_registry", "on_the_card"),
+    [
+        (PostStage.RECRUITER, Stage.HR_SCREENING),
+        (PostStage.TECHNICAL, Stage.TECHNICAL),
+        (PostStage.SYSTEM_DESIGN, Stage.SYSTEM_DESIGN),
+        (PostStage.LIVE_CODING, Stage.TECHNICAL),
+        (PostStage.BEHAVIOURAL, Stage.BEHAVIOURAL),
+        (PostStage.HIRING_MANAGER, Stage.HIRING_MANAGER),
+        (PostStage.FINAL, Stage.FINAL),
+        (None, None),
+    ],
+)
+def test_the_stage_of_an_interview_is_the_one_the_registry_holds(base, model, in_the_registry, on_the_card):
+    model.facts["A call"] = {"company": "Acme", "stage": "mock", "outcome": "passed"}
+    base.interview("alpha", "2026-03-10", title="A call", notes=(note(NIL_MAP),), stage=in_the_registry)
+
+    base.build(model)
+
+    (occurrence,) = base.cards()[NIL_MAP].occurrences
+    assert (occurrence.company, occurrence.stage, occurrence.outcome) == ("Acme", on_the_card, Outcome.PASSED)
+
+
+def test_a_practice_interview_is_a_mock_whatever_part_of_an_interview_it_rehearses(base, model):
+    model.facts["A rehearsal"] = {"company": None, "stage": "system design", "outcome": "unknown"}
+    base.interview(
+        "alpha", "2026-03-10", title="A rehearsal", notes=(note(NIL_MAP),), kind=Kind.MOCK, stage=PostStage.SYSTEM_DESIGN
+    )
+
+    base.build(model)
+
+    (occurrence,) = base.cards()[NIL_MAP].occurrences
+    assert (occurrence.company, occurrence.stage, occurrence.outcome) == (None, Stage.MOCK, Outcome.UNKNOWN)
+
+
+@pytest.mark.parametrize("kind", [Kind.RETROSPECTIVE, Kind.CLUB_CALL, Kind.ENGLISH_CLUB, Kind.LECTURE, Kind.OTHER])
+def test_a_post_that_is_not_an_interview_names_no_company_no_stage_and_no_outcome(base, model, kind):
+    title = "Созвон клуба про собес в Acme"
+    model.facts[title] = {"company": "Acme", "stage": "technical", "outcome": "offer"}
+    base.interview("alpha", "2026-03-10", title=title, notes=(note(NIL_MAP),), kind=kind, stage=None)
+
+    base.build(model)
+
+    (occurrence,) = base.cards()[NIL_MAP].occurrences
+    assert (occurrence.company, occurrence.stage, occurrence.outcome) == (None, None, Outcome.UNKNOWN)
+    assert (occurrence.title, occurrence.url) == (title, "https://example.test/posts/alpha")
+
+
+def test_a_post_with_questions_and_no_kind_in_the_registry_stops_the_build(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),), kind=None, stage=None)
+
+    with pytest.raises(ValueError, match="alpha.*no kind"):
+        base.build(model)
 
 
 def test_a_company_name_in_cyrillic_is_refused(base, model):
