@@ -418,6 +418,51 @@ def test_every_card_has_a_subtopic_and_a_topic_without_a_list_is_refused(base, m
     assert all(prompts.SUBTOPICS[topic] for topic in prompts.SUBTOPICS)
 
 
+EVENT_SNAPSHOT = "The saved state of an entity at a position of its event stream."
+VISIBLE_ROWS = "The set of transactions whose changes a query sees."
+MVCC = "How does MVCC hide rows that are not committed yet?"
+
+
+def test_a_word_that_names_two_things_keeps_an_explanation_for_each(base, model):
+    model.fields[NIL_MAP] = {"terms": [{"name": "snapshot", "explanation": EVENT_SNAPSHOT}]}
+    model.fields[CHANNEL] = {"terms": [{"name": "Snapshot", "explanation": VISIBLE_ROWS}]}
+    model.fields[MVCC] = {"terms": [{"name": "snapshot", "explanation": "What a query may see under MVCC."}]}
+    model.senses["snapshot"] = [[1], [2, 3]]
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL), note(MVCC)))
+
+    base.build(model)
+
+    cards = base.cards()
+    assert [cards[question].terms[0].explanation for question in (NIL_MAP, CHANNEL, MVCC)] == [
+        EVENT_SNAPSHOT,
+        VISIBLE_ROWS,
+        VISIBLE_ROWS,
+    ]
+    assert {cards[question].terms[0].name for question in (NIL_MAP, CHANNEL, MVCC)} == {"snapshot"}
+    (request,) = model.asked("senses")
+    assert f"1. {EVENT_SNAPSHOT}\n   Card: {NIL_MAP}" in request
+    assert f"2. {VISIBLE_ROWS}\n   Card: {CHANNEL}" in request
+
+
+def test_a_term_explained_the_same_way_everywhere_is_not_asked_about(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL)))
+
+    base.build(model)
+
+    assert model.asked("senses") == []
+
+
+@pytest.mark.parametrize("senses", [[[1]], [[1], [1, 2]], [[1], [2], [3]]])
+def test_senses_that_do_not_hold_every_explanation_once_are_refused(base, model, senses):
+    model.fields[NIL_MAP] = {"terms": [{"name": "snapshot", "explanation": EVENT_SNAPSHOT}]}
+    model.fields[CHANNEL] = {"terms": [{"name": "snapshot", "explanation": VISIBLE_ROWS}]}
+    model.senses["snapshot"] = senses
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL)))
+
+    with pytest.raises(ExtractError, match="snapshot"):
+        base.build(model)
+
+
 def test_one_term_has_one_explanation_on_every_card_of_a_language(base, model):
     model.fields[NIL_MAP] = {"terms": [{"name": "Bucket", "explanation": "Eight slots that share the low bits of the hash."}]}
     model.fields[CHANNEL] = {"terms": [{"name": "bucket", "explanation": "A group of slots."}]}

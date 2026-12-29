@@ -27,7 +27,7 @@ from content_scraper.stages.cards import (
     asked_soft,
     owner_cards,
     topic_subtopics,
-    with_one_explanation_per_term,
+    with_one_explanation_per_sense,
 )
 from content_scraper.stages.extract import _question_key, _transcript_lines
 from content_scraper.stages.owner_notes import OwnerPage
@@ -444,7 +444,8 @@ def build_cards(
         for asked in group
         if origin[asked] is Origin.INTERVIEW
     )
-    cards = tuple(sorted(with_one_explanation_per_term(pointing_at_the_same_question(cards, pairs)), key=lambda card: card.id))
+    cards = pointing_at_the_same_question(cards, pairs)
+    cards = tuple(sorted(with_one_explanation_per_sense(cards, builder.senses(cards)), key=lambda card: card.id))
     retired = retired_cards(ledger)
     outline = tuple(TopicOutline(topic=topic, subtopics=listed) for topic, listed in subtopics.items())
     rewritten = _saved_when_changed(store, judged(store, cards), retired, outline, now)

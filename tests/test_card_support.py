@@ -49,6 +49,7 @@ class FakeModel:
         self.owner_fields: dict[str, dict] = {}
         self.advice_fields: dict[str, dict] = {}
         self.repeats: dict[str, str] = {}
+        self.senses: dict[str, list[list[int]]] = {}
         self.mistake_without_correction = False
         self.answers_one_card_of_a_batch = False
         self.fail_on: str | None = None
@@ -69,6 +70,7 @@ class FakeModel:
             prompts.ADVICE_PROMPT: "advice",
             prompts.COMPANY_QUESTIONS_PROMPT: "company",
             prompts.REPEATS_PROMPT: "repeats",
+            prompts.SENSES_PROMPT: "senses",
         }[system_prompt]
         if name == self.fail_on:
             raise ExtractError(f"{label}: the model is down")
@@ -220,6 +222,14 @@ class FakeModel:
                 for number, question in re.findall(r"^(\d+)\. (.*)$", asked, re.M)
             ]
         }
+
+    def _senses(self, request: str) -> dict:
+        terms = []
+        for number, section in re.findall(r'<term number="(\d+)">\n(.*?)\n</term>', request, re.S):
+            name = re.search(r"Term: (.*)", section).group(1)
+            explained = [int(found) for found in re.findall(r"^(\d+)\. ", section, re.M)]
+            terms.append({"number": int(number), "senses": self.senses.get(name, [explained])})
+        return {"terms": terms}
 
     def _owner(self, request: str) -> dict:
         subtopic = _offered_subtopic(request)

@@ -67,6 +67,7 @@ OWNER_BATCH_CHARS = 14_000
 ADVICE_BATCH = 6
 COMPANY_BATCH = 1
 REPEATS_BATCH = 40
+SENSES_BATCH = 20
 MAX_NOTES_OF_A_COMPANY_QUESTION = 3
 CODE_IN_TEXT = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 STAGE_ON_A_CARD = {
@@ -357,6 +358,10 @@ class _RepeatsReply(_Strict):
     questions: list[_RepeatReply]
 
 
+class _SensesReply(_Strict):
+    senses: list[list[int]]
+
+
 def note_key(pool: str, post_id: str, question: str) -> str:
     digest = hashlib.sha256(_question_key(question).encode()).hexdigest()[:KEY_DIGEST_CHARS]
     return f"{pool}:{post_id}:{digest}"
@@ -445,14 +450,21 @@ def topic_subtopics(pages: Sequence[OwnerPage]) -> dict[str, tuple[str, ...]]:
     return known
 
 
-def with_one_explanation_per_term(cards: Sequence[Card]) -> tuple[Card, ...]:
-    first: dict[tuple[str, str], Term] = {}
+def with_one_explanation_per_sense(
+    cards: Sequence[Card], standing_for: Mapping[tuple[str, str], Mapping[str, str]]
+) -> tuple[Card, ...]:
+    spelled: dict[tuple[str, str], str] = {}
     for card in sorted(cards, key=lambda card: card.id):
         for term in card.terms:
-            first.setdefault((card.language, term.name.casefold()), term)
+            spelled.setdefault((card.language, term.name.casefold()), term.name)
+
+    def explained(card: Card, term: Term) -> Term:
+        place = (card.language, term.name.casefold())
+        senses = standing_for.get(place)
+        return Term(name=spelled[place], explanation=term.explanation if senses is None else senses[term.explanation])
+
     return tuple(
-        card.model_copy(update={"terms": tuple(first[card.language, term.name.casefold()] for term in card.terms)})
-        for card in cards
+        card.model_copy(update={"terms": tuple(explained(card, term) for term in card.terms)}) for card in cards
     )
 
 
@@ -878,6 +890,33 @@ class CardBuilder:
                 )
         return OwnerNotes(notes=tuple(notes), skipped_blocks=skipped)
 
+    def senses(self, cards: Sequence[Card]) -> dict[tuple[str, str], dict[str, str]]:
+        given: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
+        for card in sorted(cards, key=lambda card: card.id):
+            for term in card.terms:
+                explained = given.setdefault((card.language, term.name.casefold()), {})
+                explained.setdefault(term.explanation, (term.name, card.question))
+        places = {f"{language}:{name}": (language, name) for (language, name), explained in given.items() if len(explained) > 1}
+        replies = self._answered(
+            prompt=prompts.SENSES_PROMPT,
+            schema=prompts.SENSES_SCHEMA,
+            list_name="terms",
+            tag="term",
+            model=_SensesReply,
+            sections={key: _term_section(place[0], given[place]) for key, place in places.items()},
+            batch_size=SENSES_BATCH,
+            label="senses of terms",
+            preface="",
+            check=lambda key, reply: _check_senses(key, reply, len(given[places[key]])),
+        )
+        standing_for: dict[tuple[str, str], dict[str, str]] = {}
+        for key, reply in replies.items():
+            explanations = list(given[places[key]])
+            standing_for[places[key]] = {
+                explanations[number - 1]: explanations[min(sense) - 1] for sense in reply.senses for number in sense
+            }
+        return standing_for
+
     def duplicates(self, cards: Sequence[Card]) -> list[tuple[str, ...]]:
         buckets: dict[tuple[str, str], list[Card]] = {}
         for card in sorted(cards, key=lambda card: card.id):
@@ -1062,6 +1101,18 @@ def _validated[Item: BaseModel](model: type[Item], payload: object, label: str) 
         return model.model_validate(payload)
     except ValidationError as error:
         raise ExtractError(f"{label}: the model reply does not match the schema: {error}") from error
+
+
+def _term_section(language: str, explained: Mapping[str, tuple[str, str]]) -> str:
+    name = next(iter(explained.values()))[0]
+    lines = [f"Term: {name}", f"Language: {language}"]
+    for number, (explanation, (_, question)) in enumerate(explained.items(), start=1):
+        lines.append(f"{number}. {_one_line(explanation)}\n   Card: {_one_line(question)}")
+    return "\n".join(lines)
+
+
+def _check_senses(key: str, reply: _SensesReply, explanations: int) -> None:
+    _check_numbers([number for sense in reply.senses for number in sense], explanations, f"senses of the term {key}")
 
 
 def _check_numbers(numbers: list[object], expected: int, label: str) -> None:
