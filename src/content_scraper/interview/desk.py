@@ -16,12 +16,18 @@ from content_scraper.interview.plan import LANGUAGES, InterviewKind, Plan
 from content_scraper.interview.records import Assessment, Interviewer, Listening, Out, SessionState
 from content_scraper.interview.selection import NoCards, Picker, question_of, topics_on_offer
 from content_scraper.interview.storage import SessionStore
+from content_scraper.interview.handin import NotReadable, handed
+from content_scraper.interview.taskrecords import TaskKind
+from content_scraper.interview.taskroom import Render, TaskRoom
+from content_scraper.interview.taskselection import NoTasks, Wanted
+from content_scraper.interview.taskstore import TaskStore
+from content_scraper.tasks.contract import CodingForm
 from content_scraper.study import STUDY_DIRECTORY, owner_story, record_external_result
 from content_scraper.study.engine import REWRITE_STORY_COMMAND, SKIP_COMMAND
 from content_scraper.study.tutor import Tutor
 
 TOPIC_BUTTONS = 20
-DEFAULTS = {"kind": "technical", "language": "ru", "topics": "[]", "subtopic": "", "length": "5", "voice": "off"}
+DEFAULTS = {"kind": "technical", "language": "ru", "topics": "[]", "subtopic": "", "length": "5", "voice": "off", "task": "", "form": "", "code": ""}
 KIND_NAMES = {
     InterviewKind.TECHNICAL: "техническое по темам",
     InterviewKind.DESIGN: "system design",
@@ -29,6 +35,12 @@ KIND_NAMES = {
     InterviewKind.RECRUITER: "скрининг с рекрутером",
     InterviewKind.MIXED: "смешанное, как технический раунд",
 }
+TASK_KIND_NAMES = {
+    TaskKind.CODING: "live coding по задачам из записей",
+    TaskKind.SYSDESIGN: "system design по задачам из записей",
+}
+TASK_KINDS = frozenset(kind.value for kind in TaskKind)
+ANY = "any"
 COMMANDS = """\
 Учёба:
 /learn — темы для учёбы
@@ -47,8 +59,15 @@ COMMANDS = """\
 /skip — пропустить вопрос
 /end — закончить досрочно
 /report — разбор последнего интервью
-/answer и номер — эталонный ответ на вопрос из разбора"""
-IDLE = "Сейчас ничего не идёт. /begin — интервью, /study — занятие, /start — все команды."
+/answer и номер — эталонный ответ на вопрос из разбора
+
+Задачи (вид coding или sysdesign):
+/task — номер задачи или any, /form — вид задачи с кодом, /code — язык кода
+/length 30m — своё время вместо длины записи
+/begin — получить задачу, /submit — сдать код или схему, /end — закончить
+/report — разбор, /answer — решение из записи и ссылка на неё"""
+IDLE = "Сейчас ничего не идёт. /begin — интервью или задача, /study — занятие, /start — все команды."
+FILES_ONLY_IN_A_TASK = "Файлы принимаю только во время задачи: как код или схему."
 STUDY_SOURCE = "interview"
 DEBRIEF_DID_NOT_FIT = (
     "Разбор не получился: модель дважды вернула оценки, которые не сходятся с карточками. "
@@ -95,6 +114,8 @@ class Desk:
         rng: random.Random,
         new_session_id: Callable[[], str],
         zone: tzinfo,
+        task_store: TaskStore,
+        render: Render,
     ):
         self._cards_file = data_directory / CARDS_FILE
         self._study_directory = data_directory / STUDY_DIRECTORY
@@ -105,6 +126,9 @@ class Desk:
         self._new_session_id = new_session_id
         self._send_notice: Callable[[str], None] = _no_channel
         self._classroom = Classroom(data_directory, store, tutor, clock, zone, self._notify)
+        self._tasks = TaskRoom(
+            data_directory, task_store, model, clock, rng, new_session_id, render, self._card_questions
+        )
         self._interview: Interview | None = None
         self._cards: dict[str, Card] = {}
         self._resume()
@@ -115,6 +139,8 @@ class Desk:
         self._send_notice = send
 
     def listening(self) -> Listening | None:
+        if self._tasks.active():
+            return self._tasks.listening()
         if self._interview is None:
             return self._classroom.listening()
         state = self._interview.state
@@ -136,12 +162,28 @@ class Desk:
         elif self._interview is not None:
             reply = self._interview.hear(text, spoken=spoken)
             yield from self._after(reply.text, reply.finished)
+        elif self._tasks.active():
+            yield from self._tasks.hear(text, spoken)
         elif self._classroom.active():
             if spoken:
                 yield Out(f"Распознано: {text}")
             yield from self._classroom.hear(text, spoken)
         else:
             yield Out(IDLE)
+
+    def hand_in(self, name: str, content: bytes) -> Iterator[Out]:
+        if not self._tasks.active():
+            yield Out(FILES_ONLY_IN_A_TASK)
+            return
+        try:
+            file = handed(name, content)
+        except NotReadable as error:
+            yield Out(f"Не принято: {error}")
+            return
+        yield from self._tasks.hand_in((file,))
+
+    def _card_questions(self) -> dict[str, str]:
+        return {card_id: card.question for card_id, card in _by_id_asked_under(self._load_file()).items()}
 
     def _notify(self, notice: str) -> None:
         self._send_notice(notice)
@@ -187,7 +229,38 @@ class Desk:
             minutes=int(length.removesuffix("m")) if in_minutes else None,
         )
 
+    def _task_kind(self) -> TaskKind | None:
+        return TaskKind(self._setting("kind")) if self._setting("kind") in TASK_KINDS else None
+
+    def _wanted(self, kind: TaskKind) -> Wanted:
+        return Wanted(
+            kind=kind,
+            task_id=self._setting("task") or None,
+            form=CodingForm(self._setting("form")) if self._setting("form") and kind is TaskKind.CODING else None,
+            programming_language=self._setting("code") or None,
+            language=None,
+        )
+
+    def _task_minutes(self) -> int | None:
+        length = self._setting("length")
+        return int(length.removesuffix("m")) if length.endswith("m") else None
+
+    def _task_settings_line(self, kind: TaskKind) -> str:
+        minutes = self._task_minutes()
+        coding = kind is TaskKind.CODING
+        parts = [
+            TASK_KIND_NAMES[kind],
+            f"задача: {self._setting('task') or 'любая'}",
+            *([f"вид: {self._setting('form') or 'любой'}", f"язык кода: {self._setting('code') or 'любой'}"] if coding else []),
+            "время: как в записи" if minutes is None else f"время: {minutes} мин",
+            f"голос: {self._setting('voice')}",
+        ]
+        return "; ".join(parts)
+
     def _settings_line(self) -> str:
+        task_kind = self._task_kind()
+        if task_kind is not None:
+            return self._task_settings_line(task_kind)
         topics = json.loads(self._setting("topics"))
         length = self._setting("length")
         parts = [
@@ -222,6 +295,10 @@ class Desk:
             "/study": self._study,
             "/stop": self._stop,
             "/story": self._story,
+            "/task": self._set_task,
+            "/form": self._set_form,
+            "/code": self._set_code,
+            "/submit": self._submit,
         }
         if name not in handlers:
             yield Out(f"Такой команды нет: {name}\n\n{COMMANDS}")
@@ -232,6 +309,8 @@ class Desk:
         lines = ["Учёба и тренировочное интервью по базе знаний. Отвечай голосовым сообщением или текстом.", ""]
         if self._interview is not None:
             lines.extend(["Интервью идёт. Последний вопрос:", last_question(self._interview.state.asked[-1]), ""])
+        if self._tasks.active():
+            lines.extend(["Идёт задача. Сдать: /submit, закончить: /end.", ""])
         if self._classroom.active():
             lines.extend(["Идёт занятие. Показать текущий шаг: /study", ""])
         lines.extend([f"Настройки интервью: {self._settings_line()}", "", COMMANDS])
@@ -240,6 +319,8 @@ class Desk:
     def _busy(self) -> Out | None:
         if self._interview is not None:
             return Out("Идёт интервью. Сначала закончи его: /end.")
+        if self._tasks.active():
+            return Out("Идёт задача. Сначала закончи её: /end.")
         if self._classroom.active():
             return Out("Идёт занятие. Сначала закончи его: /stop.")
         return None
@@ -253,13 +334,16 @@ class Desk:
         yield from [busy] if busy is not None else self._classroom.daily(argument)
 
     def _queue(self, argument: str) -> Iterator[Out]:
-        yield from [self._busy()] if self._interview is not None else self._classroom.queue()
+        yield from [self._busy()] if self._in_a_session() else self._classroom.queue()
 
     def _progress(self, argument: str) -> Iterator[Out]:
-        yield from [self._busy()] if self._interview is not None else self._classroom.progress()
+        yield from [self._busy()] if self._in_a_session() else self._classroom.progress()
+
+    def _in_a_session(self) -> bool:
+        return self._interview is not None or self._tasks.active()
 
     def _study(self, argument: str) -> Iterator[Out]:
-        if self._interview is not None:
+        if self._in_a_session():
             yield self._busy()
             return
         yield from self._classroom.start()
@@ -277,9 +361,10 @@ class Desk:
         if (busy := self._busy()) is not None:
             yield busy
             return
-        if argument not in {kind.value for kind in InterviewKind}:
-            listed = "\n".join(f"{kind.value} — {name}" for kind, name in KIND_NAMES.items())
-            yield Out(f"Вид интервью:\n{listed}", choices=tuple(f"/kind {kind.value}" for kind in InterviewKind))
+        names = KIND_NAMES | TASK_KIND_NAMES
+        if argument not in {kind.value for kind in names}:
+            listed = "\n".join(f"{kind.value} — {name}" for kind, name in names.items())
+            yield Out(f"Вид интервью:\n{listed}", choices=tuple(f"/kind {kind.value}" for kind in names))
             return
         self._store.set_setting("kind", argument)
         self._store.set_setting("topics", "[]")
@@ -371,9 +456,50 @@ class Desk:
         self._store.set_setting("voice", argument)
         yield self._changed()
 
+    def _set_task(self, argument: str) -> Iterator[Out]:
+        yield from self._set_task_filter("task", argument, None, "Номер задачи, например /task lc-0007, или /task any.")
+
+    def _set_form(self, argument: str) -> Iterator[Out]:
+        forms = tuple(form.value for form in CodingForm)
+        yield from self._set_task_filter("form", argument, forms, f"Вид задачи с кодом: {', '.join(forms)} или any.")
+
+    def _set_code(self, argument: str) -> Iterator[Out]:
+        yield from self._set_task_filter("code", argument, None, "Язык кода, например /code go, или /code any.")
+
+    def _set_task_filter(self, name: str, argument: str, allowed: tuple[str, ...] | None, usage: str) -> Iterator[Out]:
+        if (busy := self._busy()) is not None:
+            yield busy
+            return
+        if not argument or " " in argument or (allowed is not None and argument not in (*allowed, ANY)):
+            yield Out(usage, choices=() if allowed is None else tuple(f"/{name} {value}" for value in (*allowed, ANY)))
+            return
+        self._store.set_setting(name, "" if argument == ANY else argument)
+        yield self._changed()
+
+    def _submit(self, argument: str) -> Iterator[Out]:
+        if not self._tasks.active():
+            yield Out("Сдавать нечего: задача не идёт. Начать: /kind coding или /kind sysdesign, затем /begin.")
+            return
+        yield from self._tasks.submit(argument)
+
+    def _begin_task(self, kind: TaskKind) -> Iterator[Out]:
+        if not self._tasks.available():
+            yield Out("Банка задач нет: его собирает python -m content_scraper.tasks rebuild.")
+            return
+        wanted = self._wanted(kind)
+        yield Out(f"Задача: {self._task_settings_line(kind)}. Подходящих задач: {len(self._tasks.on_offer(wanted))}.")
+        try:
+            yield from self._tasks.begin(wanted, self._task_minutes())
+        except NoTasks:
+            yield Out("В банке нет задач под эти настройки. Поменяй /task, /form или /code.")
+
     def _begin(self, argument: str) -> Iterator[Out]:
         if (busy := self._busy()) is not None:
             yield busy
+            return
+        task_kind = self._task_kind()
+        if task_kind is not None:
+            yield from self._begin_task(task_kind)
             return
         try:
             plan = self._plan()
@@ -394,6 +520,9 @@ class Desk:
         yield Out(reply.text, spoken_in=plan.language)
 
     def _skip(self, argument: str) -> Iterator[Out]:
+        if self._tasks.active():
+            yield Out("В задаче пропускать нечего. Закончить её: /end.")
+            return
         if self._interview is None:
             yield from self._classroom.hear(SKIP_COMMAND, spoken=False) if self._classroom.active() else [Out(IDLE)]
             return
@@ -401,6 +530,9 @@ class Desk:
         yield from self._after(reply.text, reply.finished)
 
     def _end(self, argument: str) -> Iterator[Out]:
+        if self._tasks.active():
+            yield from self._tasks.end()
+            return
         if self._interview is None:
             yield Out("Интервью не идёт. Занятие заканчивает /stop." if self._classroom.active() else IDLE)
             return
@@ -478,6 +610,9 @@ class Desk:
             yield busy
             return
         last = self._store.last_finished()
+        if self._a_task_was_last(last):
+            yield from self._tasks.report()
+            return
         if last is None:
             yield Out("Завершённых интервью пока нет.")
             return
@@ -498,6 +633,9 @@ class Desk:
             yield busy
             return
         last = self._store.last_finished()
+        if self._a_task_was_last(last):
+            yield from self._tasks.reference()
+            return
         if last is None or last[1] is None:
             yield Out("Эталонные ответы показываются после разбора: /report.")
             return
@@ -508,3 +646,9 @@ class Desk:
             yield Out(render_reference(last[1], _by_id_asked_under(self._load_file()), int(argument)))
         except NoSuchQuestion:
             yield Out(f"В разборе вопросы с 1 по {len(last[1].results)}.")
+
+    def _a_task_was_last(self, last: tuple[SessionState, Assessment | None] | None) -> bool:
+        task_finished_at = self._tasks.last_finished_at()
+        if task_finished_at is None:
+            return False
+        return last is None or last[0].finished_at is None or task_finished_at >= last[0].finished_at

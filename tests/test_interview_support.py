@@ -31,6 +31,7 @@ from content_scraper.interview.records import (
     TurnRequest,
 )
 from content_scraper.interview.storage import SessionStore
+from content_scraper.interview.taskstore import TaskStore
 from content_scraper.study.lessons import Source
 from content_scraper.study.tutor import Judgement, LessonDraft
 
@@ -314,6 +315,10 @@ def marked(card: Card, said: str) -> Judgement:
     )
 
 
+def never_rendered(drawing: Path, page: int, picture: Path) -> None:
+    raise AssertionError("nothing is rendered in this test")
+
+
 def desk_over(
     tmp_path: Path,
     cards: Sequence[Card],
@@ -323,6 +328,7 @@ def desk_over(
     notices: list[str] | None = None,
     retired: Sequence[Retired] = (),
     rng: random.Random | None = None,
+    render: Callable[[Path, int, Path], None] | None = None,
 ) -> Desk:
     save_cards(tmp_path / "cards.json", tuple(cards), tuple(retired), outline_of(cards), STARTED_AT)
     desk = Desk(
@@ -334,6 +340,8 @@ def desk_over(
         rng=rng if rng is not None else random.Random(7),
         new_session_id=session_ids(),
         zone=UTC,
+        task_store=TaskStore(tmp_path / "interview" / "sessions.sqlite"),
+        render=render if render is not None else never_rendered,
     )
     desk.notices_to((notices if notices is not None else []).append)
     return desk
