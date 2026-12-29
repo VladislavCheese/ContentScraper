@@ -303,13 +303,18 @@ def test_the_plan_names_the_languages_the_prompts_know():
 
 def test_the_delivery_form_is_chosen_from_the_card_and_each_form_has_its_own_marks():
     personal = judged_item(1, kind=CardKind.EXPERIENCE)
-    story, stance = assess_schema(debrief_of(personal))["properties"]["questions"]["properties"]["1"]["properties"]["delivery"]["anyOf"]
+    story, stance, plain = assess_schema(debrief_of(personal))["properties"]["questions"]["properties"]["1"]["properties"]["delivery"]["anyOf"]
 
     assert story["properties"]["form"]["enum"] == ["story"]
-    assert story["required"] == ["form", "situation", "task", "action", "result", "concrete_result", "length", "remark"]
+    assert story["required"] == ["form", "situation", "task", "action", "result", "concrete_result", "remark"]
     assert stance["properties"]["form"]["enum"] == ["stance"]
-    assert stance["required"] == ["form", "direct", "reasons", "concrete", "length", "remark"]
+    assert stance["required"] == ["form", "direct", "reasons", "concrete", "remark"]
+    assert plain == {"type": "object", "additionalProperties": False, "required": ["form"], "properties": {"form": {"type": "string", "enum": ["plain"]}}}
     assert story["additionalProperties"] is False and stance["additionalProperties"] is False
+    for prompt in (ASSESS_PROMPT, SPOKEN_ASSESS_PROMPT):
+        assert "plain when the question asks for a fact about the candidate or for logistics" in prompt
+        assert "what the candidate would ask the company" in prompt
+        assert "The length is counted by the program" in prompt
     for prompt in (ASSESS_PROMPT, SPOKEN_ASSESS_PROMPT):
         assert "choose it from the card alone, its question and key points, before you read the answer" in prompt
         assert "stance when the question asks about motives, preferences, plans, habits or opinions" in prompt
@@ -353,7 +358,7 @@ def test_the_debrief_schema_names_every_mark_the_cards_need_so_that_none_can_be_
     assert first["properties"]["story_difference"] == {"type": "null"}
     assert first["properties"]["fell_into_common_mistake"] == {"type": "boolean"}
     assert third["properties"]["bonus_points"] == {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
-    assert [form["properties"]["form"]["enum"] for form in third["properties"]["delivery"]["anyOf"]] == [["story"], ["stance"]]
+    assert [form["properties"]["form"]["enum"] for form in third["properties"]["delivery"]["anyOf"]] == [["story"], ["stance"], ["plain"]]
     assert third["properties"]["story_difference"] == {"type": "string"}
     assert third["properties"]["fell_into_common_mistake"] == {"type": "boolean", "enum": [False]}
 

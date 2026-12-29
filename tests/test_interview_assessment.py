@@ -13,6 +13,7 @@ from test_interview_support import (
     map_card,
     moving_on,
     plan,
+    nothing_to_judge,
     put_well,
     told_well,
     verdict_on,
@@ -24,7 +25,7 @@ from content_scraper.interview.claude import assess_request_text
 from content_scraper.interview.engine import Interview, ModelBrokeContract
 from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.plan import InterviewKind
-from content_scraper.interview.records import AssessReply, Grade, ItemVerdict, KeyPointResult, QuestionResult, SpokenLength, StoryDelivery, Verdict
+from content_scraper.interview.records import AssessReply, Grade, ItemVerdict, KeyPointResult, QuestionResult, SpokenLength, StoryDelivery, StoryTold, Verdict
 from content_scraper.interview.selection import Picker
 
 STORY = card(
@@ -164,9 +165,7 @@ def test_a_behavioural_answer_gets_a_remark_on_how_it_was_told():
     state, cards, model = finished_session(
         (STORY,), [moving_on(next_question=None)], ["We argued about a migration and I ran an experiment."], InterviewKind.BEHAVIOURAL
     )
-    told = StoryDelivery(
-        form="story", situation=True, task=False, action=True, result=False, concrete_result=False, length=SpokenLength.SHORT, remark="Name the numbers."
-    )
+    told = StoryTold(form="story", situation=True, task=False, action=True, result=False, concrete_result=False, remark="Name the numbers.")
     model.will_assess(
         AssessReply(items=(verdict_on(1, [True, True, False], delivery=told),), summary="Too thin.")
     )
@@ -174,8 +173,8 @@ def test_a_behavioural_answer_gets_a_remark_on_how_it_was_told():
     assessment = assess(state, cards, model, {})
     report = render_report(assessment, cards)
 
-    assert assessment.results[0].delivery == told
-    assert "Delivery: the story lacks: task, result; no concrete result; too short. Name the numbers." in report
+    assert assessment.results[0].delivery == StoryDelivery(**told.model_dump(), length=SpokenLength.SHORT)
+    assert "Delivery: the story lacks: task, result; no concrete result; words in the answer: 10, too short. Name the numbers." in report
     assert "Question 1 (behavioural, delivery is judged)" in assess_request_text(model.assess_requests[0])
 
 
@@ -330,25 +329,35 @@ LEAVING = card(
 )
 
 
-def report_on_leaving(told, language="en") -> str:
+def report_on_leaving(told, language="en", answer="I want more scale.") -> str:
     asked = LEAVING.model_copy(update={"language": language})
     by_id = {asked.id: asked}
     chosen_plan = plan(InterviewKind.BEHAVIOURAL, questions=1, language=language)
     model = ScriptedInterviewer([moving_on(next_question=None)])
     interview, _ = Interview.begin("session-1", chosen_plan, by_id, Picker((asked,), chosen_plan, (), random.Random(2)), model, Clock())
-    interview.hear("I want more scale.")
+    interview.hear(answer)
     model.will_assess(AssessReply(items=(verdict_on(1, [True, True], delivery=told),), summary="Fine."))
     return render_report(assess(interview.state, by_id, model, {}), by_id)
 
 
 def test_an_answer_about_motives_is_judged_by_directness_reasons_and_specifics_and_not_as_a_story():
-    vague = put_well().model_copy(update={"direct": False, "concrete": False, "length": SpokenLength.LONG, "remark": "Start with the reason."})
+    vague = put_well().model_copy(update={"direct": False, "concrete": False, "remark": "Start with the reason."})
+    fifty_seven_words = " ".join(["word"] * 57)
+    four_hundred_words = " ".join(["word"] * 400)
 
-    assert "Delivery: direct, with reasons and specifics; length is fine." in report_on_leaving(put_well())
-    assert "Delivery: the answer lacks: a direct answer to the question, specifics; too long. Start with the reason." in report_on_leaving(vague)
-    assert "Подача: в ответе не хватает: прямого ответа на вопрос, конкретики; слишком длинно." in report_on_leaving(vague, "ru")
-    assert "Подача: отвечено прямо, с причинами и конкретикой; длина в норме." in report_on_leaving(put_well(), "ru")
+    assert "Delivery: direct, with reasons and specifics; words in the answer: 57, length is fine." in report_on_leaving(put_well(), answer=fifty_seven_words)
+    assert "Delivery: the answer lacks: a direct answer to the question, specifics; words in the answer: 400, too long. Start with the reason." in report_on_leaving(
+        vague, answer=four_hundred_words
+    )
+    assert "Подача: в ответе не хватает: прямого ответа на вопрос, конкретики; слов в ответе: 400, слишком длинно." in report_on_leaving(vague, "ru", four_hundred_words)
+    assert "Подача: отвечено прямо, с причинами и конкретикой; слов в ответе: 4, слишком коротко." in report_on_leaving(put_well(), "ru")
     assert all(part not in report_on_leaving(vague) for part in ("situation", "the story lacks", "concrete result"))
+
+
+def test_a_factual_question_or_questions_to_the_company_get_no_remark_on_delivery():
+    report = report_on_leaving(nothing_to_judge())
+
+    assert "Delivery" not in report and "words in the answer" not in report
 
 
 def test_a_delivery_that_mixes_the_two_forms_does_not_pass_as_a_reply():
@@ -361,7 +370,7 @@ def test_a_delivery_that_mixes_the_two_forms_does_not_pass_as_a_reply():
                 "fell_into_common_mistake": False,
                 "remark": "",
                 "story_difference": None,
-                "delivery": {"form": "stance", "situation": True, "task": True, "action": True, "result": True, "concrete_result": True, "length": "fine", "remark": ""},
+                "delivery": {"form": "stance", "situation": True, "task": True, "action": True, "result": True, "concrete_result": True, "remark": ""},
             }
         )
 

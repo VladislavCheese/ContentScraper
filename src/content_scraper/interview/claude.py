@@ -8,12 +8,11 @@ from content_scraper.interview.records import (
     AssessReply,
     AssessRequest,
     Decision,
-    Delivery,
     Exchange,
     Intent,
     ItemVerdict,
     Role,
-    SpokenLength,
+    Told,
     TurnReply,
     TurnRequest,
 )
@@ -122,6 +121,7 @@ remark: one or two sentences to the candidate on what to fix in this answer: wha
 delivery: for a question marked behavioural or experience, how the answer was told; null for every other question. First choose the form, and choose it from the card alone, its question and key points, before you read the answer:
 - story when the question asks what happened: an episode, a conflict, a mistake, a decision or a piece of work from the candidate's past, as in "tell me about a time", "have you ever", "describe a situation". A question that asks for an episode and for what it taught is a story too.
 - stance when the question asks about motives, preferences, plans, habits or opinions, or what the candidate would do: why they are leaving, what they expect from the next role, how they learn, how they usually work.
+- plain when the question asks for a fact about the candidate or for logistics (where they are based, notice period, availability, work permit, salary figure, current title or stack), or asks what the candidate would ask the company. A plain answer gets no judgement of delivery: return only the form.
 A story is judged by its parts:
 - situation, task, action, result: whether the story has each of them;
 - concrete_result: whether it names a concrete outcome, best of all a measurable one.
@@ -129,9 +129,8 @@ A stance is never measured against those parts. It is judged by three things:
 - direct: the first sentences answer the question that was asked, without a detour;
 - reasons: the candidate says why, with reasons of their own and not with general truths;
 - concrete: something specific backs it: a fact, an example, a number, a named technology or practice.
-Both forms also get:
-- length: short when the answer would take under half a minute to say (about 60 words), long when over two and a half minutes (about 350 words), otherwise fine;
-- remark: one sentence on the delivery, or an empty string.
+A story and a stance also get:
+- remark: one sentence on the delivery, or an empty string. The length is counted by the program and shown next to your remark: never state or estimate how long the answer was, in words or in time.
 
 story_difference: when the question comes with the candidate's own written story, one to three sentences on how the spoken answer differs from it: which facts, numbers or steps of the written story were left out or changed, and what was added. Say plainly when the spoken answer follows the story. Null when no written story is given.
 
@@ -150,14 +149,16 @@ def _delivery_schema(form: str, judged: tuple[str, ...]) -> dict:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["form", *judged, "length", "remark"],
+        "required": ["form", *judged, "remark"],
         "properties": {
             "form": {"type": "string", "enum": [form]},
             **{part: {"type": "boolean"} for part in judged},
-            "length": {"type": "string", "enum": [length.value for length in SpokenLength]},
             "remark": {"type": "string"},
         },
     }
+
+
+NOTHING_TO_JUDGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["form"], "properties": {"form": {"type": "string", "enum": ["plain"]}}}
 
 
 PHRASE_SCHEMA = {
@@ -187,6 +188,7 @@ def _verdict_schema(item: AssessItem) -> dict:
         "anyOf": [
             _delivery_schema("story", ("situation", "task", "action", "result", "concrete_result")),
             _delivery_schema("stance", ("direct", "reasons", "concrete")),
+            NOTHING_TO_JUDGE_SCHEMA,
         ]
     }
     properties = {
@@ -219,7 +221,7 @@ class _KeyedVerdict(BaseModel):
     bonus_points: dict[str, bool]
     fell_into_common_mistake: bool
     remark: str
-    delivery: Delivery | None
+    delivery: Told | None
     story_difference: str | None
 
 
