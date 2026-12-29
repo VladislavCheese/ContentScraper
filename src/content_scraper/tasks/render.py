@@ -12,7 +12,9 @@ from content_scraper.tasks.contract import (
     FollowUp,
     Number,
     RaisedBy,
+    Place,
     Source,
+    Withheld,
 )
 from content_scraper.tasks.diagram import Page, TextBlock
 
@@ -53,6 +55,17 @@ class DesignView(Protocol):
     numbers: Sequence[Number]
     clarifications: Sequence[Clarification]
     supplied_texts: Sequence[_Text]
+
+
+WITHHELD_TITLE = "Убрано из условия до попытки: выдаёт ответ"
+PLACE_NAMES = {
+    Place.STATEMENT: "Условие",
+    Place.CONSTRAINT: "Ограничение",
+    Place.FUNCTIONAL: "Функциональное требование",
+    Place.NON_FUNCTIONAL: "Нефункциональное требование",
+    Place.CLARIFICATION: "Уточнение",
+    Place.FOLLOW_UP: "Продолжение",
+}
 
 
 def clock(seconds: int) -> str:
@@ -98,6 +111,10 @@ def diagram_text(diagram: Diagram) -> str:
     return "\n".join(lines)
 
 
+def withheld_lines(withheld: Sequence[Withheld]) -> list[str]:
+    return [f"{PLACE_NAMES[item.place]}: {item.said}" for item in withheld]
+
+
 def unrecovered_text(items: Sequence[str]) -> str:
     if not items:
         return ""
@@ -130,6 +147,7 @@ def coding_solution_page(task: CodingTask) -> str:
     if solution.final_code:
         parts.append("## Код кандидата в конце")
         parts += [f"`{code.path}`\n{_fenced(code.content, code.language)}" for code in solution.final_code]
+    parts += _bullets(WITHHELD_TITLE, withheld_lines(task.withheld))
     parts += _validation(task.validation.screen_against_speech, task)
     return "\n\n".join(parts) + "\n"
 
@@ -158,6 +176,7 @@ def design_solution_page(task: DesignTask) -> str:
     parts += _bullets("Что критиковал интервьюер", solution.criticism)
     parts += _bullets("Что проверял интервьюер", task.evaluated)
     parts += ["## Как далеко зашли", solution.candidate_progress]
+    parts += _bullets(WITHHELD_TITLE, withheld_lines(task.withheld))
     parts += _validation(task.validation.screen_against_speech, task)
     return "\n\n".join(parts) + "\n"
 

@@ -48,7 +48,7 @@ def test_a_coding_task_is_composed_audited_solved_linked_and_built(tmp_path):
     task = builder(tmp_path, model, stills).build(work(tmp_path))
 
     assert isinstance(task, CodingTask)
-    assert model.stages() == ["compose", "audit", "solve", "link"]
+    assert model.stages() == ["compose", "audit", "giveaways", "solve", "link"]
     assert stills.taken == [0, 30]
     assert task.id == "lc-0001" and task.state is State.COMPLETE
     assert task.validation.audit.state is Agreement.AGREES
@@ -90,7 +90,7 @@ def test_findings_of_the_audit_go_back_to_the_writer_and_are_recorded(tmp_path):
 
     task = builder(tmp_path, model).build(work(tmp_path))
 
-    assert model.stages() == ["compose", "audit", "revise", "solve", "link"]
+    assert model.stages() == ["compose", "audit", "revise", "giveaways", "solve", "link"]
     revision = model.asked[2]
     assert "1. Not in the recording: the function name" in revision.request
     assert "2. Given in the recording and absent from the task: the slice may be nil (second 20)" in revision.request
@@ -117,8 +117,8 @@ def test_a_task_that_cannot_be_solved_gets_a_second_look_with_more_frames_and_wi
 
     task = builder(tmp_path, model, stills).build(Work("lc-0001", long_recording, located(), span(start=0, end=60)))
 
-    assert model.stages() == ["compose", "audit", "solve", "revise", "solve", "link"]
-    second_look = model.asked[3]
+    assert model.stages() == ["compose", "audit", "giveaways", "solve", "revise", "giveaways", "solve", "link"]
+    second_look = model.asked[4]
     assert "A solver could not find: what sum returns for nil" in second_look.request
     assert "[175] spoken line 175" in second_look.request and "[185] spoken line 185" not in second_look.request
     assert "[75] spoken line 75" not in model.asked[0].request
@@ -143,7 +143,7 @@ def test_a_task_still_unsolvable_after_the_second_look_is_incomplete_and_says_wh
 
     assert task.state is State.INCOMPLETE
     assert task.missing == ("the input format",) and task.unrecovered == ("the right half of the file is cut off",)
-    assert "Из записи не удалось восстановить:\n- the right half of the file is cut off" in model.asked[2].request
+    assert "Из записи не удалось восстановить:\n- the right half of the file is cut off" in model.asked[3].request
     assert task.validation.sufficiency.verdict is Verdict.INSUFFICIENT
 
 
@@ -166,7 +166,7 @@ def test_a_design_task_keeps_its_diagram_and_shows_it_to_the_solver_as_text(tmp_
     board = task.supplied_diagrams[0]
     assert (board.frame, board.at_seconds) == ("frames/post-1/media-1/t00000.jpg", 0)
     assert [node.id for node in board.nodes] == ["app", "api"]
-    solver = model.asked[2]
+    solver = model.asked[3]
     assert "client: App" in solver.request and "App → API" in solver.request
     assert "A reservation table." not in solver.request
     assert model.asked[1].must_open == ("t00000.jpg",)

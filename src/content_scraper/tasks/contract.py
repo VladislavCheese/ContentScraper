@@ -20,6 +20,15 @@ class CodingForm(StrEnum):
     REVIEW = "review"
 
 
+class Place(StrEnum):
+    STATEMENT = "statement"
+    CONSTRAINT = "constraint"
+    FUNCTIONAL = "functional requirement"
+    NON_FUNCTIONAL = "non-functional requirement"
+    CLARIFICATION = "clarification"
+    FOLLOW_UP = "follow-up"
+
+
 class RaisedBy(StrEnum):
     CANDIDATE = "candidate"
     INTERVIEWER = "interviewer"
@@ -121,6 +130,12 @@ class Example(_Frozen):
 class FollowUp(_Frozen):
     request: str = Field(min_length=1)
     at_seconds: int = Field(ge=0)
+
+
+class Withheld(_Frozen):
+    place: Place
+    said: str = Field(min_length=1)
+    gives_away: str = Field(min_length=1)
 
 
 class Evidence(_Frozen):
@@ -241,6 +256,7 @@ class CodingTask(_Frozen):
     validation: CodingValidation
     inferred: tuple[str, ...]
     unrecovered: tuple[str, ...]
+    withheld: tuple[Withheld, ...]
     state: State
     missing: tuple[str, ...]
 
@@ -304,6 +320,7 @@ class DesignTask(_Frozen):
     validation: DesignValidation
     inferred: tuple[str, ...]
     unrecovered: tuple[str, ...]
+    withheld: tuple[Withheld, ...]
     state: State
     missing: tuple[str, ...]
 

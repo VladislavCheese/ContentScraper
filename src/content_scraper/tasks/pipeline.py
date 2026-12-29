@@ -44,8 +44,10 @@ from content_scraper.tasks.contract import (
     Sufficiency,
     SuppliedText,
     Verdict,
+    Withheld,
 )
 from content_scraper.tasks.frames import FramesError, Stills, chosen_seconds, frames_at, samples_of
+from content_scraper.tasks.giveaways import UnknownItem, giveaways, without_giveaways
 from content_scraper.tasks.inventory import Inventory
 from content_scraper.tasks.ledger import Ledger
 from content_scraper.tasks.links import CardIndex, UnknownCard, linked_cards
@@ -114,7 +116,7 @@ class Builder:
         def attempted(item: Work) -> Task | str:
             try:
                 return self.build(item)
-            except (ModelError, FramesError, UnknownFrame, UnknownCard, ValidationError) as error:
+            except (ModelError, FramesError, UnknownFrame, UnknownCard, UnknownItem, ValidationError) as error:
                 logger.error("%s: %s", item.label, error)
                 return f"{item.label}: {type(error).__name__}: {str(error)[:400]}"
 
@@ -142,7 +144,8 @@ class Builder:
         resolutions: tuple[Resolution, ...] = ()
         if findings:
             draft, resolutions = revise(self._model, span, seen, draft, findings)
-        solved = self._solved(work.label, draft)
+        shown, withheld = without_giveaways(draft, giveaways(self._model, work.label, draft))
+        solved = self._solved(work.label, shown)
         looks = 1
         if solved.verdict is not Verdict.SUFFICIENT:
             closer = frames_at(
@@ -159,10 +162,11 @@ class Builder:
                 tuple(sorted({*frames, *closer}, key=lambda frame: frame.seconds)),
             )
             draft, _ = revise(self._model, span, wider, draft, solved.questions())
-            solved = self._solved(work.label, draft)
+            shown, withheld = without_giveaways(draft, giveaways(self._model, work.label, draft))
+            solved = self._solved(work.label, shown)
             looks = 2
-        card_ids = linked_cards(self._model, work.label, draft.title, draft.statement, self._cards.cards_of(recording.post_id))
-        return self._task(work, draft, resolutions, bool(findings), solved, looks, card_ids)
+        card_ids = linked_cards(self._model, work.label, shown.title, shown.statement, self._cards.cards_of(recording.post_id))
+        return self._task(work, shown, withheld, resolutions, bool(findings), solved, looks, card_ids)
 
     def _solved(self, label: str, draft: Draft) -> Solved:
         if isinstance(draft, CodingDraft):
@@ -170,7 +174,17 @@ class Builder:
         shown = [design_body(draft, draft.supplied_diagrams), *[diagram_text(_diagram(diagram, "")) for diagram in draft.supplied_diagrams]]
         return solve(self._model, label, "\n\n".join(shown) + unrecovered_text(draft.unrecovered), False)
 
-    def _task(self, work: Work, draft: Draft, resolutions: Sequence[Resolution], audited_with_findings: bool, solved: Solved, looks: int, card_ids: tuple[str, ...]) -> Task:
+    def _task(
+        self,
+        work: Work,
+        draft: Draft,
+        withheld: tuple[Withheld, ...],
+        resolutions: Sequence[Resolution],
+        audited_with_findings: bool,
+        solved: Solved,
+        looks: int,
+        card_ids: tuple[str, ...],
+    ) -> Task:
         recording = work.recording
         prefix = f"{FRAMES_DIRECTORY}/{recording.post_id}/{recording.media_id}/"
         facts = self._cards.facts_of(recording.post_id)
@@ -221,6 +235,7 @@ class Builder:
                 validation=CodingValidation(screen_against_speech=draft.differences, build=build_check(draft.starter), audit=checked, sufficiency=sufficiency),
                 inferred=draft.inferred,
                 unrecovered=draft.unrecovered,
+                withheld=withheld,
                 state=completeness,
                 missing=missing,
             )
@@ -252,6 +267,7 @@ class Builder:
             validation=DesignValidation(screen_against_speech=draft.differences, audit=checked, sufficiency=sufficiency),
             inferred=draft.inferred,
             unrecovered=draft.unrecovered,
+            withheld=withheld,
             state=completeness,
             missing=missing,
         )
