@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 
 from content_scraper.interview import database_path
+from content_scraper.interview.botlog import LOG_FORMAT, bot_log_kept
 from content_scraper.interview.claude import ASSESS_EFFORT, ASSESS_MODEL, TURN_EFFORT, TURN_MODEL, ClaudeCodeInterviewer
 from content_scraper.interview.desk import ANY, AS_RECORDED, TASK_KINDS, Desk
 from content_scraper.interview.drawings import render_page
@@ -88,7 +89,6 @@ def build_desk(args: argparse.Namespace) -> Desk:
     )
 
 
-LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 LOCAL_LOG = "local.log"
 
 logger = logging.getLogger(__name__)
@@ -115,14 +115,27 @@ def log_kept_out_of_the_dialogue(data_directory: Path) -> Iterator[None]:
         handler.close()
 
 
-def run_bot(args: argparse.Namespace) -> None:
-    environment = dict(os.environ)
-    token = required(environment, TOKEN_VARIABLE)
-    owner = owner_id(environment)
+def serve(args: argparse.Namespace, token: str, owner: int) -> None:
     ear = Ear(MlxWhisper)
     ear.warm_up("ru")
     with httpx.Client() as http:
         Bot(TelegramApi(http, API_BASE, token), owner, build_desk(args), ear, Voice()).run()
+
+
+def run_bot(args: argparse.Namespace) -> int:
+    environment = dict(os.environ)
+    token = required(environment, TOKEN_VARIABLE)
+    owner = owner_id(environment)
+    with bot_log_kept(args.data_dir, (token,), on_a_terminal=sys.stderr.isatty()):
+        try:
+            serve(args, token, owner)
+        except AnotherCopyPolls as error:
+            logger.error("another copy of the bot polls Telegram with the same token, this copy stops: %s", error)
+            return ANOTHER_COPY_EXIT_CODE
+        except Exception:
+            logger.exception("the bot stopped on an error")
+            raise
+    return 0
 
 
 def task_commands(args: argparse.Namespace) -> list[str]:
@@ -277,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("an interview over cards needs --language and one of --questions and --minutes")
     if args.mode == "local" and args.kind in TASK_KINDS and args.questions is not None:
         parser.error("a task is as long as its recording or as --minutes says, --questions does not apply")
-    if args.mode in ("bot", "check"):
+    if args.mode == "check":
         set_up_logging()
     else:
         logging.getLogger().setLevel(logging.INFO)
@@ -287,15 +300,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "check":
             return run_check(args.data_dir, real_surroundings(dict(os.environ)), print)
         if args.mode == "bot":
-            run_bot(args)
-        else:
-            run_local(args, sys.stdin)
+            return run_bot(args)
+        run_local(args, sys.stdin)
     except (MissingVariable, MissingProgram, Refused) as error:
         print(error, file=sys.stderr)
         return 2
-    except AnotherCopyPolls as error:
-        logger.error("another copy of the bot polls Telegram with the same token, this copy stops: %s", error)
-        return ANOTHER_COPY_EXIT_CODE
     return 0
 
 

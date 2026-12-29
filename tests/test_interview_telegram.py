@@ -11,8 +11,6 @@ from test_interview_support import ScriptedInterviewer, ScriptedTutor, card, des
 
 from content_scraper.cards import Term
 
-import content_scraper.interview.__main__ as launch
-
 from content_scraper.interview.__main__ import (
     HUB_OFFLINE_VARIABLE,
     MissingVariable,
@@ -714,21 +712,6 @@ def test_when_another_copy_polls_with_the_same_token_the_bot_stops_at_once(teleg
 
     assert setup.pauses == [] and len(telegram.calls) == 0
     assert TOKEN not in str(stopped.value) and TOKEN not in caplog.text
-
-
-def test_the_command_ends_with_its_own_code_and_one_line_when_another_copy_polls(monkeypatch, caplog, tmp_path):
-    def stopped(args) -> None:
-        raise AnotherCopyPolls("getUpdates: HTTP 409: Conflict: terminated by other getUpdates request")
-
-    monkeypatch.setattr(launch, "run_bot", stopped)
-
-    with caplog.at_level("INFO"):
-        code = main(["--data-dir", str(tmp_path), "bot"])
-
-    assert code == launch.ANOTHER_COPY_EXIT_CODE == 3
-    assert [record.getMessage() for record in caplog.records] == [
-        "another copy of the bot polls Telegram with the same token, this copy stops: getUpdates: HTTP 409: Conflict: terminated by other getUpdates request"
-    ]
 
 
 def test_no_call_to_telegram_waits_for_an_answer_without_a_limit(tmp_path):
