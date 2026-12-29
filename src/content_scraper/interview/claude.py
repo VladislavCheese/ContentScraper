@@ -18,6 +18,17 @@ from content_scraper.interview.records import (
     TurnRequest,
 )
 from content_scraper.interview.selection import PERSONAL_KINDS
+from content_scraper.interview.taskclaude import (
+    TASK_ASSESS_PROMPT,
+    TASK_TURN_PROMPT,
+    KeyedTaskAssessment,
+    by_number,
+    task_assess_schema,
+    task_assess_text,
+    task_turn_schema,
+    task_turn_text,
+)
+from content_scraper.interview.taskrecords import TaskAssessReply, TaskAssessRequest, TaskTurnReply, TaskTurnRequest
 from content_scraper.stages.extract import Effort, ExtractError, claude_code_output
 from content_scraper.study.claude_tutor import SPOKEN_NOTE
 
@@ -395,6 +406,23 @@ class ClaudeCodeInterviewer:
             label="interview debrief",
         )
         return _by_position(keyed, request)
+
+    def task_turn(self, request: TaskTurnRequest) -> TaskTurnReply:
+        return self._quick(TaskTurnReply, TASK_TURN_PROMPT, task_turn_schema(request), task_turn_text(request), "task turn")
+
+    def task_assess(self, request: TaskAssessRequest) -> TaskAssessReply:
+        keyed = _asked(
+            KeyedTaskAssessment,
+            executable=self._executable,
+            model=self._assess_model,
+            effort=self._assess_effort,
+            timeout_seconds=ASSESS_TIMEOUT_SECONDS,
+            system_prompt=TASK_ASSESS_PROMPT,
+            schema=task_assess_schema(request),
+            request=task_assess_text(request),
+            label="task debrief",
+        )
+        return by_number(keyed)
 
     def _quick[Shape: BaseModel](self, shape: type[Shape], prompt: str, schema: dict, request: str, label: str) -> Shape:
         return _asked(
