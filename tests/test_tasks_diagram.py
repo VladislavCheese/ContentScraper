@@ -2,6 +2,11 @@ import xml.etree.ElementTree as ET
 
 from content_scraper.tasks.contract import Arrow, Diagram, Edge, Group, Node, NodeKind
 from content_scraper.tasks.diagram import (
+    GROUP_TITLE_CHAR_WIDTH,
+    GROUP_TITLE_LINE_HEIGHT,
+    LABEL_LINE_HEIGHT,
+    TEXT_LINE_CHARS,
+    TEXT_LINE_HEIGHT,
     Page,
     TextBlock,
     cells_of,
@@ -237,3 +242,57 @@ def test_a_long_caption_is_broken_into_lines_and_the_shape_grows_with_it():
 
     assert node_value(caption) == "External payment<br>service (several<br>banks)"
     assert node_size(caption, NodeKind.EXTERNAL)[1] > node_size("Bank", NodeKind.EXTERNAL)[1]
+
+
+def test_a_frame_or_a_shape_drawn_without_a_caption_is_a_problem():
+    board = [Page("Дано", (), diagram())]
+    content = drawio(board).replace('value="Internal network"', 'value=""').replace('value="Mobile app"', 'value=""')
+
+    assert drawing_problems(content, board) == ["page 'Дано': frame inner has no title", "page 'Дано': shape app has no caption"]
+
+
+def test_a_frame_title_longer_than_the_frame_is_wrapped_and_the_shapes_start_below_it():
+    title = "The zone of the services that the company runs itself and that the candidate may change"
+    board = Diagram(
+        title="Board",
+        frame="frames/t00001.jpg",
+        at_seconds=1,
+        groups=(Group(id="own", label=title),),
+        nodes=(Node(id="api", label="API", kind=NodeKind.SERVICE, group="own", x=0.5, y=0.5),),
+        edges=(),
+        texts=(),
+    )
+
+    layout = laid_out(board)
+    frame = {cell.get("id"): cell for cell in page_cells(drawio([Page("Board", (), board)]), 0)}["g-own"]
+    lines = frame.get("value").split("<br>")
+
+    assert len(lines) > 2 and " ".join(lines) == title
+    assert max(len(line) for line in lines) * GROUP_TITLE_CHAR_WIDTH <= layout.groups["own"].width
+    assert layout.header >= len(lines) * GROUP_TITLE_LINE_HEIGHT and f"startSize={layout.header};" in frame.get("style")
+    assert layout.nodes["api"].y >= layout.header
+
+
+def test_a_paragraph_is_broken_into_lines_and_its_box_is_tall_enough_for_them():
+    paragraph = " ".join(["requirement"] * 60)
+    text = page_cells(drawio([Page("Задача", (TextBlock("Условие", f"{paragraph}\n\n{paragraph}", False),), None)]), 0)[2]
+    lines = text.get("value").split("<br>")
+
+    assert max(len(line) for line in lines[1:]) <= TEXT_LINE_CHARS and len(lines) > 16
+    assert int(text.find("mxGeometry").get("height")) >= len(lines) * TEXT_LINE_HEIGHT
+
+
+def test_a_block_of_code_is_as_wide_as_its_longest_line():
+    long_line = "x" * 160
+    code = page_cells(drawio([Page("Задача", (TextBlock("Schema", f"short\n{long_line}", True),), None)]), 0)[2]
+
+    assert int(code.find("mxGeometry").get("width")) >= 160 * 7.2 + 16
+    assert f"<pre>short\n{long_line}</pre>" in code.get("value")
+
+
+def test_a_note_is_broken_into_lines_and_its_box_grows_with_them():
+    board = Diagram(title="Board", frame="frames/t00001.jpg", at_seconds=1, groups=(), nodes=(Node(id="a", label="A", kind=NodeKind.SERVICE, group=None, x=0.5, y=0.5),), edges=(), texts=(" ".join(["note"] * 40),))
+    note = {cell.get("id"): cell for cell in page_cells(drawio([Page("Board", (), board)]), 0)}["note-1"]
+    lines = note.get("value").split("<br>")
+
+    assert len(lines) >= 6 and int(note.find("mxGeometry").get("height")) >= len(lines) * LABEL_LINE_HEIGHT

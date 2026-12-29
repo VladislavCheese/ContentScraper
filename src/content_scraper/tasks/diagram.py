@@ -24,11 +24,20 @@ LABEL_LINE_CHARS = 22
 LABEL_LINE_HEIGHT = 18
 NODE_PADDING = 30
 WIDE_PADDING = 80
+GROUP_TITLE_CHAR_WIDTH = 9
+GROUP_TITLE_LINE_HEIGHT = 18
+GROUP_TITLE_MARGIN = 12
 TEXT_WIDTH = 760
+TEXT_SPACING = 8
 TEXT_LINE_HEIGHT = 20
-TEXT_LINE_CHARS = 95
+TEXT_LINE_CHARS = 88
+TEXT_TITLE_CHARS = 76
+CODE_CHAR_WIDTH = 7.3
+CODE_MARGINS = 32
 TEXT_GAP = 20
 NOTE_WIDTH = 300
+NOTE_LINE_CHARS = 34
+NOTE_PADDING = 28
 
 NODE_STYLES = {
     NodeKind.SERVICE: "rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;",
@@ -66,7 +75,7 @@ ARROW_STYLES = {
     Arrow.BOTH: "endArrow=classic;startArrow=classic;",
     Arrow.NONE: "endArrow=none;",
 }
-GROUP_STYLE = "swimlane;startSize=30;html=1;fillColor=#F7F8FA;strokeColor=#D5DAE1;"
+GROUP_STYLE = "swimlane;startSize={header};html=1;whiteSpace=wrap;fillColor=#F7F8FA;strokeColor=#D5DAE1;"
 TEXT_STYLE = "text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacing=8;fontSize=13;strokeColor=#D5DAE1;fillColor=#FFFFFF;"
 CODE_STYLE = "text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacing=8;fontSize=12;fontFamily=Courier New;strokeColor=#D5DAE1;fillColor=#F7F8FA;"
 
@@ -157,6 +166,7 @@ class Layout:
     groups: dict[str, Box]
     width: int
     height: int
+    header: int
 
 
 def picture_of(diagram: Diagram) -> Picture:
@@ -260,38 +270,71 @@ def cells_of(diagram: Diagram) -> dict[str, tuple[int, int]]:
     return cells
 
 
+def frame_title_lines(caption: str, width: int) -> list[str]:
+    return textwrap.wrap(caption, max(4, (width - GROUP_TITLE_MARGIN) // GROUP_TITLE_CHAR_WIDTH)) or [""]
+
+
+def note_lines(note: str) -> list[str]:
+    return [piece for line in note.splitlines() for piece in textwrap.wrap(line, NOTE_LINE_CHARS) or [""]]
+
+
+def text_lines(block: TextBlock) -> list[str]:
+    if block.code:
+        return block.body.splitlines()
+    return [piece for line in block.body.splitlines() for piece in textwrap.wrap(line, TEXT_LINE_CHARS) or [""]]
+
+
+def text_title_lines(block: TextBlock) -> list[str]:
+    return textwrap.wrap(block.title, TEXT_TITLE_CHARS) or [""]
+
+
+def text_size(block: TextBlock) -> tuple[int, int]:
+    lines = text_lines(block)
+    height = (len(text_title_lines(block)) + len(lines) + 1) * TEXT_LINE_HEIGHT + 2 * TEXT_SPACING
+    if not block.code:
+        return TEXT_WIDTH, height
+    longest = max((len(line) for line in lines), default=0)
+    return max(TEXT_WIDTH, int(longest * CODE_CHAR_WIDTH) + 1 + 2 * TEXT_SPACING + CODE_MARGINS), height + CODE_MARGINS
+
+
 def laid_out(diagram: Diagram, top: int = MARGIN) -> Layout:
     cells = cells_of(diagram)
-    sizes = {shape.id: node_size(shape.caption, shape.kind) for shape in picture_of(diagram).shapes}
+    picture = picture_of(diagram)
+    sizes = {shape.id: node_size(shape.caption, shape.kind) for shape in picture.shapes}
     widths: dict[int, int] = {}
     heights: dict[int, int] = {}
     for node_id, (column, row) in cells.items():
         widths[column] = max(widths.get(column, 0), sizes[node_id][0])
         heights[row] = max(heights.get(row, 0), sizes[node_id][1])
     lefts = _offsets(widths, MARGIN + GROUP_PADDING, COLUMN_GAP)
-    tops = _offsets(heights, top + GROUP_HEADER + GROUP_PADDING, ROW_GAP)
+    header = GROUP_HEADER
+    for frame in picture.frames:
+        columns = [cells[shape.id][0] for shape in picture.shapes if shape.frame == frame.id]
+        inner = max(lefts[column] + widths[column] for column in columns) - min(lefts[column] for column in columns)
+        titled = len(frame_title_lines(frame.caption, inner + 2 * GROUP_PADDING)) * GROUP_TITLE_LINE_HEIGHT + GROUP_TITLE_MARGIN
+        header = max(header, titled)
+    tops = _offsets(heights, top + header + GROUP_PADDING, ROW_GAP)
     absolute = {
         node_id: Box(lefts[column] + (widths[column] - sizes[node_id][0]) // 2, tops[row] + (heights[row] - sizes[node_id][1]) // 2, *sizes[node_id])
         for node_id, (column, row) in cells.items()
     }
     groups: dict[str, Box] = {}
     nodes = dict(absolute)
-    for group in diagram.groups:
-        members = [absolute[node.id] for node in diagram.nodes if node.group == group.id]
-        if not members:
-            continue
-        left = min(box.x for box in members) - GROUP_PADDING
-        upper = min(box.y for box in members) - GROUP_PADDING - GROUP_HEADER
-        right = max(box.x + box.width for box in members) + GROUP_PADDING
+    for frame in picture.frames:
+        columns = [cells[shape.id][0] for shape in picture.shapes if shape.frame == frame.id]
+        members = [absolute[shape.id] for shape in picture.shapes if shape.frame == frame.id]
+        left = min(lefts[column] for column in columns) - GROUP_PADDING
+        right = max(lefts[column] + widths[column] for column in columns) + GROUP_PADDING
+        upper = min(box.y for box in members) - GROUP_PADDING - header
         lower = max(box.y + box.height for box in members) + GROUP_PADDING
-        groups[group.id] = Box(left, upper, right - left, lower - upper)
-        for node in diagram.nodes:
-            if node.group == group.id:
-                box = absolute[node.id]
-                nodes[node.id] = Box(box.x - left, box.y - upper, box.width, box.height)
+        groups[frame.id] = Box(left, upper, right - left, lower - upper)
+        for shape in picture.shapes:
+            if shape.frame == frame.id:
+                box = absolute[shape.id]
+                nodes[shape.id] = Box(box.x - left, box.y - upper, box.width, box.height)
     width = max(box.x + box.width for box in absolute.values()) + GROUP_PADDING + MARGIN
     height = max(box.y + box.height for box in absolute.values()) + GROUP_PADDING + MARGIN
-    return Layout(nodes, groups, width, height)
+    return Layout(nodes, groups, width, height, header)
 
 
 def _offsets(sizes: dict[int, int], start: int, gap: int) -> dict[int, int]:
@@ -325,15 +368,15 @@ def drawio(pages: Sequence[Page]) -> str:
 
 
 def _text_cell(cells: ET.Element, cell_id: str, block: TextBlock, x: int, y: int) -> int:
-    lines = sum(max(1, -(-len(line) // TEXT_LINE_CHARS)) for line in block.body.splitlines()) + 2
-    height = lines * TEXT_LINE_HEIGHT + 16
-    body = f"<pre>{html.escape(block.body)}</pre>" if block.code else html.escape(block.body).replace("\n", "<br>")
+    width, height = text_size(block)
+    title = "<br>".join(html.escape(line) for line in text_title_lines(block))
+    body = f"<pre>{html.escape(block.body)}</pre>" if block.code else "<br>".join(html.escape(line) for line in text_lines(block))
     cell = ET.SubElement(
         cells,
         "mxCell",
-        {"id": cell_id, "value": f"<b>{html.escape(block.title)}</b><br>{body}", "style": CODE_STYLE if block.code else TEXT_STYLE, "vertex": "1", "parent": "1"},
+        {"id": cell_id, "value": f"<b>{title}</b><br>{body}", "style": CODE_STYLE if block.code else TEXT_STYLE, "vertex": "1", "parent": "1"},
     )
-    _geometry(cell, Box(x, y, TEXT_WIDTH, height))
+    _geometry(cell, Box(x, y, width, height))
     return y + height
 
 
@@ -341,7 +384,8 @@ def _diagram_cells(cells: ET.Element, diagram: Diagram, top: int) -> None:
     layout = laid_out(diagram, top)
     picture = picture_of(diagram)
     for frame in picture.frames:
-        cell = ET.SubElement(cells, "mxCell", {"id": f"g-{frame.id}", "value": html.escape(frame.caption), "style": GROUP_STYLE, "vertex": "1", "parent": "1"})
+        title = "<br>".join(html.escape(line) for line in frame_title_lines(frame.caption, layout.groups[frame.id].width))
+        cell = ET.SubElement(cells, "mxCell", {"id": f"g-{frame.id}", "value": title, "style": GROUP_STYLE.format(header=layout.header), "vertex": "1", "parent": "1"})
         _geometry(cell, layout.groups[frame.id])
     frames_of = {shape.id: shape.frame for shape in picture.shapes}
     for shape in picture.shapes:
@@ -372,9 +416,9 @@ def _diagram_cells(cells: ET.Element, diagram: Diagram, top: int) -> None:
         cell = ET.SubElement(
             cells,
             "mxCell",
-            {"id": f"note-{position}", "value": html.escape(note).replace("\n", "<br>"), "style": NODE_STYLES[NodeKind.NOTE], "vertex": "1", "parent": "1"},
+            {"id": f"note-{position}", "value": "<br>".join(html.escape(line) for line in note_lines(note)), "style": NODE_STYLES[NodeKind.NOTE], "vertex": "1", "parent": "1"},
         )
-        height = max(60, (sum(max(1, -(-len(line) // 36)) for line in note.splitlines()) + 1) * 18)
+        height = max(NODE_HEIGHT, len(note_lines(note)) * LABEL_LINE_HEIGHT + NOTE_PADDING)
         _geometry(cell, Box(layout.width, y, NOTE_WIDTH, height))
         y += height + ROW_GAP
 
@@ -410,6 +454,10 @@ def drawing_problems(content: str, pages: Sequence[Page]) -> list[str]:
                     problems.append(f"page {name!r}: cell {cell.get('id')} points at {reference} {value}, which is not on the page")
             if cell.get("vertex") == "1" and cell.find("mxGeometry") is None:
                 problems.append(f"page {name!r}: shape {cell.get('id')} has no geometry")
+            if not cell.get("value", "").strip():
+                for prefix, what in (("g-", "frame {} has no title"), ("n-", "shape {} has no caption")):
+                    if cell.get("id", "").startswith(prefix):
+                        problems.append(f"page {name!r}: {what.format(cell.get('id', '').removeprefix(prefix))}")
         if page.diagram is None:
             continue
         for node in page.diagram.nodes:
