@@ -219,15 +219,29 @@ def test_the_daily_limit_stops_new_lessons_until_the_next_day_and_can_be_changed
     assert study.tutor.lessons_written[-1] == ("chan-1",)
 
 
-def test_a_started_lesson_takes_its_whole_group_past_the_daily_limit(tmp_path):
+def test_a_lesson_introduces_no_more_cards_than_the_daily_limit_leaves(tmp_path):
     study = _study(tmp_path, MAP_CARDS)
     study.state.set_new_per_day(1)
 
-    end = _teach(study, ["++", "++"])
+    lesson = study.engine.start()
+    assert "после него вопросов: 1" in lesson.messages[0]
+    question = study.engine.reply("my retelling")
+    assert question.card_id == "map-1"
+    end = study.engine.reply("++")
 
     assert end.waiting is None
-    assert study.state.introduced_on(MORNING.date()) == 2
+    assert study.state.introduced_on(MORNING.date()) == 1
     assert study.engine.new_left_today() == 0
+    assert study.state.get("map-2").stage is Stage.NEW
+
+    study.clock.advance(days=1)
+    next_day = study.engine_for(MAP_CARDS)
+    turn = next_day.start()
+    while turn.waiting is Waiting.ANSWER:
+        turn = next_day.reply("++")
+    assert turn.waiting is Waiting.RETELLING and "после него вопросов: 1" in turn.asks[0]
+    assert next_day.reply("my retelling").card_id == "map-2"
+    assert study.tutor.lessons_written == [("map-1", "map-2")]
 
 
 def test_due_reviews_come_before_new_cards_and_without_a_lesson(tmp_path):
