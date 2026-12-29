@@ -102,7 +102,7 @@ def kinds_of_write_dropped_one_by_one(prepare: Callable[[], FakeNotion], publish
             network = Network(notion, lambda at, position=position, fate=fate: fate if at == position else ANSWERS)
             publish(notion, network)
             assert held(notion) == expected, f"write {position} ({write}) {'landed' if fate else 'did not land'}"
-            assert len(network.pauses) == 1
+            assert len(network.pauses) in (1, 2)
     return set(quiet.writes)
 
 
@@ -171,6 +171,38 @@ def test_the_counts_of_a_disturbed_publication_are_those_of_an_undisturbed_one()
     assert (published.created, published.updated, published.retired) == (expected.created, expected.updated, expected.retired)
     assert (published.created, published.retired) == (("q-0006",), ("q-0004",))
     assert held(notion) == held(undisturbed)
+
+
+class LateRows(FakeCardNotion):
+    def __init__(self):
+        super().__init__()
+        self.not_listed_yet: set[str] = set()
+
+    def _create_row(self, body: dict) -> dict:
+        row = super()._create_row(body)
+        self.not_listed_yet.add(row["id"])
+        return row
+
+    def _query(self, source_id: str, body: dict, named: list[str]) -> dict:
+        listed = super()._query(source_id, body, named)
+        hidden, self.not_listed_yet = self.not_listed_yet, set()
+        return {**listed, "results": [row for row in listed["results"] if row["id"] not in hidden]}
+
+
+def test_a_row_whose_creation_was_not_answered_is_looked_for_once_more_before_it_is_created_again():
+    cards = (card("q-0001", MAP), card("q-0002", CHANNEL))
+    undisturbed = LateRows()
+    quiet = calm(undisturbed)
+    publish_cards(cards)(undisturbed, quiet)
+    first_row = quiet.writes.index(PAGE)
+    notion = LateRows()
+    network = Network(notion, lambda at: LANDS if at == first_row else ANSWERS)
+
+    published = publish_cards(cards)(notion, network)
+
+    assert held(notion) == held(undisturbed)
+    assert (published.rows, published.created) == (2, ("q-0001", "q-0002"))
+    assert (network.writes.count(PAGE), len(network.pauses)) == (2, 2)
 
 
 def publish_fixes(fixes) -> Callable[[FakeNotion, Network], object]:

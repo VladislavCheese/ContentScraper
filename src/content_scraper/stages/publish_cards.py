@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from content_scraper.cards import Card, CardKind, Occurrence, Origin, Outcome, Retired, Stage, Verification
 from content_scraper.stages.publish_notion import (
+    DROPPED_WRITE_PAUSE_SECONDS,
     MAX_ARRAY_ITEMS,
     NotionPublisher,
     UnexpectedLayout,
@@ -270,6 +271,10 @@ class CardBasePublisher(NotionPublisher):
         for card_id, (values, sections) in wanted.items():
             prints = {PROPERTIES_PRINT: _print(values)} | {key: _print(blocks) for key, blocks in sections.items()}
             row = rows.get(card_id)
+            if row is None and card_id in begun.created:
+                row = self._listed_late(source_id, card_id)
+                if row is not None:
+                    rows[card_id] = row
             if row is None:
                 begun.created.add(card_id)
                 rows[card_id] = self._create(source_id, values, sections, prints)
@@ -388,6 +393,10 @@ class CardBasePublisher(NotionPublisher):
             if not listed["has_more"]:
                 return rows
             body = {**body, "start_cursor": listed["next_cursor"]}
+
+    def _listed_late(self, source_id: str, card_id: str) -> _Row | None:
+        self._sleep(DROPPED_WRITE_PAUSE_SECONDS)
+        return self._rows(source_id).get(card_id)
 
     def _create(self, source_id: str, values: dict, sections: dict[str, list[dict]], prints: dict[str, str]) -> _Row:
         blocks = [block for key, content in sections.items() for block in (_heading(key), *content)]
