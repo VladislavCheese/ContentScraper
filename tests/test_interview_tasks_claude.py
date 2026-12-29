@@ -13,7 +13,10 @@ from content_scraper.interview.taskrecords import Outcome
 WORKING = {"intent": "working", "record": [], "assumption": None, "covered": []}
 ANSWERED = {"intent": "answered", "record": [], "assumption": None, "covered": [0, 1]}
 CODING_DEBRIEF = {
-    "marks": {"evaluated": {"0": {"mark": "partly", "remark": "Пустой вход ты не назвал."}}},
+    "marks": {
+        "evaluated": {"0": {"mark": "partly", "remark": "Пустой вход ты не назвал."}},
+        "unasked": {str(number): {"mark": "worth asking" if number == 1 else "already given", "remark": "—"} for number in range(4)},
+    },
     "remarks": {name: f"про {name}" for name in ("delivered", "correctness", "complexity", "edge_cases", "clarifying", "communication")},
     "outcome": "not solved",
     "summary": "Ответ не сошёлся с записью.",
@@ -75,7 +78,10 @@ def test_the_task_debrief_goes_to_the_stronger_model_with_the_reference_and_the_
     assert option(call, "--system-prompt") == TASK_ASSESS_PROMPT
     assert SECRET_OUTLINE in call["stdin"]
     assert "No code was handed in." in call["stdin"]
-    assert "In the record, but the candidate never asked: Constraint: No third-party packages." in call["stdin"]
+    assert "Section unasked, marks: already given, worth asking\n0. Constraint: No third-party packages." in call["stdin"]
+    assert "Уточнений из записи, которых нет в условии: спрошено 0 из 1." in report
+    assert "- May the slice be nil? — Yes, then the sum is zero." in report
+    assert "No third-party packages." not in report
     assert f"Section evaluated, marks: shown, partly, missing\n0. {EVALUATED}" in call["stdin"]
     assert room._store.last_outcomes() == {"lc-0002": Outcome.NOT_SOLVED}
 
@@ -86,6 +92,7 @@ def test_the_design_debrief_names_every_section_and_how_each_steering_question_w
         "criticism": {"0": {"mark": "repeated", "remark": "Про отключённый постамат ты тоже не сказал."}},
         "numbers": {"0": {"mark": "ignored", "remark": "Число постаматов в расчёт не вошло."}},
         "evaluated": {"0": {"mark": "shown", "remark": "Гонку закрыл уникальным индексом."}},
+        "unasked": {"0": {"mark": "already given", "remark": "—"}},
     }
     debrief = {"marks": marks, "remarks": {"clarifying": "Не уточнял.", "communication": "Говорил по порядку."}, "outcome": "partly", "summary": "Считай нагрузку."}
     cli.will_return(ANSWERED, debrief)
@@ -95,14 +102,14 @@ def test_the_design_debrief_names_every_section_and_how_each_steering_question_w
     assert "− lockers: 10 000 — не использована." in report
     call = cli.call(1)
     schema = json.loads(option(call, "--json-schema"))
-    assert schema["properties"]["marks"]["required"] == ["phases", "criticism", "numbers", "evaluated"]
+    assert schema["properties"]["marks"]["required"] == ["phases", "criticism", "numbers", "evaluated", "unasked"]
     assert schema["properties"]["marks"]["properties"]["criticism"]["properties"]["0"]["properties"]["mark"]["enum"] == ["avoided", "not reached", "repeated"]
     assert SECRET_DESIGN in call["stdin"]
     assert f"It probed: {PROBES[0]} The candidate: reached alone." in call["stdin"]
 
 
 def test_marks_under_something_that_is_not_an_item_number_are_refused(cli, tmp_path):
-    broken = CODING_DEBRIEF | {"marks": {"evaluated": {"first": {"mark": "shown", "remark": "…"}}}}
+    broken = CODING_DEBRIEF | {"marks": CODING_DEBRIEF["marks"] | {"evaluated": {"first": {"mark": "shown", "remark": "…"}}}}
     cli.will_return({"intent": "answered", "record": [], "assumption": None, "covered": []}, broken)
     room, _ = begun(tmp_path, [reading()], ClaudeCodeInterviewer(cli.executable), named("lc-0002"))
     assert "Что не сошлось: task debrief: section evaluated has marks under ['first']" in [out.text for out in room.hear("It prints zero.", spoken=False)][-1]

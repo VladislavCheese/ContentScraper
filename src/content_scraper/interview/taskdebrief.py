@@ -15,7 +15,7 @@ from content_scraper.interview.taskrecords import (
     TaskInterviewer,
     TaskSessionState,
 )
-from content_scraper.interview.tasktexts import fenced, given_to_the_model, record_of
+from content_scraper.interview.tasktexts import Entry, fenced, given_to_the_model, record_of
 from content_scraper.tasks.contract import Build, CodingTask, DesignTask
 from content_scraper.tasks.files import SOLUTION_DRAWING, SOLUTION_PAGE, STEERING_PAGE, task_directory
 from content_scraper.tasks.render import diagram_text, source_lines
@@ -27,6 +27,9 @@ ANSWERED = ("answered", "partly", "missing")
 COVERED = ("covered", "partly", "missing")
 CRITICISM = ("avoided", "not reached", "repeated")
 NUMBERS = ("used", "changed", "ignored")
+UNASKED = "unasked"
+ALREADY_GIVEN = "already given"
+WORTH_ASKING = "worth asking"
 SIGNS = ("+", "±", "−")
 CODING_REMARKS = ("delivered", "correctness", "complexity", "edge_cases", "clarifying", "communication")
 DESIGN_REMARKS = ("clarifying", "communication")
@@ -36,6 +39,7 @@ SECTION_TITLES = {
     "phases": "По этапам записи",
     "criticism": "Что критиковали в записи",
     "numbers": "Цифры из условия",
+    UNASKED: "Уточнения из записи, о которых ты не спросил",
 }
 MARK_NAMES = {
     "shown": "показано",
@@ -79,13 +83,18 @@ def _sections(named: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]) -
     return tuple(Section(name=name, title=SECTION_TITLES[name], items=_numbered(items), marks=marks) for name, items, marks in named if items)
 
 
+def _unasked(task: Task, state: TaskSessionState) -> list[Entry]:
+    return [entry for number, entry in enumerate(record_of(task, TASK_PHRASES[state.language])) if number not in state.told]
+
+
 def rubric_of(task: Task, state: TaskSessionState) -> Rubric:
+    unasked = (UNASKED, tuple(entry.for_model for entry in _unasked(task, state)), (ALREADY_GIVEN, WORTH_ASKING))
     if isinstance(task, CodingTask):
         asked = tuple(item.request for item in task.follow_ups[: state.follow_ups_asked])
-        return Rubric(sections=_sections((("evaluated", task.evaluated, SHOWN), ("follow_ups", asked, ANSWERED))), remarks=CODING_REMARKS)
+        return Rubric(sections=_sections((("evaluated", task.evaluated, SHOWN), ("follow_ups", asked, ANSWERED), unasked)), remarks=CODING_REMARKS)
     phases = tuple(f"{phase.name}: {phase.summary}" for phase in task.phases)
     numbers = tuple(f"{number.what}: {number.value}" for number in task.numbers)
-    named = (("phases", phases, COVERED), ("criticism", task.solution.criticism, CRITICISM), ("numbers", numbers, NUMBERS), ("evaluated", task.evaluated, SHOWN))
+    named = (("phases", phases, COVERED), ("criticism", task.solution.criticism, CRITICISM), ("numbers", numbers, NUMBERS), ("evaluated", task.evaluated, SHOWN), unasked)
     return Rubric(sections=_sections(named), remarks=DESIGN_REMARKS)
 
 
@@ -125,7 +134,6 @@ def _facts(task: Task, state: TaskSessionState) -> tuple[str, ...]:
     facts = [f"Time: {used} of {box} minutes used{', the time ran out' if state.timed_out else ''}."]
     entries = record_of(task, TASK_PHRASES[state.language])
     facts += [f"The candidate asked and was told from the record: {entries[number].for_model}" for number in state.told]
-    facts += [f"In the record, but the candidate never asked: {entry.for_model}" for number, entry in enumerate(entries) if number not in state.told]
     facts += [f"A question the record does not answer, left to the candidate: {assumption}" for assumption in state.assumptions]
     if isinstance(task, DesignTask):
         return tuple(facts)
@@ -217,6 +225,8 @@ def render_report(task: Task, state: TaskSessionState, assessment: TaskAssessmen
     if isinstance(task, CodingTask):
         lines += _hand_in_lines(task, state)
     for section in assessment.rubric.sections:
+        if section.name == UNASKED:
+            continue
         lines += ["", f"{section.title}:"]
         for item, mark in zip(section.items, reply.marks[section.name]):
             lines.append(f"{SIGNS[section.marks.index(mark.mark)]} {item.text} — {MARK_NAMES[mark.mark]}. {mark.remark}")
@@ -224,12 +234,15 @@ def render_report(task: Task, state: TaskSessionState, assessment: TaskAssessmen
         lines += _steering_lines(task, state)
     lines.append("")
     lines += [f"{REMARK_TITLES[name]}: {reply.remarks[name]}" for name in assessment.rubric.remarks]
-    entries = record_of(task, TASK_PHRASES[state.language])
-    unasked = [entry.in_the_debrief for number, entry in enumerate(entries) if number not in state.told]
-    if entries:
-        lines += ["", f"Из записи спрошено уточнений: {len(entries) - len(unasked)} из {len(entries)}."]
-    if unasked:
-        lines += ["В записи было, но ты не спросил:", *[f"- {text}" for text in unasked]]
+    worth_asking = [
+        entry.in_the_debrief
+        for entry, mark in zip(_unasked(task, state), reply.marks.get(UNASKED, ()))
+        if mark.mark == WORTH_ASKING
+    ]
+    if state.told or worth_asking:
+        lines += ["", f"Уточнений из записи, которых нет в условии: спрошено {len(state.told)} из {len(state.told) + len(worth_asking)}."]
+    if worth_asking:
+        lines += ["В записи было, но ты не спросил:", *[f"- {text}" for text in worth_asking]]
     if state.assumptions:
         lines += ["Допущения, которые остались за тобой:", *[f"- {assumption}" for assumption in state.assumptions]]
     if task.card_ids:

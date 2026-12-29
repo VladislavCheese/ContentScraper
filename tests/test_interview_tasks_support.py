@@ -90,13 +90,18 @@ class ScriptedTaskModel:
         reply = self.debriefs.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return reply
+        return reply(request) if callable(reply) else reply
 
 
-def fitting(request: TaskAssessRequest, outcome: Outcome = Outcome.PARTLY) -> TaskAssessReply:
+def fitting(request: TaskAssessRequest, outcome: Outcome = Outcome.PARTLY, already_given: tuple[int, ...] = ()) -> TaskAssessReply:
+    def mark_of(section, number: int) -> str:
+        if section.name != "unasked":
+            return section.marks[0]
+        return "already given" if number in already_given else "worth asking"
+
     return TaskAssessReply(
         marks={
-            section.name: tuple(Mark(number=item.number, mark=section.marks[0], remark=f"remark on {section.name} {item.number}") for item in section.items)
+            section.name: tuple(Mark(number=item.number, mark=mark_of(section, item.number), remark=f"remark on {section.name} {item.number}") for item in section.items)
             for section in request.rubric.sections
         },
         remarks={name: f"remark about {name}" for name in request.rubric.remarks},

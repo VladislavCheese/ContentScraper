@@ -63,13 +63,14 @@ marks: for every section of the rubric and every item in it, one of the marks of
 - phases: the phases of the recorded discussion. Whether this candidate covered the substance of the phase: covered, partly or missing.
 - criticism: what the recorded interviewer criticised in the recorded candidate. avoided when this candidate handled the matter, repeated when they made the same mistake, not reached when the session never got to it.
 - numbers: the numbers given with the task. used in the candidate's reasoning, changed when the candidate worked with another value, ignored.
+- unasked: entries of the record the candidate never asked about. already given when the statement or what was handed over at the start says the same, or the entry only confirms what the candidate could read there; worth asking when it holds something the candidate could not have known without asking. The remark may be one word.
 
 remarks, one to three sentences each:
 - delivered: what was asked against what was delivered.
 - correctness: whether the solution or the answer is right. The build result in the facts is a fact: code that does not build is not a working solution, and you say what breaks it. For a task about given code compare the answer with the outline. Nothing else was executed, so do not claim that tests passed.
 - complexity: what the candidate said or reached on time and memory against the reference.
 - edge_cases: which ones were handled or named, which were missed.
-- clarifying: what the candidate asked before solving, what the record held that they never asked, which assumptions they took on themselves and whether those were reasonable.
+- clarifying: what the candidate asked before solving, which of the unasked entries marked worth asking would have changed the solution, which assumptions they took on themselves and whether those were reasonable.
 - communication: how the candidate explained their thinking while solving.
 
 outcome: solved, partly or not solved, for the task as a whole. A solution that does not build, or an answer that contradicts the outline, is not solved unless the rest clearly carries it to partly.

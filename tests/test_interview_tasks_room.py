@@ -18,6 +18,7 @@ from test_interview_tasks_support import (
     answered,
     asks,
     asks_beyond_the_record,
+    fitting,
     lockers,
     reading,
     room_over,
@@ -305,7 +306,7 @@ def test_the_interviewer_skips_what_the_candidate_covered_and_asks_the_next_ques
     assert f"после вопроса — How many cells does one locker need? Проверялось: {PROBES[1]}" in report
     assert "сам: 1, после вопроса: 1, не дошли: 0" in report
     assert "- q-0001 — How is a unique constraint enforced?" in report
-    assert [section.name for section in model.assess_requests[0].rubric.sections] == ["phases", "criticism", "numbers", "evaluated"]
+    assert [section.name for section in model.assess_requests[0].rubric.sections] == ["phases", "criticism", "numbers", "evaluated", "unasked"]
 
 
 def test_a_stalled_candidate_gets_the_next_steering_question(tmp_path):
@@ -373,3 +374,22 @@ def test_the_debrief_shows_an_unasked_clarification_with_the_question_it_answere
     assert "- May the slice be nil? — Yes, then the sum is zero." in report
     assert "- Think of the slice as read-only." in report
     assert "- No third-party packages." in report
+
+
+def test_what_the_statement_already_says_is_neither_counted_nor_listed_as_not_asked(tmp_path):
+    model = ScriptedTaskModel([asks(1), answered()], debriefs=[lambda request: fitting(request, already_given=(0, 2))])
+    room, _ = begun(tmp_path, [reading()], model)
+    list(room.hear("May the slice be nil?", spoken=False))
+    report = texts(room.hear("It prints zero.", spoken=False))[-1]
+    unasked = model.assess_requests[0].rubric.sections[-1]
+    assert (unasked.name, unasked.marks) == ("unasked", ("already given", "worth asking"))
+    assert [item.text for item in unasked.items] == [
+        "Constraint: No third-party packages.",
+        "The interviewer added without being asked: Think of the slice as read-only.",
+        "Example: given [1 2 3] expected 6",
+    ]
+    assert "Уточнений из записи, которых нет в условии: спрошено 1 из 2." in report
+    assert "- Think of the slice as read-only." in report
+    assert "No third-party packages." not in report.split("Уточнений из записи")[1]
+    assert "Example. Given" not in report
+    assert "remark on unasked" not in report
