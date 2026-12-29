@@ -300,7 +300,7 @@ def test_settings_are_chosen_by_command_and_checked_against_the_base(tmp_path):
     assert "Redis" not in offered.text and "Conflict" not in offered.text
     assert offered.choices == ("/topics all", "/topics Go", "/topics Kafka")
 
-    assert run(desk, "/topics rust") == ["Не нашёл одну тему для этого вида и языка по словам: rust. Список: /topics"]
+    assert run(desk, "/topics rust")[0].startswith("Не нашёл одну тему для этого вида и языка по словам: rust.\n\nТемы для этого вида и языка, с числом карточек:\nGo — ")
     assert run(desk, "/subtopic map") == ["Подтема уточняет одну тему: сначала выбери ровно одну через /topics."]
     assert run(desk, "/topics go", "/subtopic MAP", "/length 20m", "/voice on")[-1] == (
         "Настройки: техническое по темам; темы: Go; подтема: map; 20 мин; язык: en; голос: on"
@@ -343,7 +343,7 @@ def test_a_topic_is_found_by_its_whole_name_or_by_a_part_only_one_topic_has(tmp_
     assert run(desk, "/topics брокеры, tooling")[-1].startswith(
         "Настройки: техническое по темам; темы: Kafka / брокеры / Event-driven, Golang tooling;"
     )
-    assert run(desk, "/topics o") == ["Не нашёл одну тему для этого вида и языка по словам: o. Список: /topics"]
+    assert run(desk, "/topics o")[0].startswith("Не нашёл одну тему для этого вида и языка по словам: o.\n\nТемы для этого вида и языка, с числом карточек:\nGo — ")
 
 
 def test_the_owner_is_told_what_is_coming_before_the_wait_for_the_model(tmp_path):

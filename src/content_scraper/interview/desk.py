@@ -18,7 +18,7 @@ from content_scraper.interview.selection import NoCards, Picker, question_of, to
 from content_scraper.interview.storage import SessionStore
 from content_scraper.interview.handin import NotReadable, handed
 from content_scraper.interview.taskrecords import TaskKind
-from content_scraper.interview.taskroom import Render, TaskRoom
+from content_scraper.interview.taskroom import KIND_SHORT, Render, TaskRoom
 from content_scraper.interview.taskselection import NoTasks, Wanted
 from content_scraper.interview.taskstore import TaskStore
 from content_scraper.tasks.contract import CodingForm
@@ -40,7 +40,6 @@ TASK_KIND_NAMES = {
     TaskKind.SYSDESIGN: "system design по задачам из записей",
 }
 TASK_KINDS = frozenset(kind.value for kind in TaskKind)
-TASK_KIND_SHORT = {TaskKind.CODING: "с кодом", TaskKind.SYSDESIGN: "по system design"}
 ANY = "any"
 AS_RECORDED = "recorded"
 COMMANDS = """\
@@ -367,7 +366,7 @@ class Desk:
         names = KIND_NAMES | TASK_KIND_NAMES
         if argument not in {kind.value for kind in names}:
             listed = "\n".join(f"{kind.value} — {name}" for kind, name in names.items())
-            yield Out(f"Вид интервью:\n{listed}", choices=tuple(f"/kind {kind.value}" for kind in names))
+            yield Out(f"Вид интервью:\n{listed}", choices=tuple(f"/kind {kind.value}" for kind in names), refused=True)
             return
         self._store.set_setting("kind", argument)
         self._store.set_setting("topics", "[]")
@@ -377,7 +376,7 @@ class Desk:
             belongs_to = self._tasks.kind_of_task(chosen)
             if belongs_to is not None and belongs_to.value != argument:
                 self._store.set_setting("task", "")
-                yield Out(f"Задача {chosen} — не {TASK_KIND_SHORT[TaskKind(argument)]}, её выбор сброшен: /task — выбрать другую.")
+                yield Out(f"Задача {chosen} — не {KIND_SHORT[TaskKind(argument)]}, её выбор сброшен: /task — выбрать другую.")
         yield self._changed()
 
     def _set_language(self, argument: str) -> Iterator[Out]:
@@ -385,7 +384,7 @@ class Desk:
             yield busy
             return
         if argument not in LANGUAGES:
-            yield Out("Язык интервью: ru или en.", choices=tuple(f"/language {language}" for language in LANGUAGES))
+            yield Out("Язык интервью: ru или en.", choices=tuple(f"/language {language}" for language in LANGUAGES), refused=True)
             return
         self._store.set_setting("language", argument)
         self._store.set_setting("topics", "[]")
@@ -402,18 +401,17 @@ class Desk:
             yield self._changed()
             return
         on_offer = topics_on_offer(tuple(self._load_cards().values()), self._plan())
+        listed = "\n".join(f"{topic} — {count}" for topic, count in on_offer)
+        on_offer_text = f"Темы для этого вида и языка, с числом карточек:\n{listed}\n\nНесколько тем — через запятую. /topics all — все темы."
+        buttons = ("/topics all", *(f"/topics {topic}" for topic, _ in on_offer[:TOPIC_BUTTONS]))
         if argument == "":
-            listed = "\n".join(f"{topic} — {count}" for topic, count in on_offer)
-            yield Out(
-                f"Темы для этого вида и языка, с числом карточек:\n{listed}\n\nНесколько тем — через запятую. /topics all — все темы.",
-                choices=("/topics all", *(f"/topics {topic}" for topic, _ in on_offer[:TOPIC_BUTTONS])),
-            )
+            yield Out(on_offer_text, choices=buttons)
             return
         wanted = [name.strip() for name in argument.split(",") if name.strip()]
         found = [_named(name, [topic for topic, _ in on_offer]) for name in wanted]
         unclear = [name for name, matches in zip(wanted, found) if len(matches) != 1]
         if unclear:
-            yield Out(f"Не нашёл одну тему для этого вида и языка по словам: {', '.join(unclear)}. Список: /topics")
+            yield Out(f"Не нашёл одну тему для этого вида и языка по словам: {', '.join(unclear)}.\n\n{on_offer_text}", choices=buttons, refused=True)
             return
         self._store.set_setting("topics", json.dumps([matches[0] for matches in found], ensure_ascii=False))
         self._store.set_setting("subtopic", "")
@@ -425,7 +423,7 @@ class Desk:
             return
         topics = json.loads(self._setting("topics"))
         if len(topics) != 1:
-            yield Out("Подтема уточняет одну тему: сначала выбери ровно одну через /topics.")
+            yield Out("Подтема уточняет одну тему: сначала выбери ровно одну через /topics.", refused=True)
             return
         on_offer = sorted(
             {
@@ -443,6 +441,7 @@ class Desk:
             yield Out(
                 f"Подтемы темы {topics[0]}:\n" + "\n".join(on_offer) + "\n\n/subtopic none — без подтемы.",
                 choices=("/subtopic none", *(f"/subtopic {subtopic}" for subtopic in on_offer[:TOPIC_BUTTONS])),
+                refused=True,
             )
             return
         yield self._changed()
@@ -453,14 +452,18 @@ class Desk:
             return
         amount = argument.removesuffix("m")
         if not amount.isascii() or not amount.isdigit() or int(amount) == 0:
-            yield Out("Длина — число вопросов (например 5) или минуты (например 20m).", choices=("/length 3", "/length 5", "/length 10", "/length 20m"))
+            yield Out(
+                "Длина — число вопросов (например 5) или минуты (например 20m).",
+                choices=("/length 3", "/length 5", "/length 10", "/length 20m"),
+                refused=True,
+            )
             return
         self._store.set_setting("length", f"{int(amount)}m" if argument.endswith("m") else str(int(amount)))
         yield self._changed()
 
     def _set_voice(self, argument: str) -> Iterator[Out]:
         if argument not in ("on", "off"):
-            yield Out("Голосовые ответы интервьюера: on или off.", choices=("/voice on", "/voice off"))
+            yield Out("Голосовые ответы интервьюера: on или off.", choices=("/voice on", "/voice off"), refused=True)
             return
         self._store.set_setting("voice", argument)
         yield self._changed()
@@ -480,7 +483,11 @@ class Desk:
             yield busy
             return
         if argument != AS_RECORDED and (not argument.isascii() or not argument.isdigit() or int(argument) == 0):
-            yield Out("Время на задачу: минуты, например /time 30, или /time recorded — как в записи.", choices=("/time recorded", "/time 15", "/time 30", "/time 45"))
+            yield Out(
+                "Время на задачу: минуты, например /time 30, или /time recorded — как в записи.",
+                choices=("/time recorded", "/time 15", "/time 30", "/time 45"),
+                refused=True,
+            )
             return
         self._store.set_setting("time", "" if argument == AS_RECORDED else str(int(argument)))
         yield self._changed()
@@ -490,8 +497,13 @@ class Desk:
             yield busy
             return
         if not argument or " " in argument or (allowed is not None and argument not in (*allowed, ANY)):
-            yield Out(usage, choices=() if allowed is None else tuple(f"/{name} {value}" for value in (*allowed, ANY)))
+            yield Out(usage, choices=() if allowed is None else tuple(f"/{name} {value}" for value in (*allowed, ANY)), refused=True)
             return
+        if argument != ANY and self._tasks.available():
+            not_in_the_bank = self._tasks.why_not(name, argument, self._task_kind())
+            if not_in_the_bank is not None:
+                yield Out(not_in_the_bank, refused=True)
+                return
         self._store.set_setting(name, "" if argument == ANY else argument)
         yield self._changed()
 
@@ -503,14 +515,14 @@ class Desk:
 
     def _begin_task(self, kind: TaskKind) -> Iterator[Out]:
         if not self._tasks.available():
-            yield Out("Банка задач нет: его собирает python -m content_scraper.tasks rebuild.")
+            yield Out("Банка задач нет: его собирает python -m content_scraper.tasks rebuild.", refused=True)
             return
         wanted = self._wanted(kind)
         yield Out(f"Задача: {self._task_settings_line(kind)}. Подходящих задач: {len(self._tasks.on_offer(wanted))}.")
         try:
             yield from self._tasks.begin(wanted, self._task_minutes())
         except NoTasks:
-            yield Out("В банке нет задач под эти настройки. Поменяй /task, /form или /code.")
+            yield Out("В банке нет задач под эти настройки. Поменяй /task, /form или /code.", refused=True)
 
     def _begin(self, argument: str) -> Iterator[Out]:
         if (busy := self._busy()) is not None:
@@ -526,10 +538,10 @@ class Desk:
             cards = _by_id(file)
             picker = Picker(tuple(cards.values()), plan, self._to_bring_back(file), self._rng)
         except ValidationError as error:
-            yield Out(f"С такими настройками интервью не начать: {'; '.join(issue['msg'] for issue in error.errors())}")
+            yield Out(f"С такими настройками интервью не начать: {'; '.join(issue['msg'] for issue in error.errors())}", refused=True)
             return
         except NoCards:
-            yield Out(f"В базе нет карточек под эти настройки ({self._settings_line()}). Поменяй вид, язык или темы.")
+            yield Out(f"В базе нет карточек под эти настройки ({self._settings_line()}). Поменяй вид, язык или темы.", refused=True)
             return
         yield Out(f"Интервью: {self._settings_line()}. Подходящих карточек: {picker.available()}.")
         interview, reply = Interview.begin(self._new_session_id(), plan, cards, picker, self._model, self._clock)

@@ -40,6 +40,7 @@ from content_scraper.tasks.contract import TASKS_FILE, CodingForm, CodingTask, D
 from content_scraper.tasks.diagram import Page, TextBlock, drawio, mermaid
 
 TASKS_DIRECTORY = "tasks"
+KIND_SHORT = {TaskKind.CODING: "с кодом", TaskKind.SYSDESIGN: "по system design"}
 WORK_DIRECTORY = "work"
 DESIGN_DRAWING = "design.drawio"
 MY_PAGE = "Моё решение"
@@ -246,6 +247,20 @@ class TaskRoom:
     def kind_of_task(self, task_id: str) -> TaskKind | None:
         task = task_by_id(self._file()).get(task_id)
         return None if task is None else kind_of(task)
+
+    def why_not(self, setting: str, value: str, kind: TaskKind | None) -> str | None:
+        tasks = task_by_id(self._file())
+        if setting == "task":
+            if value not in tasks:
+                return f"Задачи {value} в банке нет. Есть: {', '.join(sorted(tasks))}."
+            if kind is not None and kind_of(tasks[value]) is not kind:
+                same_kind = sorted(task_id for task_id, task in tasks.items() if kind_of(task) is kind)
+                return f"Задача {value} — не {KIND_SHORT[kind]}. {KIND_SHORT[kind].capitalize()}: {', '.join(same_kind)}."
+        if setting == "code":
+            languages = sorted({task.programming_language for task in tasks.values() if isinstance(task, CodingTask)})
+            if value.casefold() not in {language.casefold() for language in languages}:
+                return f"Задач на {value} в банке нет. Языки кода: {', '.join(languages)}."
+        return None
 
     def _file(self) -> TaskFile:
         return load_tasks(self._home / TASKS_FILE)

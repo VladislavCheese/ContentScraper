@@ -94,7 +94,8 @@ def test_a_task_goes_on_after_the_desk_restarts(tmp_path):
 
 def test_a_wrong_choice_or_a_missing_bank_is_said_plainly(tmp_path):
     desk = desk_with_tasks(tmp_path, ScriptedTaskModel([]))
-    assert said(desk, "/kind coding", "/task sd-0001", "/begin")[-1] == "В банке нет задач под эти настройки. Поменяй /task, /form или /code."
+    assert said(desk, "/kind coding", "/form fix", "/begin")[-1] == "В банке нет задач под эти настройки. Поменяй /task, /form или /code."
+    assert said(desk, "/form any", "/task sd-0001")[-1] == "Задача sd-0001 — не с кодом. С кодом: lc-0001, lc-0002."
     assert said(desk, "/form essay")[0].startswith("Вид задачи с кодом: implement, read, fix, review или any.")
     assert said(desk, "/task any")[-1].startswith("Настройки: live coding по задачам из записей; задача: любая")
     (tmp_path / "tasks" / "tasks.json").unlink()

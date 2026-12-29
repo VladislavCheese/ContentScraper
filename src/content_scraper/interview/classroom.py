@@ -95,7 +95,7 @@ class Classroom:
             listed = report.topics_list(engine.cards, engine.state.all(), engine.state.chosen_topics())
             numbers = range(1, len(topic_names(engine.cards)) + 1)
         except BadTopicChoice as error:
-            return [Out(str(error))]
+            return [Out(str(error), refused=True)]
         finally:
             engine.close()
         buttons = ("/learn all", *(f"/learn {number}" for number in numbers))[: TOPIC_BUTTONS + 1]
@@ -107,7 +107,7 @@ class Classroom:
             if argument.isascii() and argument.isdigit():
                 engine.state.set_new_per_day(int(argument))
             elif argument:
-                return [Out("Лимит — целое число новых карточек в день, например /daily 5.")]
+                return [Out("Лимит — целое число новых карточек в день, например /daily 5.", refused=True)]
             return [Out(f"Новых карточек в день: {engine.state.new_per_day()}. Поменять: /daily и число.")]
         finally:
             engine.close()
@@ -148,11 +148,11 @@ class Classroom:
                 turn = engine.start()
         except NoTopicsChosen:
             engine.close()
-            yield Out(CHOOSE_FIRST)
+            yield Out(CHOOSE_FIRST, refused=True)
             return
         except TutorError as error:
             engine.close()
-            yield Out(f"Занятие не началось: {error}")
+            yield Out(f"Занятие не началось: {error}", refused=True)
             return
         self._engine = engine
         if running and resumed:

@@ -125,6 +125,10 @@ def settings_commands(args: argparse.Namespace) -> list[str]:
     return commands
 
 
+class Refused(Exception):
+    pass
+
+
 def recording_named(line: str) -> Path | None:
     if len(line) > MAX_PATH_CHARS:
         return None
@@ -152,10 +156,12 @@ def converse(
     desk.notices_to(show)
     for command in settings:
         for out in desk.handle(command):
+            if out.refused:
+                raise Refused(out.text)
             show(out.text)
     with tempfile.TemporaryDirectory() as scratch:
         spoken_reply = Path(scratch) / "reply.ogg"
-        for line in itertools.chain([first], lines):
+        for typed, line in enumerate(itertools.chain([first], lines)):
             line = line.strip()
             if not line:
                 continue
@@ -174,6 +180,8 @@ def converse(
                         continue
                 heard = time.monotonic()
                 for out in desk.handle(said, spoken=aloud):
+                    if out.refused and typed == 0:
+                        raise Refused(out.text)
                     show(out.text)
                     if out.spoken_in is not None and desk.voice_on():
                         speaking = time.monotonic()
@@ -241,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             run_bot(args)
         else:
             run_local(args, sys.stdin)
-    except (MissingVariable, MissingProgram) as error:
+    except (MissingVariable, MissingProgram, Refused) as error:
         print(error, file=sys.stderr)
         return 2
     return 0

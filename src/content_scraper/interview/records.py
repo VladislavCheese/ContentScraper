@@ -21,6 +21,7 @@ class Out:
     choices: tuple[str, ...] = ()
     files: tuple[Path, ...] = ()
     in_the_chat: str | None = None
+    refused: bool = False
 
 
 @dataclass(frozen=True)
