@@ -511,6 +511,22 @@ def test_a_corrected_explanation_of_a_term_reaches_the_other_cards_with_that_ter
     assert checked["q-0002"].verification is Verification.CONFIRMED
 
 
+def test_a_corrected_explanation_stays_out_of_cards_that_use_the_word_in_another_sense(desk, web):
+    of_events = Term(name="snapshot", explanation="the state of an entity saved with its events")
+    of_rows = Term(name="snapshot", explanation="the rows a query may see")
+    web.replies[MAP_EN] = wrong(terms=[{"name": "snapshot", "explanation": "the state saved at a position of the event stream"}])
+
+    checked = desk.check(
+        card("q-0001", MAP_EN, terms=(of_events,)),
+        card("q-0002", NIL_MAP, terms=(of_rows,)),
+        card("q-0003", CHANNEL, terms=(of_events,)),
+    )
+
+    fixed = Term(name="snapshot", explanation="the state saved at a position of the event stream")
+    assert (checked["q-0001"].terms, checked["q-0003"].terms) == ((fixed,), (fixed,))
+    assert checked["q-0002"].terms == (of_rows,)
+
+
 def verify(base: Base, model: FakeModel, checks: Checks, *, limit: int | None = None, now: datetime = NOW):
     built = base.build(model, now=now)
     return verify_cards(built, checks.checkers(), base.store, limit, now)

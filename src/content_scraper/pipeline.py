@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -22,14 +22,16 @@ from content_scraper.stages.cards import (
     TechnicalDraft,
     AskedExperience,
     asked_experience,
+    asked_in,
     asked_notes,
     asked_soft,
     owner_cards,
     topic_subtopics,
-    with_one_explanation_per_term,
+    with_one_explanation_per_sense,
 )
 from content_scraper.stages.extract import _question_key, _transcript_lines
-from content_scraper.stages.owner_notes import OwnerPage
+from content_scraper.stages.owner_notes import OwnerPage, note_url
+from content_scraper.stages.publish_notion import CODE_MARK
 from content_scraper.stages.recheck import CardReviewer, CorrectionAuditor, RetellingChecker
 from content_scraper.stages.verify import (
     Audit,
@@ -207,6 +209,7 @@ def build_cards(
 ) -> CardsRun:
     recordings = []
     told_by_key: dict[str, AskedExperience] = {}
+    kinds = {row.entry.external_id: row.classification for row in rows}
     for row in sorted(rows, key=lambda row: (row.entry.published_on, row.entry.external_id)):
         entry = row.entry
         source, post_id = entry.source, entry.external_id
@@ -226,22 +229,16 @@ def build_cards(
             recordings.append(Recording(entry=entry, transcripts=transcripts, notes=notes, soft=soft))
             told_by_key.update({asked.key: asked for asked in told})
 
-    facts = builder.facts(
-        [
-            (recording.entry, store.load_post(recording.entry.source, recording.entry.external_id).text)
-            for recording in recordings
-        ]
-    )
+    written = {
+        recording.entry.external_id: store.load_post(recording.entry.source, recording.entry.external_id).text
+        for recording in recordings
+    }
+    spoken = {recording.entry.external_id: " ".join(_transcript_lines(recording.transcripts)) for recording in recordings}
+    facts = builder.facts([(recording.entry, written[recording.entry.external_id]) for recording in recordings])
     details = builder.details([recording for recording in recordings if recording.notes or recording.soft])
     occurrences = {
-        recording.entry.external_id: Occurrence(
-            post_id=recording.entry.external_id,
-            asked_on=recording.entry.published_on,
-            title=recording.entry.title,
-            url=recording.entry.url,
-            company=facts[recording.entry.external_id].company,
-            stage=facts[recording.entry.external_id].stage,
-            outcome=facts[recording.entry.external_id].outcome,
+        recording.entry.external_id: asked_in(
+            recording.entry, kinds[recording.entry.external_id], facts[recording.entry.external_id]
         )
         for recording in recordings
     }
@@ -448,7 +445,8 @@ def build_cards(
         for asked in group
         if origin[asked] is Origin.INTERVIEW
     )
-    cards = tuple(sorted(with_one_explanation_per_term(pointing_at_the_same_question(cards, pairs)), key=lambda card: card.id))
+    cards = builder.in_own_words(pointing_at_the_same_question(cards, pairs), written, spoken)
+    cards = tuple(sorted(with_one_explanation_per_sense(cards, builder.senses(cards)), key=lambda card: card.id))
     retired = retired_cards(ledger)
     outline = tuple(TopicOutline(topic=topic, subtopics=listed) for topic, listed in subtopics.items())
     rewritten = _saved_when_changed(store, judged(store, cards), retired, outline, now)
@@ -553,7 +551,21 @@ def publish_card_base(publisher: CardBasePublisher, store: Store) -> Published:
     return publisher.publish(stored.cards, stored.retired)
 
 
-def note_fixes(cards: Sequence[Card], reviews: dict[str, Review], page_titles: dict[str, str]) -> tuple[NoteFix, ...]:
+def _as_written(text: str) -> str:
+    return " ".join(text.replace(CODE_MARK, "").split())
+
+
+def _line_of(fragment: str, page_id: str, lines: Sequence[tuple[str, str]]) -> str | None:
+    holding = [block_id for block_id, text in lines if _as_written(fragment) in _as_written(text)]
+    return note_url(page_id, holding[0]) if len(holding) == 1 else None
+
+
+def note_fixes(
+    cards: Sequence[Card],
+    reviews: dict[str, Review],
+    page_titles: dict[str, str],
+    page_lines: Mapping[str, Sequence[tuple[str, str]]],
+) -> tuple[NoteFix, ...]:
     fixes = []
     for card in cards:
         if card.origin is not Origin.OWNER_NOTE or card.verification not in NEEDS_A_NOTE:
@@ -573,7 +585,11 @@ def note_fixes(cards: Sequence[Card], reviews: dict[str, Review], page_titles: d
                 corrected=corrected,
                 what_is_wrong=card.verification_note,
                 source_says=review.source_says if told else None,
-                replacements=tuple((edit.old, edit.new) for edit in review.edits if edit.field is EditedField.ANSWER)
+                replacements=tuple(
+                    (edit.old, edit.new, _line_of(edit.old, page_id, page_lines[page_id]))
+                    for edit in review.edits
+                    if edit.field is EditedField.ANSWER
+                )
                 if told and corrected
                 else (),
                 sources=card.sources,
@@ -586,7 +602,9 @@ def publish_note_fixes(publisher: NoteFixesPublisher, store: Store) -> FixesPubl
     stored = store.stored_card_file()
     if stored is None:
         raise ValueError(f"{store.cards_path} is not there or is of another version: build the cards first")
-    return publisher.publish(note_fixes(stored.cards, stored_reviews(store), store.owner_page_titles()))
+    return publisher.publish(
+        note_fixes(stored.cards, stored_reviews(store), store.owner_page_titles(), store.owner_page_lines())
+    )
 
 
 def _kept(store: Store, kind: str) -> Callable[[Verdict | Review | Audit], None]:

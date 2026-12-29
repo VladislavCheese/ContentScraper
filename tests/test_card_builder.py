@@ -17,6 +17,8 @@ from test_card_support import (
 )
 
 from content_scraper.cards import CardKind, Outcome, Retired, Stage, Verification, load_cards
+from content_scraper.models import Kind
+from content_scraper.models import Stage as PostStage
 from content_scraper.stages import card_prompts as prompts
 from content_scraper.stages.cards import interview_outcome, language_of, title_outcome
 from content_scraper.stages.extract import ExtractError
@@ -157,10 +159,10 @@ def test_contradicting_notes_of_one_card_are_reported(base, model):
     assert run.contradictions == {"q-0001": "The notes disagree on the bucket size."}
 
 
-def test_the_interview_facts_reach_every_occurrence(base, model):
+def test_the_company_and_the_outcome_of_an_interview_reach_every_occurrence(base, model):
     title = "Собес в Ехnеss (пройдено ✅)"
-    model.facts[title] = {"company": "Exness", "stage": "system design", "outcome": "rejected"}
-    base.interview("alpha", "2026-03-10", title=title, notes=(note(NIL_MAP),))
+    model.facts[title] = {"company": "Exness", "stage": "technical", "outcome": "rejected"}
+    base.interview("alpha", "2026-03-10", title=title, notes=(note(NIL_MAP),), stage=PostStage.SYSTEM_DESIGN)
 
     base.build(model)
 
@@ -168,6 +170,61 @@ def test_the_interview_facts_reach_every_occurrence(base, model):
     assert (occurrence.company, occurrence.stage, occurrence.outcome) == ("Exness", Stage.SYSTEM_DESIGN, Outcome.REJECTED)
     assert occurrence.asked_on == date(2026, 3, 10)
     assert occurrence.url == "https://example.test/posts/alpha"
+
+
+@pytest.mark.parametrize(
+    ("in_the_registry", "on_the_card"),
+    [
+        (PostStage.RECRUITER, Stage.HR_SCREENING),
+        (PostStage.TECHNICAL, Stage.TECHNICAL),
+        (PostStage.SYSTEM_DESIGN, Stage.SYSTEM_DESIGN),
+        (PostStage.LIVE_CODING, Stage.TECHNICAL),
+        (PostStage.BEHAVIOURAL, Stage.BEHAVIOURAL),
+        (PostStage.HIRING_MANAGER, Stage.HIRING_MANAGER),
+        (PostStage.FINAL, Stage.FINAL),
+        (None, None),
+    ],
+)
+def test_the_stage_of_an_interview_is_the_one_the_registry_holds(base, model, in_the_registry, on_the_card):
+    model.facts["A call"] = {"company": "Acme", "stage": "mock", "outcome": "passed"}
+    base.interview("alpha", "2026-03-10", title="A call", notes=(note(NIL_MAP),), stage=in_the_registry)
+
+    base.build(model)
+
+    (occurrence,) = base.cards()[NIL_MAP].occurrences
+    assert (occurrence.company, occurrence.stage, occurrence.outcome) == ("Acme", on_the_card, Outcome.PASSED)
+
+
+def test_a_practice_interview_is_a_mock_whatever_part_of_an_interview_it_rehearses(base, model):
+    model.facts["A rehearsal"] = {"company": None, "stage": "system design", "outcome": "unknown"}
+    base.interview(
+        "alpha", "2026-03-10", title="A rehearsal", notes=(note(NIL_MAP),), kind=Kind.MOCK, stage=PostStage.SYSTEM_DESIGN
+    )
+
+    base.build(model)
+
+    (occurrence,) = base.cards()[NIL_MAP].occurrences
+    assert (occurrence.company, occurrence.stage, occurrence.outcome) == (None, Stage.MOCK, Outcome.UNKNOWN)
+
+
+@pytest.mark.parametrize("kind", [Kind.RETROSPECTIVE, Kind.CLUB_CALL, Kind.ENGLISH_CLUB, Kind.LECTURE, Kind.OTHER])
+def test_a_post_that_is_not_an_interview_names_no_company_no_stage_and_no_outcome(base, model, kind):
+    title = "Созвон клуба про собес в Acme"
+    model.facts[title] = {"company": "Acme", "stage": "technical", "outcome": "offer"}
+    base.interview("alpha", "2026-03-10", title=title, notes=(note(NIL_MAP),), kind=kind, stage=None)
+
+    base.build(model)
+
+    (occurrence,) = base.cards()[NIL_MAP].occurrences
+    assert (occurrence.company, occurrence.stage, occurrence.outcome) == (None, None, Outcome.UNKNOWN)
+    assert (occurrence.title, occurrence.url) == (title, "https://example.test/posts/alpha")
+
+
+def test_a_post_with_questions_and_no_kind_in_the_registry_stops_the_build(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),), kind=None, stage=None)
+
+    with pytest.raises(ValueError, match="alpha.*no kind"):
+        base.build(model)
 
 
 def test_a_company_name_in_cyrillic_is_refused(base, model):
@@ -361,6 +418,51 @@ def test_every_card_has_a_subtopic_and_a_topic_without_a_list_is_refused(base, m
     assert all(prompts.SUBTOPICS[topic] for topic in prompts.SUBTOPICS)
 
 
+EVENT_SNAPSHOT = "The saved state of an entity at a position of its event stream."
+VISIBLE_ROWS = "The set of transactions whose changes a query sees."
+MVCC = "How does MVCC hide rows that are not committed yet?"
+
+
+def test_a_word_that_names_two_things_keeps_an_explanation_for_each(base, model):
+    model.fields[NIL_MAP] = {"terms": [{"name": "snapshot", "explanation": EVENT_SNAPSHOT}]}
+    model.fields[CHANNEL] = {"terms": [{"name": "Snapshot", "explanation": VISIBLE_ROWS}]}
+    model.fields[MVCC] = {"terms": [{"name": "snapshot", "explanation": "What a query may see under MVCC."}]}
+    model.senses["snapshot"] = [[1], [2, 3]]
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL), note(MVCC)))
+
+    base.build(model)
+
+    cards = base.cards()
+    assert [cards[question].terms[0].explanation for question in (NIL_MAP, CHANNEL, MVCC)] == [
+        EVENT_SNAPSHOT,
+        VISIBLE_ROWS,
+        VISIBLE_ROWS,
+    ]
+    assert {cards[question].terms[0].name for question in (NIL_MAP, CHANNEL, MVCC)} == {"snapshot"}
+    (request,) = model.asked("senses")
+    assert f"1. {EVENT_SNAPSHOT}\n   Card: {NIL_MAP}" in request
+    assert f"2. {VISIBLE_ROWS}\n   Card: {CHANNEL}" in request
+
+
+def test_a_term_explained_the_same_way_everywhere_is_not_asked_about(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL)))
+
+    base.build(model)
+
+    assert model.asked("senses") == []
+
+
+@pytest.mark.parametrize("senses", [[[1]], [[1], [1, 2]], [[1], [2], [3]]])
+def test_senses_that_do_not_hold_every_explanation_once_are_refused(base, model, senses):
+    model.fields[NIL_MAP] = {"terms": [{"name": "snapshot", "explanation": EVENT_SNAPSHOT}]}
+    model.fields[CHANNEL] = {"terms": [{"name": "snapshot", "explanation": VISIBLE_ROWS}]}
+    model.senses["snapshot"] = senses
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP), note(CHANNEL)))
+
+    with pytest.raises(ExtractError, match="snapshot"):
+        base.build(model)
+
+
 def test_one_term_has_one_explanation_on_every_card_of_a_language(base, model):
     model.fields[NIL_MAP] = {"terms": [{"name": "Bucket", "explanation": "Eight slots that share the low bits of the hash."}]}
     model.fields[CHANNEL] = {"terms": [{"name": "bucket", "explanation": "A group of slots."}]}
@@ -455,6 +557,39 @@ def test_a_behavioural_answer_that_misses_a_must_have_says_so_in_the_common_mist
     assert card.bonus_points == ("gives a figure",)
 
 
+def test_a_retelling_names_no_amount_of_money(base, model):
+    told_with_sums = "Situation: they offered £1,000 for every day we finished early.\n\nResult: we finished in four days and saved 60 percent."
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),))
+    model.said[CONFLICT] = (told_with_sums, None)
+
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert card.answer == (
+        "Situation: they offered a fixed sum for every day we finished early.\n\n"
+        "Result: we finished in four days and saved 60 percent."
+    )
+    assert told_with_sums in model.asked("no_sums")[0]
+
+
+def test_a_retelling_without_sums_is_left_as_it_is(base, model):
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),))
+    model.said[CONFLICT] = ("Action: I raised the unrealistic deadline with my manager.", None)
+
+    base.build(model)
+
+    assert model.asked("no_sums") == []
+
+
+def test_a_retelling_that_still_names_a_sum_is_refused(base, model):
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),))
+    model.said[CONFLICT] = ("Situation: they offered £1,000 for every day we finished early, and we took the bet.", None)
+    model.sum_in_words = "$900"
+
+    with pytest.raises(ExtractError, match="q-0001.*amount of money"):
+        base.build(model)
+
+
 def test_a_retelling_that_repeats_the_transcript_is_refused(base, model):
     spoken = "well i went to my manager and told him that the deadline was not realistic at all"
     base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),), speech=spoken)
@@ -507,3 +642,49 @@ def test_the_title_mark_names_the_outcome(title, outcome):
 )
 def test_the_text_decides_the_outcome_where_the_title_is_silent_or_contradicted(title, told, outcome):
     assert interview_outcome(title, told) is outcome
+
+
+def test_code_in_a_note_does_not_decide_its_language():
+    code = "```java\npublic interface ClientRepository extends ReactiveMongoRepository<ClientDocument, String> {}\n```"
+    note_text = f"Как выглядит доступ к Mongo? Обычно через `ReactiveMongoRepository` или `ReactiveMongoTemplate`.\n\n{code}\n\n{code}"
+
+    assert language_of(note_text) == "ru"
+    assert language_of(f"How does it look? Usually through `Репозиторий`.\n\n{code}") == "en"
+
+
+def test_a_question_copied_from_the_text_of_the_post_is_asked_in_other_words(base, model):
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),), text=f"0:00 - {NIL_MAP}", speech="so what about a nil map")
+
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert (card.id, card.question) == ("q-0001", "What does such a write lead to?")
+    assert f"Language: en\nQuestion: {NIL_MAP}" in model.asked("own_words")[0]
+
+    base.build(model)
+
+    assert len(model.asked("own_words")) == 1
+    assert [card.id for card in load_cards(base.store.cards_path).cards] == ["q-0001"]
+
+
+def test_a_question_asked_in_the_recording_in_the_same_words_as_in_the_post_is_kept(base, model):
+    base.interview(
+        "alpha", "2026-03-10", notes=(note(NIL_MAP),), text=f"0:00 - {NIL_MAP}", speech=f"okay {NIL_MAP.lower()} tell me"
+    )
+
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert card.question == NIL_MAP
+    assert model.asked("own_words") == []
+
+
+@pytest.mark.parametrize(
+    "reworded", ["So tell me, what happens when you write to a nil map in Go?", "Что будет при записи в nil map?"]
+)
+def test_other_words_that_still_copy_the_post_or_change_the_language_are_refused(base, model, reworded):
+    model.own_words[NIL_MAP] = reworded
+    base.interview("alpha", "2026-03-10", notes=(note(NIL_MAP),), text=f"0:00 - {NIL_MAP}")
+
+    with pytest.raises(ExtractError, match="q-0001"):
+        base.build(model)

@@ -443,12 +443,41 @@ def test_the_fixes_list_the_corrected_and_the_disputed_notes_of_the_owner_by_pag
     desk.second.replies["second?"] = {"finding": "disputed", "reason": "Two vendors disagree.", "source_says": "One says ten."}
     cards = desk.review(own_note(), own_note("q-0002", "second?"), own_note("q-0003", "third?"), card("q-0004", ASKED))
 
-    fixes = note_fixes(tuple(cards.values()), desk.reviews, {"page": "Go"})
+    written = {"page": (("b1", "The answer to the first."), ("b2", "Another line."))}
+    fixes = note_fixes(tuple(cards.values()), desk.reviews, {"page": "Go"}, written)
 
     assert [(fix.card_id, fix.page_title, fix.corrected) for fix in fixes] == [("q-0001", "Go", True), ("q-0002", "Go", False)]
     assert (fixes[0].what_is_wrong, fixes[0].source_says) == ("The note says the old order.", "The spec says the order is not defined.")
-    assert (fixes[0].replacements, fixes[0].sources) == ((("The answer to", "An answer to"),), (BLOG,))
+    assert fixes[0].replacements == (("The answer to", "An answer to", "https://www.notion.so/page#b1"),)
+    assert fixes[0].sources == (BLOG,)
     assert (fixes[0].note_url, fixes[0].question) == ("https://www.notion.so/page#q-0001", OWN)
     assert (fixes[1].what_is_wrong, fixes[1].source_says, fixes[1].replacements) == ("Two vendors disagree.", "One says ten.", ())
     with pytest.raises(ValueError, match="q-0001: no page of the owner is known under page"):
-        note_fixes(tuple(cards.values()), desk.reviews, {})
+        note_fixes(tuple(cards.values()), desk.reviews, {}, written)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (("b1", "The answer to the first."), ("b2", "The answer to the second.")),
+        (("b1", "The answer"), ("b2", "to the first.")),
+    ],
+)
+def test_a_fragment_in_two_blocks_or_across_blocks_links_to_no_single_block(desk, web, lines):
+    web.replies[OWN] = NOTE_IS_WRONG
+    desk.second.replies[OWN] = found_wrong(change("answer", "The answer to", "An answer to"))
+    cards = desk.review(own_note())
+
+    (fixed,) = note_fixes(tuple(cards.values()), desk.reviews, {"page": "Go"}, {"page": lines})
+
+    assert fixed.replacements == (("The answer to", "An answer to", None),)
+
+
+def test_inline_code_marks_do_not_hide_the_block_of_a_fragment(desk, web):
+    web.replies[OWN] = NOTE_IS_WRONG
+    desk.second.replies[OWN] = found_wrong(change("answer", "The answer to", "An answer to"))
+    cards = desk.review(own_note())
+
+    (fixed,) = note_fixes(tuple(cards.values()), desk.reviews, {"page": "Go"}, {"page": (("b1", "The `answer`  to the first."),)})
+
+    assert fixed.replacements == (("The answer to", "An answer to", "https://www.notion.so/page#b1"),)

@@ -297,7 +297,7 @@ def standing(card: Card, verdict: Verdict | None, review: Review | None, audit: 
 def verified(
     cards: Sequence[Card], verdicts: Mapping[str, Verdict], reviews: Mapping[str, Review], audits: Mapping[str, Audit]
 ) -> tuple[Card, ...]:
-    fixed_terms: dict[tuple[str, str], Term] = {}
+    fixed_terms: dict[tuple[str, str, str], Term] = {}
     checked: dict[str, Card] = {}
     for card in sorted(cards, key=lambda card: card.id):
         if states_nothing_to_check(card):
@@ -308,7 +308,7 @@ def verified(
             continue
         for before, fixed in zip(card.terms, found.text.terms, strict=True):
             if before.explanation != fixed.explanation:
-                fixed_terms.setdefault((card.language, fixed.name.casefold()), fixed)
+                fixed_terms.setdefault((card.language, fixed.name.casefold(), before.explanation), fixed)
         checked[card.id] = Card.model_validate(
             found.text.model_dump()
             | {
@@ -320,7 +320,11 @@ def verified(
         )
     return tuple(
         card.model_copy(
-            update={"terms": tuple(fixed_terms.get((card.language, term.name.casefold()), term) for term in card.terms)}
+            update={
+                "terms": tuple(
+                    fixed_terms.get((card.language, term.name.casefold(), term.explanation), term) for term in card.terms
+                )
+            }
         )
         for card in (checked.get(card.id, card) for card in cards)
     )

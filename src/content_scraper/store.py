@@ -260,6 +260,15 @@ class Store:
             for page_id, title in json.loads(path.read_text(encoding="utf-8"))["pages"]
         }
 
+    def owner_page_lines(self) -> dict[str, tuple[tuple[str, str], ...]]:
+        def lines(blocks: list[dict]) -> list[tuple[str, str]]:
+            return [line for block in blocks for line in ((block["id"], block["text"]), *lines(block["children"]))]
+
+        return {
+            path.stem.replace("-", ""): tuple(lines(json.loads(path.read_text(encoding="utf-8"))["blocks"]))
+            for path in sorted((self._root / OWNER_PAGES_DIR).glob("*.json"))
+        }
+
     def load_card_ledger(self) -> Ledger:
         path = self._root / CARD_LEDGER_FILE
         if not path.exists():

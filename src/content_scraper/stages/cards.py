@@ -24,7 +24,17 @@ from content_scraper.cards import (
     Term,
     Verification,
 )
-from content_scraper.models import CatalogEntry, ExperienceCategory, ExperienceNote, Note, SoftAnswer, Transcript
+from content_scraper.models import (
+    CatalogEntry,
+    Classification,
+    ExperienceCategory,
+    ExperienceNote,
+    Kind,
+    Note,
+    SoftAnswer,
+    Transcript,
+)
+from content_scraper.models import Stage as PostStage
 from content_scraper.stages import card_prompts as prompts
 from content_scraper.stages.experience import MONEY_AMOUNT
 from content_scraper.stages.extract import ExtractError, _overlapping_parts, _question_key, _transcript_lines
@@ -57,7 +67,21 @@ OWNER_BATCH_CHARS = 14_000
 ADVICE_BATCH = 6
 COMPANY_BATCH = 1
 REPEATS_BATCH = 40
+SENSES_BATCH = 20
+NO_SUMS_BATCH = 4
+OWN_WORDS_BATCH = 10
+COPIED_WORDS = 8
 MAX_NOTES_OF_A_COMPANY_QUESTION = 3
+CODE_IN_TEXT = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+STAGE_ON_A_CARD = {
+    PostStage.RECRUITER: Stage.HR_SCREENING,
+    PostStage.TECHNICAL: Stage.TECHNICAL,
+    PostStage.SYSTEM_DESIGN: Stage.SYSTEM_DESIGN,
+    PostStage.LIVE_CODING: Stage.TECHNICAL,
+    PostStage.BEHAVIOURAL: Stage.BEHAVIOURAL,
+    PostStage.HIRING_MANAGER: Stage.HIRING_MANAGER,
+    PostStage.FINAL: Stage.FINAL,
+}
 AUTHOR = "author"
 UNKNOWN_CANDIDATE = "unknown"
 WORD = re.compile(r"\w+")
@@ -101,7 +125,6 @@ class AskedSoft:
 @dataclass(frozen=True)
 class InterviewFacts:
     company: str | None
-    stage: Stage | None
     outcome: Outcome
     candidate: str
 
@@ -338,13 +361,25 @@ class _RepeatsReply(_Strict):
     questions: list[_RepeatReply]
 
 
+class _SensesReply(_Strict):
+    senses: list[list[int]]
+
+
+class _RetellingReply(_Strict):
+    answer: str
+
+
+class _QuestionReply(_Strict):
+    question: str
+
+
 def note_key(pool: str, post_id: str, question: str) -> str:
     digest = hashlib.sha256(_question_key(question).encode()).hexdigest()[:KEY_DIGEST_CHARS]
     return f"{pool}:{post_id}:{digest}"
 
 
 def language_of(text: str) -> str:
-    letters = [character for character in text if character.isalpha()]
+    letters = [character for character in CODE_IN_TEXT.sub(" ", text) if character.isalpha()]
     cyrillic = sum(1 for character in letters if "\u0400" <= character <= "\u04ff")
     return RUSSIAN if cyrillic * 5 >= len(letters) and cyrillic > 0 else ENGLISH
 
@@ -426,14 +461,21 @@ def topic_subtopics(pages: Sequence[OwnerPage]) -> dict[str, tuple[str, ...]]:
     return known
 
 
-def with_one_explanation_per_term(cards: Sequence[Card]) -> tuple[Card, ...]:
-    first: dict[tuple[str, str], Term] = {}
+def with_one_explanation_per_sense(
+    cards: Sequence[Card], standing_for: Mapping[tuple[str, str], Mapping[str, str]]
+) -> tuple[Card, ...]:
+    spelled: dict[tuple[str, str], str] = {}
     for card in sorted(cards, key=lambda card: card.id):
         for term in card.terms:
-            first.setdefault((card.language, term.name.casefold()), term)
+            spelled.setdefault((card.language, term.name.casefold()), term.name)
+
+    def explained(card: Card, term: Term) -> Term:
+        place = (card.language, term.name.casefold())
+        senses = standing_for.get(place)
+        return Term(name=spelled[place], explanation=term.explanation if senses is None else senses[term.explanation])
+
     return tuple(
-        card.model_copy(update={"terms": tuple(first[card.language, term.name.casefold()] for term in card.terms)})
-        for card in cards
+        card.model_copy(update={"terms": tuple(explained(card, term) for term in card.terms)}) for card in cards
     )
 
 
@@ -467,6 +509,18 @@ def owner_cards(notes: Sequence[OwnerNote], identifiers: Sequence[str]) -> tuple
     )
 
 
+def asked_in(entry: CatalogEntry, classification: Classification | None, facts: InterviewFacts) -> Occurrence:
+    if classification is None:
+        raise ValueError(f"post {entry.external_id} gave questions but has no kind in the registry: classify it first")
+    post = {"post_id": entry.external_id, "asked_on": entry.published_on, "title": entry.title, "url": entry.url}
+    if classification.kind is Kind.MOCK:
+        return Occurrence(**post, company=facts.company, stage=Stage.MOCK, outcome=facts.outcome)
+    if classification.kind is Kind.INTERVIEW:
+        stage = None if classification.stage is None else STAGE_ON_A_CARD[classification.stage]
+        return Occurrence(**post, company=facts.company, stage=stage, outcome=facts.outcome)
+    return Occurrence(**post, company=None, stage=None, outcome=Outcome.UNKNOWN)
+
+
 class CardBuilder:
     def __init__(self, ask: Ask, cache: ReplyCache, *, workers: int):
         self._ask = ask
@@ -496,7 +550,6 @@ class CardBuilder:
         return {
             post_id: InterviewFacts(
                 company=reply.company,
-                stage=None if reply.stage is None else Stage(reply.stage),
                 outcome=interview_outcome(titles[post_id], Outcome(reply.outcome)),
                 candidate=reply.candidate,
             )
@@ -645,10 +698,16 @@ class CardBuilder:
             preface=_subtopics_preface(prompts.BEHAVIOURAL_TOPIC, subtopics),
             check=lambda card_id, reply: _check_behavioural(by_id[card_id], reply, subtopics),
         )
+        bases = {
+            draft.card_id: None if replies[draft.card_id].base is None else draft.answers[replies[draft.card_id].base - 1]
+            for draft in drafts
+        }
+        retold = {card_id: base.given.answer for card_id, base in bases.items() if base is not None}
+        retold.update(self._without_sums({card_id: told for card_id, told in retold.items() if MONEY_AMOUNT.search(told)}))
         cards = []
         for draft in drafts:
             reply = replies[draft.card_id]
-            base = None if reply.base is None else draft.answers[reply.base - 1]
+            base = bases[draft.card_id]
             cards.append(
                 Card(
                     id=draft.card_id,
@@ -658,7 +717,7 @@ class CardBuilder:
                     subtopic=reply.subtopic,
                     language=ENGLISH,
                     question=reply.question,
-                    answer=prompts.NO_ANSWER_GIVEN if base is None else base.given.answer,
+                    answer=prompts.NO_ANSWER_GIVEN if base is None else retold[draft.card_id],
                     answer_post_id=None if base is None else base.asked.post_id,
                     answer_by_author=None if base is None else by_author(base.candidate),
                     key_points=tuple(reply.key_points),
@@ -848,6 +907,73 @@ class CardBuilder:
                 )
         return OwnerNotes(notes=tuple(notes), skipped_blocks=skipped)
 
+    def in_own_words(self, cards: Sequence[Card], written: Mapping[str, str], spoken: Mapping[str, str]) -> tuple[Card, ...]:
+        only_written = {post_id: _runs(text) - _runs(spoken[post_id]) for post_id, text in written.items()}
+        copied: dict[str, tuple[Card, set[tuple[str, ...]]]] = {}
+        for card in cards:
+            if card.origin is not Origin.INTERVIEW:
+                continue
+            of_its_posts = {run for occurrence in card.occurrences for run in only_written[occurrence.post_id]}
+            if _runs(CODE_IN_TEXT.sub(" ", card.question)) & of_its_posts:
+                copied[card.id] = (card, of_its_posts)
+        replies = self._answered(
+            prompt=prompts.OWN_WORDS_PROMPT,
+            schema=prompts.OWN_WORDS_SCHEMA,
+            list_name="questions",
+            tag="question",
+            model=_QuestionReply,
+            sections={card_id: f"Language: {card.language}\nQuestion: {card.question}" for card_id, (card, _) in copied.items()},
+            batch_size=OWN_WORDS_BATCH,
+            label="questions copied from post texts",
+            preface="",
+            check=lambda card_id, reply: _check_own_words(*copied[card_id], reply),
+        )
+        return tuple(
+            card.model_copy(update={"question": replies[card.id].question}) if card.id in replies else card for card in cards
+        )
+
+    def _without_sums(self, retold: Mapping[str, str]) -> dict[str, str]:
+        replies = self._answered(
+            prompt=prompts.NO_SUMS_PROMPT,
+            schema=prompts.NO_SUMS_SCHEMA,
+            list_name="answers",
+            tag="answer",
+            model=_RetellingReply,
+            sections=dict(retold),
+            batch_size=NO_SUMS_BATCH,
+            label="retellings without sums",
+            preface="",
+            check=_check_without_sums,
+        )
+        return {card_id: reply.answer for card_id, reply in replies.items()}
+
+    def senses(self, cards: Sequence[Card]) -> dict[tuple[str, str], dict[str, str]]:
+        given: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
+        for card in sorted(cards, key=lambda card: card.id):
+            for term in card.terms:
+                explained = given.setdefault((card.language, term.name.casefold()), {})
+                explained.setdefault(term.explanation, (term.name, card.question))
+        places = {f"{language}:{name}": (language, name) for (language, name), explained in given.items() if len(explained) > 1}
+        replies = self._answered(
+            prompt=prompts.SENSES_PROMPT,
+            schema=prompts.SENSES_SCHEMA,
+            list_name="terms",
+            tag="term",
+            model=_SensesReply,
+            sections={key: _term_section(place[0], given[place]) for key, place in places.items()},
+            batch_size=SENSES_BATCH,
+            label="senses of terms",
+            preface="",
+            check=lambda key, reply: _check_senses(key, reply, len(given[places[key]])),
+        )
+        standing_for: dict[tuple[str, str], dict[str, str]] = {}
+        for key, reply in replies.items():
+            explanations = list(given[places[key]])
+            standing_for[places[key]] = {
+                explanations[number - 1]: explanations[min(sense) - 1] for sense in reply.senses for number in sense
+            }
+        return standing_for
+
     def duplicates(self, cards: Sequence[Card]) -> list[tuple[str, ...]]:
         buckets: dict[tuple[str, str], list[Card]] = {}
         for card in sorted(cards, key=lambda card: card.id):
@@ -1032,6 +1158,35 @@ def _validated[Item: BaseModel](model: type[Item], payload: object, label: str) 
         return model.model_validate(payload)
     except ValidationError as error:
         raise ExtractError(f"{label}: the model reply does not match the schema: {error}") from error
+
+
+def _runs(text: str) -> set[tuple[str, ...]]:
+    words = _words(text)
+    return {tuple(words[start : start + COPIED_WORDS]) for start in range(len(words) - COPIED_WORDS + 1)}
+
+
+def _check_own_words(card: Card, of_its_posts: set[tuple[str, ...]], reply: _QuestionReply) -> None:
+    if not reply.question.strip() or language_of(reply.question) != card.language:
+        raise ExtractError(f"card {card.id}: the question in other words is empty or in another language")
+    if _runs(CODE_IN_TEXT.sub(" ", reply.question)) & of_its_posts:
+        raise ExtractError(f"card {card.id}: the question still repeats {COPIED_WORDS} words of the post text in a row")
+
+
+def _check_without_sums(card_id: str, reply: _RetellingReply) -> None:
+    if not reply.answer.strip() or MONEY_AMOUNT.search(reply.answer):
+        raise ExtractError(f"card {card_id}: the retelling is empty or still names an amount of money")
+
+
+def _term_section(language: str, explained: Mapping[str, tuple[str, str]]) -> str:
+    name = next(iter(explained.values()))[0]
+    lines = [f"Term: {name}", f"Language: {language}"]
+    for number, (explanation, (_, question)) in enumerate(explained.items(), start=1):
+        lines.append(f"{number}. {_one_line(explanation)}\n   Card: {_one_line(question)}")
+    return "\n".join(lines)
+
+
+def _check_senses(key: str, reply: _SensesReply, explanations: int) -> None:
+    _check_numbers([number for sense in reply.senses for number in sense], explanations, f"senses of the term {key}")
 
 
 def _check_numbers(numbers: list[object], expected: int, label: str) -> None:

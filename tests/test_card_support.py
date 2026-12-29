@@ -4,12 +4,16 @@ from datetime import UTC, date, datetime
 from content_scraper.cards import load_cards
 from content_scraper.models import (
     CatalogEntry,
+    Classification,
+    ClassifiedBy,
     ExperienceCategory,
     ExperienceNote,
     FetchedPost,
+    Kind,
     Note,
     RegistryRow,
     SoftAnswer,
+    Stage,
     Status,
     Transcript,
     TranscriptSegment,
@@ -45,6 +49,9 @@ class FakeModel:
         self.owner_fields: dict[str, dict] = {}
         self.advice_fields: dict[str, dict] = {}
         self.repeats: dict[str, str] = {}
+        self.senses: dict[str, list[list[int]]] = {}
+        self.sum_in_words = "a fixed sum"
+        self.own_words: dict[str, str] = {}
         self.mistake_without_correction = False
         self.answers_one_card_of_a_batch = False
         self.fail_on: str | None = None
@@ -65,6 +72,9 @@ class FakeModel:
             prompts.ADVICE_PROMPT: "advice",
             prompts.COMPANY_QUESTIONS_PROMPT: "company",
             prompts.REPEATS_PROMPT: "repeats",
+            prompts.SENSES_PROMPT: "senses",
+            prompts.NO_SUMS_PROMPT: "no_sums",
+            prompts.OWN_WORDS_PROMPT: "own_words",
         }[system_prompt]
         if name == self.fail_on:
             raise ExtractError(f"{label}: the model is down")
@@ -217,6 +227,30 @@ class FakeModel:
             ]
         }
 
+    def _own_words(self, request: str) -> dict:
+        return {
+            "questions": [
+                {"number": int(number), "question": self.own_words.get(question, "What does such a write lead to?")}
+                for number, question in re.findall(r'<question number="(\d+)">\nLanguage: \w+\nQuestion: (.*)\n', request)
+            ]
+        }
+
+    def _no_sums(self, request: str) -> dict:
+        return {
+            "answers": [
+                {"number": int(number), "answer": re.sub(r"[£$]\d[\d,]*", self.sum_in_words, retelling)}
+                for number, retelling in re.findall(r'<answer number="(\d+)">\n(.*?)\n</answer>', request, re.S)
+            ]
+        }
+
+    def _senses(self, request: str) -> dict:
+        terms = []
+        for number, section in re.findall(r'<term number="(\d+)">\n(.*?)\n</term>', request, re.S):
+            name = re.search(r"Term: (.*)", section).group(1)
+            explained = [int(found) for found in re.findall(r"^(\d+)\. ", section, re.M)]
+            terms.append({"number": int(number), "senses": self.senses.get(name, [explained])})
+        return {"terms": terms}
+
     def _owner(self, request: str) -> dict:
         subtopic = _offered_subtopic(request)
         found = []
@@ -273,6 +307,8 @@ class Base:
         told: tuple[ExperienceNote, ...] = (),
         text: str = "A post.",
         speech: str = "speech",
+        kind: Kind | None = Kind.INTERVIEW,
+        stage: Stage | None = Stage.TECHNICAL,
     ) -> None:
         entry = CatalogEntry(
             source=SOURCE,
@@ -305,7 +341,15 @@ class Base:
         if told:
             self.store.save_experience_notes(SOURCE, slug, told)
         self.rows = [row for row in self.rows if row.entry.external_id != slug]
-        self.rows.append(RegistryRow(entry=entry, status=Status.PUBLISHED, media_count=1, text_chars=len(text)))
+        self.rows.append(
+            RegistryRow(
+                entry=entry,
+                status=Status.PUBLISHED,
+                media_count=1,
+                text_chars=len(text),
+                classification=None if kind is None else Classification(kind, stage, "set in a test", ClassifiedBy.OWNER),
+            )
+        )
 
     def build(self, model: FakeModel, *, regroup: bool = False, now: datetime = NOW):
         return build_cards(self.rows, CardBuilder(model, self.store, workers=1), self.store, regroup, now, self.pages)
