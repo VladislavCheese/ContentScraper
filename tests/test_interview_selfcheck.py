@@ -8,6 +8,7 @@ from test_tasks_support import GENERATED_AT, coding_task, design_task
 
 from content_scraper.cards import CARDS_VERSION, save_cards
 from content_scraper.interview.__main__ import run_check
+from content_scraper.interview.autostart import LABEL, Answer, Autostart
 from content_scraper.interview.selfcheck import NotInCache, Surroundings, check
 from content_scraper.interview.speech import WHISPER_MODEL
 from content_scraper.interview.telegram import OWNER_VARIABLE, TOKEN_VARIABLE, TelegramError
@@ -16,6 +17,7 @@ from content_scraper.tasks.contract import save_tasks
 TOKEN = "123456:made-up-token"
 VOICES_LISTED = "Milena (Russian (Russia)) ru_RU    # Здравствуйте!\nSamantha (English (US)) en_US    # Hello!\nSamanthaX en_US # no\n"
 WITH_BOT = {TOKEN_VARIABLE: TOKEN, OWNER_VARIABLE: "4242"}
+AUTOSTART_OFF = "Автозапуск бота выключен. Включить: python -m content_scraper.interview autostart on."
 
 
 def surroundings(
@@ -49,6 +51,14 @@ def surroundings(
     )
 
 
+def autostart_answering(tmp_path: Path, answer: Answer) -> Autostart:
+    return Autostart(tmp_path / "home", 501, lambda arguments: answer, lambda seconds: None)
+
+
+def autostart_off(tmp_path: Path) -> Autostart:
+    return autostart_answering(tmp_path, Answer(113, "Could not find service\n"))
+
+
 def with_tasks(data_directory: Path) -> Path:
     (data_directory / "tasks").mkdir()
     save_tasks(data_directory / "tasks" / "tasks.json", (coding_task(),), (design_task(),), GENERATED_AT)
@@ -65,13 +75,14 @@ def test_when_everything_is_in_place_the_check_says_so_in_one_line_and_creates_n
     shown: list[str] = []
     asked: list[str] = []
 
-    code = run_check(with_tasks(base(tmp_path)), surroundings(asked_telegram=asked), shown.append)
+    code = run_check(with_tasks(base(tmp_path)), surroundings(asked_telegram=asked), shown.append, autostart_off(tmp_path))
 
     assert code == 0
     assert shown == [
         f"Всё на месте: карточки версии {CARDS_VERSION}, 2 шт.; учёба ещё не начиналась; "
         "программы, голоса и модель распознавания есть; Telegram принял токен бота.",
         "Для задач всё на месте: задач с кодом 1, по system design 1; go и Draw.io есть.",
+        AUTOSTART_OFF,
     ]
     assert asked == [TOKEN]
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cards.json", "tasks"]
@@ -103,7 +114,7 @@ def test_everything_missing_is_named_line_by_line_and_the_token_is_never_shown(t
         telegram_refuses=TelegramError("getMe: HTTP 401: Unauthorized"),
     )
 
-    code = run_check(tmp_path, wrong, shown.append)
+    code = run_check(tmp_path, wrong, shown.append, autostart_off(tmp_path))
 
     assert code == 1
     assert shown == [
@@ -116,6 +127,7 @@ def test_everything_missing_is_named_line_by_line_and_the_token_is_never_shown(t
         f"Telegram не принял токен из {TOKEN_VARIABLE}: getMe: HTTP 401: Unauthorized",
         f"Нет банка задач {tmp_path / 'tasks' / 'tasks.json'}: режимы coding и sysdesign без него не начнутся, "
         "его собирает python -m content_scraper.tasks rebuild.",
+        AUTOSTART_OFF,
     ]
     assert all(TOKEN not in line for line in shown)
 
@@ -154,7 +166,7 @@ def test_what_the_task_modes_lack_is_named_without_failing_the_card_modes(tmp_pa
     written = json.loads((data / "tasks" / "tasks.json").read_text(encoding="utf-8"))
     (data / "tasks" / "tasks.json").write_text(json.dumps(written | {"version": 7}), encoding="utf-8")
 
-    code = run_check(data, surroundings(missing_programs=("go", "gofmt"), drawio=False), shown.append)
+    code = run_check(data, surroundings(missing_programs=("go", "gofmt"), drawio=False), shown.append, autostart_off(tmp_path))
 
     assert code == 0
     assert shown[0].startswith("Всё на месте: карточки версии")
@@ -162,6 +174,7 @@ def test_what_the_task_modes_lack_is_named_without_failing_the_card_modes(tmp_pa
         f"Банк задач {data / 'tasks' / 'tasks.json'} версии 7, а интервьюер читает версию 1.",
         "Не установлено: go, gofmt. Решение на Go в режиме coding не будет проверено сборкой.",
         "Нет Draw.io в /Applications/Draw.io.app: в режиме sysdesign не будет картинок схем, останутся файлы .drawio и .mmd.",
+        AUTOSTART_OFF,
     ]
 
 
@@ -173,3 +186,28 @@ def test_request_lines_that_carry_the_bot_token_stay_out_of_the_log():
     logging.getLogger("httpx").setLevel(logging.NOTSET)
     set_up_logging()
     assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+
+
+def test_the_check_says_in_one_line_whether_the_bot_starts_by_itself_and_its_code_stays(tmp_path):
+    data = with_tasks(base(tmp_path))
+    log = data / "interview" / "bot.log"
+    answers = {
+        "off": Answer(113, "Could not find service\n"),
+        "running": Answer(0, f"gui/501/{LABEL} = {{\n\tstate = running\n\tpid = 812\n\tlast exit code = (never exited)\n}}\n"),
+        "stopped": Answer(0, f"gui/501/{LABEL} = {{\n\tstate = not running\n\tlast exit code = 3\n}}\n"),
+        "unreadable": Answer(1, "Unrecognized target specifier.\n"),
+    }
+    last_lines, codes = {}, set()
+    for name, answer in answers.items():
+        shown: list[str] = []
+        codes.add(run_check(data, surroundings(), shown.append, autostart_answering(tmp_path, answer)))
+        assert len(shown) == 3
+        last_lines[name] = shown[-1]
+
+    assert codes == {0}
+    assert last_lines == {
+        "off": "Автозапуск бота выключен. Включить: python -m content_scraper.interview autostart on.",
+        "running": f"Автозапуск бота включён, бот работает: процесс 812. Лог: {log}.",
+        "stopped": f"Автозапуск бота включён, но бот сейчас не запущен: последний код выхода 3. Лог: {log}. Вывод запуска: {data / 'interview' / 'bot.launchd.log'}.",
+        "unreadable": "Автозапуск бота: состояние не прочитано: launchctl print: код 1: Unrecognized target specifier.",
+    }
