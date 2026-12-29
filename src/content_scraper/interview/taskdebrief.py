@@ -256,7 +256,7 @@ def _bullets(title: str, items: tuple[str, ...]) -> list[str]:
     return ["", f"{title}:", *[f"- {item}" for item in items]] if items else []
 
 
-def render_reference(task: Task, home: Path) -> str:
+def render_reference(task: Task, home: Path, named_files: tuple[Path, ...] | None) -> str:
     directory = task_directory(home, task)
     lines = [f"Решение из записи: «{task.title}» ({task.id})", ""]
     if isinstance(task, CodingTask):
@@ -274,9 +274,14 @@ def render_reference(task: Task, home: Path) -> str:
         lines += _bullets("Что критиковал интервьюер", task.solution.criticism)
         lines += _bullets("Что проверял интервьюер", task.evaluated)
         lines += ["", f"Как далеко зашёл автор записи: {task.solution.candidate_progress}"]
-    lines += ["", source_lines(task.source), "", "Файлы:", *[str(path) for path in reference_files(task, home)]]
-    if not (directory / SOLUTION_PAGE).exists():
-        lines.append(f"Страницы решения нет на диске: {directory / SOLUTION_PAGE}")
+    lines += ["", source_lines(task.source)]
+    if named_files is None:
+        if reference_files(task, home):
+            lines += ["", "Файлы решения — ниже."]
+    else:
+        lines += ["", "Файлы:", *[str(path) for path in named_files]]
+        if not (directory / SOLUTION_PAGE).exists():
+            lines.append(f"Страницы решения нет на диске: {directory / SOLUTION_PAGE}")
     return "\n".join(lines)
 
 

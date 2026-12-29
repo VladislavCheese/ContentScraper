@@ -240,7 +240,8 @@ class TaskRoom:
         if task is None:
             yield Out("Этой задачи больше нет в банке.")
             return
-        yield Out(render_reference(task, self._home), files=reference_files(task, self._home))
+        files = reference_files(task, self._home)
+        yield Out(render_reference(task, self._home, files), files=files, in_the_chat=render_reference(task, self._home, None))
 
     def _file(self) -> TaskFile:
         return load_tasks(self._home / TASKS_FILE)
@@ -288,10 +289,15 @@ class TaskRoom:
         if isinstance(task, CodingTask):
             written = lay_out(workspace, task)
             listed = "\n".join(str(path) for path in written)
+            sent = tuple(path for path in written if task.starter)
+            in_the_chat = f"Время: {_minutes(box)} мин. Сдать код: /submit и код одним сообщением или файл документом. Закончить: /end."
+            if sent:
+                in_the_chat = f"Заготовка — в {'файле' if len(sent) == 1 else 'файлах'} ниже.\n\n{in_the_chat}"
             yield Out(
                 f"Рабочие файлы:\n{listed}\n\nВремя: {_minutes(box)} мин. Сдать код: /submit (рабочие файлы), /submit и путь к файлу или /submit и код. "
                 "Закончить: /end.",
-                files=tuple(path for path in written if task.starter),
+                files=sent,
+                in_the_chat=in_the_chat,
             )
             return
         workspace.mkdir(parents=True, exist_ok=True)
@@ -321,6 +327,15 @@ class TaskRoom:
                 ]
             ),
             files=tuple(files),
+            in_the_chat="\n".join(
+                [
+                    *notes,
+                    f"Схемы из записи и заготовка {drawing.name} — в файлах ниже.",
+                    "",
+                    f"Время: {_minutes(box)} мин. Свою схему можно сдать в любой момент: документом ({drawing.name} со страницей «{MY_PAGE}» или .mmd) "
+                    "или /submit и описание словами. Закончить: /end.",
+                ]
+            ),
         )
 
     def _current_ask(self, state: TaskSessionState) -> str:

@@ -145,3 +145,27 @@ def test_what_follows_a_handed_in_document_is_sent_as_it_is_produced_not_after_t
     telegram.file_bytes = DONE.encode("utf-8")
     polled(bot, telegram, document_from(OWNER, "main.go"))
     assert seen_when_the_debrief_began[-2:] == [f"{EN.got_solution} {EN.that_is_all}", "Готовлю разбор, это около минуты."]
+
+
+def test_in_the_chat_a_coding_task_says_how_to_hand_in_there_and_names_no_local_path(telegram, tmp_path):
+    bot = bot_over(telegram, tmp_path, ScriptedTaskModel([answered()]))
+    polled(bot, telegram, text_from(OWNER, "/kind coding"), text_from(OWNER, "/task lc-0001"), text_from(OWNER, "/time 12"), text_from(OWNER, "/begin"))
+    assert telegram.texts()[-1] == (
+        "Заготовка — в файле ниже.\n\n"
+        "Время: 12 мин. Сдать код: /submit и код одним сообщением или файл документом. Закончить: /end."
+    )
+    polled(bot, telegram, text_from(OWNER, "/end"), text_from(OWNER, "/answer"))
+    assert telegram.texts()[-1].startswith("Решение из записи: «Sum of a slice» (lc-0001)") and "Файлы:" not in telegram.texts()[-1]
+    assert not any(str(tmp_path) in text for text in telegram.texts())
+
+
+def test_in_the_chat_a_design_task_says_how_to_hand_in_there_and_names_no_local_path(telegram, tmp_path):
+    bot = bot_over(telegram, tmp_path, ScriptedTaskModel([]))
+    polled(bot, telegram, text_from(OWNER, "/kind sysdesign"), text_from(OWNER, "/time 20"), text_from(OWNER, "/begin"))
+    assert telegram.texts()[-1].endswith(
+        "Схемы из записи и заготовка design.drawio — в файлах ниже.\n\n"
+        "Время: 20 мин. Свою схему можно сдать в любой момент: документом (design.drawio со страницей «Моё решение» или .mmd) "
+        "или /submit и описание словами. Закончить: /end."
+    )
+    polled(bot, telegram, text_from(OWNER, "/end"), text_from(OWNER, "/answer"))
+    assert not any(str(tmp_path) in text for text in telegram.texts())

@@ -327,7 +327,7 @@ class Bot:
             self._api.send_text(chat_id, part, choices)
 
     def _send(self, chat_id: int, out: Out) -> None:
-        self._say(chat_id, out.text, out.choices)
+        self._say(chat_id, out.text if out.in_the_chat is None else out.in_the_chat, out.choices)
         for file in out.files:
             self._api.send_file(chat_id, file)
         if out.spoken_in is None or not self._desk.voice_on():

@@ -20,6 +20,7 @@ class Out:
     spoken_in: str | None = None
     choices: tuple[str, ...] = ()
     files: tuple[Path, ...] = ()
+    in_the_chat: str | None = None
 
 
 @dataclass(frozen=True)

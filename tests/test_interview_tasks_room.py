@@ -29,6 +29,7 @@ from test_interview_tasks_support import (
 
 from content_scraper.interview.engine import ModelBrokeContract, ModelFailed
 from content_scraper.interview.taskphrases import TASK_PHRASES
+from content_scraper.tasks.files import SOLUTION_PAGE, task_directory
 from content_scraper.interview.taskrecords import Intent, Move, Outcome, TaskKind
 from content_scraper.interview.taskselection import Wanted
 
@@ -234,6 +235,12 @@ def test_the_solution_is_shown_only_after_the_debrief_with_the_link_and_the_time
     assert SECRET_OUTLINE in shown and SECRET_CODE in shown and SECRET_FEEDBACK in shown
     assert "https://" in shown
     assert "0:01:00 – 0:10:00" in shown
+    page = task_directory(tmp_path / "tasks", reading()) / SOLUTION_PAGE
+    page.parent.mkdir(parents=True)
+    page.write_text("made-up page", encoding="utf-8")
+    with_the_page = list(room.reference())[0]
+    assert with_the_page.text.endswith(f"Файлы:\n{page}") and with_the_page.files == (page,)
+    assert with_the_page.in_the_chat.endswith("Файлы решения — ниже.") and str(tmp_path) not in with_the_page.in_the_chat
 
 
 def test_a_failed_debrief_can_be_repeated(tmp_path):
