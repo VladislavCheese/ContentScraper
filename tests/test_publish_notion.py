@@ -195,6 +195,8 @@ class FakeNotion:
             return self._append(self._known(children[1]), json.loads(request.content))
         if request.method == "DELETE" and block:
             return self._delete(self._known(block[1]))
+        if request.method == "PATCH" and block:
+            return self._change_text(self._known(block[1]), json.loads(request.content))
         if request.method == "POST" and path == "/v1/pages":
             return self._create_page(json.loads(request.content))
         raise Rejected(400, "invalid_request_url", f"{request.method} {path}")
@@ -283,6 +285,14 @@ class FakeNotion:
         self.records[self.records[block_id]["parent"]]["children"].remove(block_id)
         self._forget(block_id)
         return view
+
+    def _change_text(self, block_id: str, body: dict) -> dict:
+        record = self.records[block_id]
+        kind = record["type"]
+        if set(body) != {kind} or set(body[kind]) != {"rich_text"} or "rich_text" not in record["content"]:
+            raise Rejected(400, "validation_error", "a block update takes the rich text of the block's own type")
+        record["content"] = {**record["content"], "rich_text": _stored_rich_text(body[kind]["rich_text"])}
+        return self._view(block_id)
 
     def _forget(self, block_id: str) -> None:
         for child in self.records.pop(block_id)["children"]:

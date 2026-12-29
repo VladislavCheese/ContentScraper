@@ -7,6 +7,7 @@ from itertools import groupby
 import httpx
 import pytest
 from test_publish_cards import CHANNEL, CONFLICT, MAP, FakeCardNotion, checked
+from test_publish_fixes import fix
 from test_publish_notion import JAVA, KOTLIN, TOKEN, FakeNotion, interview, knowledge_base, note
 from test_soft import soft_page
 from test_verification import asked, card
@@ -14,6 +15,7 @@ from test_verification import asked, card
 from content_scraper.cards import CardKind, Outcome, Retired
 from content_scraper.models import SoftQuestion
 from content_scraper.stages.publish_cards import CardBasePublisher
+from content_scraper.stages.publish_fixes import NoteFixesPublisher
 from content_scraper.stages.publish_notion import MAX_FRUITLESS_PASSES, NotionPublisher, NotionUnreachable
 from content_scraper.stages.publish_soft import SoftSkillsPublisher
 
@@ -167,6 +169,51 @@ def test_the_counts_of_a_disturbed_publication_are_those_of_an_undisturbed_one()
 
     assert (published.created, published.updated, published.retired) == (expected.created, expected.updated, expected.retired)
     assert (published.created, published.retired) == (("q-0006",), ("q-0004",))
+    assert held(notion) == held(undisturbed)
+
+
+def publish_fixes(fixes) -> Callable[[FakeNotion, Network], object]:
+    def publish(notion: FakeNotion, network: Network):
+        return NoteFixesPublisher(network.client(), TOKEN, notion.root, sleep=network.pauses.append).publish(fixes)
+
+    return publish
+
+
+def fixes(start: int, stop: int) -> list:
+    return [fix(f"q-{number:04d}", f"Page {number % 3}") for number in range(start, stop)]
+
+
+def page_of_fixes() -> FakeNotion:
+    notion = FakeNotion()
+    publish_fixes(fixes(1, 60))(notion, calm(notion))
+    (page,) = notion.records[notion.root]["children"]
+    notion.owner_adds(page, "paragraph", "my own remark")
+    return notion
+
+
+def test_the_first_page_of_fixes_ends_the_same_whichever_write_is_dropped():
+    kinds = kinds_of_write_dropped_one_by_one(FakeNotion, publish_fixes(fixes(1, 60)))
+
+    assert kinds == {PAGE, APPEND, BLOCK_TEXT}
+
+
+def test_a_rewritten_page_of_fixes_ends_the_same_whichever_write_is_dropped():
+    kinds = kinds_of_write_dropped_one_by_one(page_of_fixes, publish_fixes(fixes(20, 70)))
+
+    assert kinds == {DELETE, APPEND, BLOCK_TEXT}
+
+
+def test_a_page_of_fixes_left_half_written_is_written_anew():
+    notion = FakeNotion()
+    stopped = Network(notion, lambda at: ANSWERS if at < 3 else DOES_NOT_LAND)
+    with pytest.raises(NotionUnreachable):
+        publish_fixes(fixes(1, 60))(notion, stopped)
+    undisturbed = FakeNotion()
+    publish_fixes(fixes(1, 60))(undisturbed, calm(undisturbed))
+
+    again = publish_fixes(fixes(1, 60))(notion, calm(notion))
+
+    assert again.rewritten is True
     assert held(notion) == held(undisturbed)
 
 
