@@ -100,6 +100,7 @@ def coding_task(task_id: str = "lc-0001", starter: str = GO_PROGRAM, missing: tu
         ),
         inferred=(),
         unrecovered=(),
+        withheld=(),
         state=State.INCOMPLETE if missing else State.COMPLETE,
         missing=missing,
     )
@@ -155,6 +156,7 @@ def design_task(task_id: str = "sd-0001") -> DesignTask:
         validation=DesignValidation(screen_against_speech=(), audit=agreed(), sufficiency=sufficiency()),
         inferred=(),
         unrecovered=(),
+        withheld=(),
         state=State.COMPLETE,
         missing=(),
     )
@@ -216,12 +218,13 @@ def design_reply(**changes: object) -> dict:
 
 
 NO_FINDINGS = {"unsupported": [], "misread": [], "diagram": [], "omitted": [], "leaked": [], "differences": []}
+NO_GIVEAWAYS = {"giveaways": []}
 SOLVED = {"verdict": "sufficient", "assumptions": [], "missing": [], "answer": "A loop."}
 
 
 class ScriptedModel:
     def __init__(self, replies: dict[str, list[object] | Callable[[Question], object]]):
-        self._replies = replies
+        self._replies = {"giveaways": lambda question: NO_GIVEAWAYS, **replies}
         self.asked: list[Question] = []
 
     def answer(self, question: Question) -> object:

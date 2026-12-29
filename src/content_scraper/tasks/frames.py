@@ -126,16 +126,20 @@ class BoostyStills:
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(f"{target.stem}.part{target.suffix}")
         for attempt in range(1, GRAB_ATTEMPTS + 1):
-            finished = subprocess.run(
-                [FFMPEG, "-v", "error", "-y", "-ss", str(seconds), "-i", self._address(post_id, media_id), "-frames:v", "1", "-q:v", "2", str(partial)],
-                capture_output=True,
-                check=False,
-                timeout=GRAB_TIMEOUT_SECONDS,
-            )
-            if finished.returncode == 0 and partial.exists():
-                partial.replace(target)
-                return
-            logger.warning("frame at %d s of %s: ffmpeg exit code %d on attempt %d", seconds, media_id[:8], finished.returncode, attempt)
+            try:
+                finished = subprocess.run(
+                    [FFMPEG, "-v", "error", "-y", "-ss", str(seconds), "-i", self._address(post_id, media_id), "-frames:v", "1", "-q:v", "2", str(partial)],
+                    capture_output=True,
+                    check=False,
+                    timeout=GRAB_TIMEOUT_SECONDS,
+                )
+            except subprocess.TimeoutExpired:
+                logger.warning("frame at %d s of %s: no answer in %d s on attempt %d", seconds, media_id[:8], GRAB_TIMEOUT_SECONDS, attempt)
+            else:
+                if finished.returncode == 0 and partial.exists():
+                    partial.replace(target)
+                    return
+                logger.warning("frame at %d s of %s: ffmpeg exit code %d on attempt %d", seconds, media_id[:8], finished.returncode, attempt)
             with self._lock:
                 self._addresses.pop((post_id, media_id), None)
             time.sleep(GRAB_PAUSE_SECONDS)

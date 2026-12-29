@@ -1,9 +1,13 @@
 import shutil
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 from content_scraper.tasks.frames import (
+    GRAB_ATTEMPTS,
     SIGNATURE_BYTES,
+    BoostyStills,
     Frame,
     FramesError,
     Sample,
@@ -14,6 +18,8 @@ from content_scraper.tasks.frames import (
     samples_of,
 )
 from test_tasks_support import PaintedStills, two_screen_video
+
+SIGNED_ADDRESS = "https://media.example/stream?signature=secret"
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
 
@@ -126,3 +132,30 @@ def test_a_recording_with_only_tiny_renditions_is_refused():
 def test_a_recording_absent_from_the_post_is_refused():
     with pytest.raises(FramesError, match="no recording wanted"):
         rendition_address([], "wanted")
+
+
+class OpenBlog:
+    def __init__(self) -> None:
+        self.asked = 0
+
+    def post(self, post_id: str):
+        self.asked += 1
+        return SimpleNamespace(has_access=True, media=[{"id": "media-1", "type": "ok_video", "playerUrls": [{"type": "full_hd", "url": SIGNED_ADDRESS}]}])
+
+
+def test_a_grab_that_hangs_is_a_failed_attempt_and_its_address_stays_out_of_the_error(tmp_path, monkeypatch):
+    blog = OpenBlog()
+    hung: list[list[str]] = []
+
+    def hangs(command, **options):
+        hung.append(command)
+        raise subprocess.TimeoutExpired(command, options["timeout"])
+
+    monkeypatch.setattr("content_scraper.tasks.frames.subprocess.run", hangs)
+    monkeypatch.setattr("content_scraper.tasks.frames.time.sleep", lambda seconds: None)
+
+    with pytest.raises(FramesError) as refused:
+        BoostyStills(blog).still("post-1", "media-1", 30, tmp_path / "t00030.jpg")
+
+    assert len(hung) == GRAB_ATTEMPTS and blog.asked == GRAB_ATTEMPTS
+    assert "no frame at 30 s" in str(refused.value) and SIGNED_ADDRESS not in str(refused.value)

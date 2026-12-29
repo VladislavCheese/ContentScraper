@@ -14,10 +14,11 @@ from content_scraper.stages.extract import DEFAULT_MODEL
 from content_scraper.tasks.contract import TASKS_FILE, CodingForm, CodingTask, DesignTask, TaskFile, load_tasks
 from content_scraper.tasks.files import SOLUTION_PAGE, STEERING_PAGE, TASK_PAGE, problems_of, store, task_directory
 from content_scraper.tasks.frames import BoostyStills
+from content_scraper.tasks.giveaways import giveaway_problems
 from content_scraper.tasks.inventory import INVENTORY_FILE, inventory_lines, save_inventory, take_inventory
 from content_scraper.tasks.ledger import LEDGER_FILE, Ledger
 from content_scraper.tasks.links import CardIndex
-from content_scraper.tasks.model import ClaudeCode, Persistent, Remembered
+from content_scraper.tasks.model import ClaudeCode, Model, Persistent, Remembered
 from content_scraper.tasks.pipeline import Builder, planned
 from content_scraper.tasks.recordings import CATALOG_FILE, load_catalog, snapshot_catalog
 from content_scraper.tasks.render import clock
@@ -54,6 +55,7 @@ def main(arguments: list[str]) -> int:
     show.add_argument("--solution", action="store_true")
     validate = commands.add_parser("validate")
     validate.add_argument("--render", action="store_true")
+    validate.add_argument("--hints", action="store_true")
     chosen = parser.parse_args(arguments)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -66,10 +68,10 @@ def main(arguments: list[str]) -> int:
         return 0
     if chosen.command == "show":
         return shown(home, load_tasks(home / TASKS_FILE), chosen.task, chosen.steering, chosen.solution)
-    if chosen.command == "validate":
-        return validated(home, load_tasks(home / TASKS_FILE), chosen.render)
     asked = Persistent(ClaudeCode(CLAUDE_EXECUTABLE, chosen.model, MODEL_TIMEOUT_SECONDS), MODEL_ATTEMPTS, MODEL_PAUSE_SECONDS)
     model = Remembered(asked, chosen.model, home / CACHE_DIRECTORY)
+    if chosen.command == "validate":
+        return validated(home, load_tasks(home / TASKS_FILE), chosen.render, model if chosen.hints else None)
     catalog = load_catalog(home / CATALOG_FILE)
     if chosen.command == "inventory":
         found = take_inventory(model, chosen.data, catalog, tuple(chosen.posts), chosen.workers)
@@ -128,10 +130,12 @@ def shown(home: Path, stored: TaskFile, task_id: str, steering: bool, solution: 
     return 0
 
 
-def validated(home: Path, stored: TaskFile, render: bool) -> int:
+def validated(home: Path, stored: TaskFile, render: bool, hints: Model | None = None) -> int:
     broken = 0
     for task in (*stored.coding, *stored.design):
         problems = problems_of(home, task, render)
+        if hints is not None:
+            problems += giveaway_problems(hints, task)
         broken += bool(problems)
         print(f"{task.id}  {'ok' if not problems else 'problems'}  {task.state}  audit: {task.validation.audit.state}  enough to solve: {task.validation.sufficiency.verdict}")
         for problem in problems:

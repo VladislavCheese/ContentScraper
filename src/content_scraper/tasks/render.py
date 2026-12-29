@@ -12,9 +12,11 @@ from content_scraper.tasks.contract import (
     FollowUp,
     Number,
     RaisedBy,
+    Place,
     Source,
+    Withheld,
 )
-from content_scraper.tasks.diagram import Page, TextBlock
+from content_scraper.tasks.diagram import Page, TextBlock, picture_of
 
 FENCE = "```"
 
@@ -55,6 +57,17 @@ class DesignView(Protocol):
     supplied_texts: Sequence[_Text]
 
 
+WITHHELD_TITLE = "Убрано из условия до попытки: выдаёт ответ"
+PLACE_NAMES = {
+    Place.STATEMENT: "Условие",
+    Place.CONSTRAINT: "Ограничение",
+    Place.FUNCTIONAL: "Функциональное требование",
+    Place.NON_FUNCTIONAL: "Нефункциональное требование",
+    Place.CLARIFICATION: "Уточнение",
+    Place.FOLLOW_UP: "Продолжение",
+}
+
+
 def clock(seconds: int) -> str:
     return f"{seconds // 3600}:{seconds % 3600 // 60:02}:{seconds % 60:02}"
 
@@ -88,14 +101,19 @@ def design_body(task: DesignView, diagrams: Sequence[_DiagramLike]) -> str:
 
 
 def diagram_text(diagram: Diagram) -> str:
-    labels = {node.id: node.label or node.id for node in diagram.nodes}
-    groups = {group.id: group.label or group.id for group in diagram.groups}
+    picture = picture_of(diagram)
+    captions = {shape.id: shape.caption for shape in picture.shapes}
+    frames = {frame.id: frame.caption for frame in picture.frames}
     lines = [f"Схема «{diagram.title}»"]
-    lines += [f"- {node.kind}: {labels[node.id]}" + (f" (в зоне «{groups[node.group]}»)" if node.group else "") for node in diagram.nodes]
+    lines += [f"- {shape.kind}: {shape.caption}" + (f" (в зоне «{frames[shape.frame]}»)" if shape.frame is not None else "") for shape in picture.shapes]
     arrows = {Arrow.FORWARD: "→", Arrow.BOTH: "↔", Arrow.NONE: "—"}
-    lines += [f"- {labels[edge.source]} {arrows[edge.arrow]} {labels[edge.target]}" + (f": {edge.label}" if edge.label else "") for edge in diagram.edges]
-    lines += [f"- текст на схеме: {text}" for text in diagram.texts]
+    lines += [f"- {captions[link.source]} {arrows[link.arrow]} {captions[link.target]}" + (f": {link.caption}" if link.caption else "") for link in picture.links]
+    lines += [f"- текст на схеме: {note}" for note in picture.notes]
     return "\n".join(lines)
+
+
+def withheld_lines(withheld: Sequence[Withheld]) -> list[str]:
+    return [f"{PLACE_NAMES[item.place]}: {item.said}" for item in withheld]
 
 
 def unrecovered_text(items: Sequence[str]) -> str:
@@ -130,6 +148,7 @@ def coding_solution_page(task: CodingTask) -> str:
     if solution.final_code:
         parts.append("## Код кандидата в конце")
         parts += [f"`{code.path}`\n{_fenced(code.content, code.language)}" for code in solution.final_code]
+    parts += _bullets(WITHHELD_TITLE, withheld_lines(task.withheld))
     parts += _validation(task.validation.screen_against_speech, task)
     return "\n\n".join(parts) + "\n"
 
@@ -158,6 +177,7 @@ def design_solution_page(task: DesignTask) -> str:
     parts += _bullets("Что критиковал интервьюер", solution.criticism)
     parts += _bullets("Что проверял интервьюер", task.evaluated)
     parts += ["## Как далеко зашли", solution.candidate_progress]
+    parts += _bullets(WITHHELD_TITLE, withheld_lines(task.withheld))
     parts += _validation(task.validation.screen_against_speech, task)
     return "\n\n".join(parts) + "\n"
 

@@ -1,12 +1,13 @@
 import shutil
 import xml.etree.ElementTree as ET
+import zlib
 
 import pytest
 
 from content_scraper.cards import Outcome
 from content_scraper.tasks.__main__ import listed, main
 from content_scraper.tasks.contract import TASKS_VERSION, TaskFile, load_tasks
-from content_scraper.tasks.files import problems_of, store, task_directory
+from content_scraper.tasks.files import DRAWIO_APP, overflowing_text, pdf_page_sizes, problems_of, store, task_directory
 from content_scraper.tasks.inventory import Found, Inventory, inventory_lines
 from content_scraper.tasks.links import CardIndex
 from content_scraper.tasks.locate import Located, Span, locate
@@ -15,6 +16,7 @@ from content_scraper.tasks.render import coding_body, design_body
 from test_tasks_support import GENERATED_AT, GO_PROGRAM, ScriptedModel, cards_file, coding_task, design_task, recording
 
 needs_go = pytest.mark.skipif(shutil.which("go") is None, reason="go is not installed")
+needs_drawio = pytest.mark.skipif(not DRAWIO_APP.exists(), reason="draw.io is not installed")
 
 
 def with_frames(home, task):
@@ -207,3 +209,36 @@ def test_the_listing_can_be_narrowed_to_a_kind_or_a_form(tmp_path):
     assert listed(stored, "design")[-1] == "coding tasks: 0, design tasks: 1"
     assert listed(stored, None, "implement")[-1] == "coding tasks: 1, design tasks: 0"
     assert listed(stored, None, "read")[-1] == "coding tasks: 0, design tasks: 0"
+
+
+def test_validation_finds_a_chart_that_differs_from_the_drawing(tmp_path):
+    task = with_frames(tmp_path, design_task())
+    store(tmp_path, [task], True, GENERATED_AT)
+    chart = task_directory(tmp_path, task) / "given-1.mmd"
+    chart.write_text("\n".join(line for line in chart.read_text(encoding="utf-8").splitlines() if "note1" not in line) + "\n", encoding="utf-8")
+
+    problems = problems_of(tmp_path, task, render=False)
+
+    assert problems == ['given-1.mmd: lacks the note A note with "quotes" & <angles>']
+
+
+def test_page_sizes_are_read_from_a_pdf_in_page_order():
+    packed = zlib.compress(b"<< /Type /Page /MediaBox [0 0 145.92 47.04] >>\n<< /Type /Page /MediaBox [ 0 0 280.08 76.08 ] >>")
+
+    assert pdf_page_sizes(b"%PDF-1.7\n1 0 obj\n<< /Length 9 >>\nstream\n" + packed + b"\nendstream\nendobj\n") == [(145.92, 47.04), (280.08, 76.08)]
+
+
+@needs_drawio
+def test_text_that_does_not_fit_its_box_is_found_by_drawing_it(tmp_path):
+    task = with_frames(tmp_path, design_task())
+    store(tmp_path, [task], True, GENERATED_AT)
+    drawing = task_directory(tmp_path, task) / "task.drawio"
+
+    assert overflowing_text(drawing) == []
+
+    tree = ET.parse(drawing)
+    block = next(cell for cell in tree.getroot().iter("mxCell") if cell.get("id") == "text-1")
+    block.find("mxGeometry").set("height", "20")
+    tree.write(drawing, encoding="utf-8")
+
+    assert overflowing_text(drawing) == ["page 'Задача': the text of text-1 does not fit its box"]
