@@ -400,3 +400,18 @@ def test_what_the_statement_already_says_is_neither_counted_nor_listed_as_not_as
     assert "No third-party packages." not in report.split("Уточнений из записи")[1]
     assert "Example. Given" not in report
     assert "remark on unasked" not in report
+
+
+def test_an_assumption_of_whoever_composed_the_task_is_never_listed_as_a_clarification_from_the_recording(tmp_path):
+    task = reading()
+    sufficiency = task.validation.sufficiency.model_copy(update={"assumptions": ("The text never says. I assumed the slice fits in memory.",)})
+    task = task.model_copy(update={"validation": task.validation.model_copy(update={"sufficiency": sufficiency})})
+    model = ScriptedTaskModel([asks(4), asks(1), answered()], debriefs=[lambda request: fitting(request, already_given=())])
+    room, _ = begun(tmp_path, [task], model)
+    assert texts(room.hear("Does it fit in memory?", spoken=False)) == ["The text never says. I assumed the slice fits in memory."]
+    list(room.hear("May the slice be nil?", spoken=False))
+    report = texts(room.hear("It prints zero.", spoken=False))[-1]
+    unasked = model.assess_requests[0].rubric.sections[-1]
+    assert not any("assumed" in item.text for item in unasked.items) and len(unasked.items) == 3
+    assert "Уточнений из записи, которых нет в условии: спрошено 1 из 4." in report
+    assert "I assumed" not in report.split("Уточнений из записи")[1]

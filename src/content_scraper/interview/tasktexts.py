@@ -18,6 +18,7 @@ class Entry:
     for_candidate: str
     volunteered: bool
     in_the_debrief: str
+    from_the_recording: bool = True
 
 
 def fenced(path: str, content: str) -> str:
@@ -39,7 +40,10 @@ def record_of(task: Task, phrases: TaskPhrases) -> tuple[Entry, ...]:
         for example in task.examples:
             shown = phrases.example.format(example.given, example.expected)
             entries.append(Entry(f"Example: given {example.given} expected {example.expected}", shown, False, shown))
-    entries += [Entry(f"An assumption a solver needed: {assumption}", assumption, False, assumption) for assumption in task.validation.sufficiency.assumptions]
+    entries += [
+        Entry(f"An assumption a solver needed: {assumption}", assumption, False, assumption, from_the_recording=False)
+        for assumption in task.validation.sufficiency.assumptions
+    ]
     return tuple(entries)
 
 

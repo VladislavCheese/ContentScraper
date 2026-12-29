@@ -83,8 +83,13 @@ def _sections(named: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]) -
     return tuple(Section(name=name, title=SECTION_TITLES[name], items=_numbered(items), marks=marks) for name, items, marks in named if items)
 
 
+def _from_the_recording(task: Task, state: TaskSessionState, asked: bool) -> list[Entry]:
+    record = enumerate(record_of(task, TASK_PHRASES[state.language]))
+    return [entry for number, entry in record if entry.from_the_recording and (number in state.told) is asked]
+
+
 def _unasked(task: Task, state: TaskSessionState) -> list[Entry]:
-    return [entry for number, entry in enumerate(record_of(task, TASK_PHRASES[state.language])) if number not in state.told]
+    return _from_the_recording(task, state, asked=False)
 
 
 def rubric_of(task: Task, state: TaskSessionState) -> Rubric:
@@ -234,13 +239,12 @@ def render_report(task: Task, state: TaskSessionState, assessment: TaskAssessmen
         lines += _steering_lines(task, state)
     lines.append("")
     lines += [f"{REMARK_TITLES[name]}: {reply.remarks[name]}" for name in assessment.rubric.remarks]
-    worth_asking = [
-        entry.in_the_debrief
-        for entry, mark in zip(_unasked(task, state), reply.marks.get(UNASKED, ()))
-        if mark.mark == WORTH_ASKING
-    ]
-    if state.told or worth_asking:
-        lines += ["", f"Уточнений из записи, которых нет в условии: спрошено {len(state.told)} из {len(state.told) + len(worth_asking)}."]
+    marked = any(section.name == UNASKED for section in assessment.rubric.sections)
+    unasked_marks = reply.marks[UNASKED] if marked else ()
+    worth_asking = [entry.in_the_debrief for entry, mark in zip(_unasked(task, state), unasked_marks) if mark.mark == WORTH_ASKING]
+    asked = len(_from_the_recording(task, state, asked=True))
+    if asked or worth_asking:
+        lines += ["", f"Уточнений из записи, которых нет в условии: спрошено {asked} из {asked + len(worth_asking)}."]
     if worth_asking:
         lines += ["В записи было, но ты не спросил:", *[f"- {text}" for text in worth_asking]]
     if state.assumptions:
