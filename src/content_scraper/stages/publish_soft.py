@@ -59,6 +59,9 @@ class SoftSkillsPublisher(NotionPublisher):
         by_theme: dict[str, list[dict]] = {}
         for question in questions:
             by_theme.setdefault(question.theme, []).append(_question_toggle(question, interviews))
+        self._from_what_notion_holds(lambda: self._written(by_theme))
+
+    def _written(self, by_theme: dict[str, list[dict]]) -> None:
         page_id = self._page()
         for block in reversed(self._children(page_id)):
             if self._is_own(block):

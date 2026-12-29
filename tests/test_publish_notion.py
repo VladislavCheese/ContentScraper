@@ -195,6 +195,8 @@ class FakeNotion:
             return self._append(self._known(children[1]), json.loads(request.content))
         if request.method == "DELETE" and block:
             return self._delete(self._known(block[1]))
+        if request.method == "PATCH" and block:
+            return self._change_text(self._known(block[1]), json.loads(request.content))
         if request.method == "POST" and path == "/v1/pages":
             return self._create_page(json.loads(request.content))
         raise Rejected(400, "invalid_request_url", f"{request.method} {path}")
@@ -283,6 +285,14 @@ class FakeNotion:
         self.records[self.records[block_id]["parent"]]["children"].remove(block_id)
         self._forget(block_id)
         return view
+
+    def _change_text(self, block_id: str, body: dict) -> dict:
+        record = self.records[block_id]
+        kind = record["type"]
+        if set(body) != {kind} or set(body[kind]) != {"rich_text"} or "rich_text" not in record["content"]:
+            raise Rejected(400, "validation_error", "a block update takes the rich text of the block's own type")
+        record["content"] = {**record["content"], "rich_text": _stored_rich_text(body[kind]["rich_text"])}
+        return self._view(block_id)
 
     def _forget(self, block_id: str) -> None:
         for child in self.records.pop(block_id)["children"]:
@@ -804,14 +814,15 @@ def test_a_read_that_the_network_dropped_is_repeated_and_the_publication_goes_on
     assert len(pauses) == 2
 
 
-def test_a_write_that_the_network_dropped_is_not_sent_twice():
+def test_a_write_that_the_network_dropped_is_not_sent_again_until_the_page_is_read_anew():
     notion = knowledge_base()
     network = DroppedRequests(notion, "PATCH", 1)
     pauses: list[float] = []
     stage = NotionPublisher(httpx.Client(transport=network.transport()), TOKEN, notion.root, sleep=pauses.append)
 
-    with pytest.raises(httpx.ReadTimeout):
-        stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?"),))
+    stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?"),))
 
-    assert network.seen.count("PATCH") == 1
-    assert pauses == []
+    dropped = network.seen.index("PATCH")
+    assert network.seen[dropped + 1] == "GET"
+    assert len(pauses) == 1
+    assert section_of(notion, KOTLIN) == [SECTION, heading("2026-03-10", "alpha"), "toggle: Вопрос?", "  paragraph: Ответ."]

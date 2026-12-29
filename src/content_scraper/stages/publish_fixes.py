@@ -12,6 +12,7 @@ from content_scraper.stages.publish_notion import (
     _items,
     _title,
     _whole,
+    reads_only,
 )
 
 PAGE_TITLE = "Правки к моим заметкам"
@@ -35,7 +36,6 @@ REMOVE_FROM_THE_NOTE = "В заметке лишнее"
 REMOVED = ": «{old}»"
 SOURCE = "Источник: "
 ITEMS_PER_REQUEST = 40
-QUERY_PATH_END = "/query"
 
 
 @dataclass(frozen=True)
@@ -95,32 +95,44 @@ def _print(blocks: list[dict]) -> str:
     return hashlib.sha256(json.dumps(blocks, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:PRINT_CHARS]
 
 
+@dataclass
+class _Begun:
+    page: bool = False
+    rewrite: bool = False
+
+
 class NoteFixesPublisher(NotionPublisher):
     write_requests = 0
     read_requests = 0
 
     def publish(self, fixes: Sequence[NoteFix]) -> FixesPublished:
-        blocks = fix_blocks(fixes)
-        wanted = _print(blocks)
-        page_id, page_created = self._page()
-        own = [block for block in self._children(page_id) if self._is_own(block)]
-        rewritten = self._written_print(own) != wanted
-        if rewritten:
-            for block in reversed(own):
-                self._call("DELETE", f"/blocks/{block['id']}")
-            self._append(page_id, [_block("paragraph", _title(f"{INTRODUCTION} {PRINT_LABEL}{wanted}"))], None)
-            for start in range(0, len(blocks), ITEMS_PER_REQUEST):
-                self._append(page_id, blocks[start : start + ITEMS_PER_REQUEST], None)
+        begun = _Begun()
+        self._from_what_notion_holds(lambda: self._written(fix_blocks(fixes), begun))
         return FixesPublished(
             items=len(fixes),
-            page_created=page_created,
-            rewritten=rewritten,
+            page_created=begun.page,
+            rewritten=begun.rewrite,
             write_requests=self.write_requests,
             read_requests=self.read_requests,
         )
 
+    def _written(self, blocks: list[dict], begun: _Begun) -> None:
+        wanted = _print(blocks)
+        page_id = self._page(begun)
+        own = [block for block in self._children(page_id) if self._is_own(block)]
+        if self._written_print(own) == wanted:
+            return
+        begun.rewrite = True
+        for block in reversed(own):
+            self._call("DELETE", f"/blocks/{block['id']}")
+        introduction = self._append_single(page_id, _block("paragraph", _title(INTRODUCTION)), None)
+        for start in range(0, len(blocks), ITEMS_PER_REQUEST):
+            self._append(page_id, blocks[start : start + ITEMS_PER_REQUEST], None)
+        finished = {"paragraph": {"rich_text": _title(f"{INTRODUCTION} {PRINT_LABEL}{wanted}")}}
+        self._call("PATCH", f"/blocks/{introduction}", finished)
+
     def _call(self, method: str, path: str, body: dict | None = None, params: dict | None = None) -> dict:
-        if method == "GET" or path.endswith(QUERY_PATH_END):
+        if reads_only(method, path):
             self.read_requests += 1
         else:
             self.write_requests += 1
@@ -132,7 +144,7 @@ class NoteFixesPublisher(NotionPublisher):
         found = WRITTEN_PRINT.search("".join(item["plain_text"] for item in own[0]["paragraph"]["rich_text"]))
         return None if found is None else found.group(1)
 
-    def _page(self) -> tuple[str, bool]:
+    def _page(self, begun: _Begun) -> str:
         pages = [
             block
             for block in self._children(self._root_page_id)
@@ -144,7 +156,8 @@ class NoteFixesPublisher(NotionPublisher):
             (page,) = pages
             if not self._is_own(page):
                 raise UnexpectedLayout(f"page {PAGE_TITLE!r} exists but this integration did not create it")
-            return page["id"], False
+            return page["id"]
+        begun.page = True
         created = self._call(
             "POST",
             "/pages",
@@ -153,7 +166,7 @@ class NoteFixesPublisher(NotionPublisher):
                 "properties": {"title": {"title": _title(PAGE_TITLE)}},
             },
         )
-        return created["id"], True
+        return created["id"]
 
 
 assert ITEMS_PER_REQUEST <= MAX_ARRAY_ITEMS

@@ -43,7 +43,7 @@ from content_scraper.stages.extract import (
 from content_scraper.stages.owner_notes import OwnerNotesReader
 from content_scraper.stages.publish_cards import CardBasePublisher, Published
 from content_scraper.stages.publish_fixes import FixesPublished, NoteFixesPublisher
-from content_scraper.stages.publish_notion import NotionPublisher
+from content_scraper.stages.publish_notion import NotionPublisher, NotionUnreachable
 from content_scraper.stages.publish_soft import SoftSkillsPublisher
 from content_scraper.stages.soft import SoftSkills
 from content_scraper.stages.recheck import CardReviewer, CorrectionAuditor, RetellingChecker
@@ -616,7 +616,7 @@ def ingest_command(store: Store, registry: Registry, args: argparse.Namespace) -
                 f"could not be fetched: {outcome[Status.DISCOVERED]}"
             )
             return 0
-    except (MissingToken, UnknownPost, TokenRejected, NotOnRoute, ExtractError, ClassifyError) as problem:
+    except (MissingToken, UnknownPost, TokenRejected, NotOnRoute, ExtractError, ClassifyError, NotionUnreachable) as problem:
         print(problem, file=sys.stderr)
         return 2
 
@@ -738,7 +738,7 @@ def main(argv: list[str] | None = None) -> int:
             except ExtractError as problem:
                 print(problem, file=sys.stderr)
                 return 1
-    except (MissingToken, UnknownPost, NoAccess) as problem:
+    except (MissingToken, UnknownPost, NoAccess, NotionUnreachable) as problem:
         print(problem, file=sys.stderr)
         return 2
     finally:
