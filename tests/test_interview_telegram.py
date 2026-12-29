@@ -11,6 +11,8 @@ from test_interview_support import ScriptedInterviewer, ScriptedTutor, card, des
 
 from content_scraper.cards import Term
 
+import content_scraper.interview.__main__ as launch
+
 from content_scraper.interview.__main__ import (
     HUB_OFFLINE_VARIABLE,
     MissingVariable,
@@ -26,8 +28,14 @@ from content_scraper.interview.phrases import PHRASES
 from content_scraper.interview.speech import SpeechError
 from content_scraper.study.texts import ASK_TO_RETELL, WRITING_LESSON
 from content_scraper.interview.telegram import (
+    CALL_SECONDS,
     CAME_WHILE_BUSY,
+    LONGEST_RETRY_SECONDS,
     NOT_HEARD,
+    POLL_GRACE_SECONDS,
+    POLL_SECONDS,
+    UPLOAD_SECONDS,
+    AnotherCopyPolls,
     FENCE,
     MESSAGE_CHARS,
     OWNER_VARIABLE,
@@ -84,6 +92,7 @@ class FakeTelegram:
         self.files: list[tuple[str, bytes]] = []
         self.file_bytes = VOICE_BYTES
         self.failing: set[str] = set()
+        self.polled_by_another_copy = False
         self._update_id = 100
         handler = self._handler()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -145,6 +154,10 @@ class FakeTelegram:
                     self._reply(401, json.dumps({"ok": False, "description": "Unauthorized"}).encode())
                     return
                 method = self.path.removeprefix(prefix)
+                if method == "getUpdates" and fake.polled_by_another_copy:
+                    described = "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"
+                    self._reply(409, json.dumps({"ok": False, "error_code": 409, "description": described}).encode())
+                    return
                 if method in fake.failing:
                     self._reply(500, json.dumps({"ok": False, "description": "Internal Server Error"}).encode())
                     return
@@ -355,7 +368,7 @@ def test_an_unreachable_telegram_is_waited_out_without_showing_the_token(telegra
     with pytest.raises(Stop):
         bot.run()
 
-    assert pauses == [RETRY_SECONDS, RETRY_SECONDS]
+    assert pauses == [RETRY_SECONDS, 2 * RETRY_SECONDS]
     assert "getUpdates: HTTP 500: Internal Server Error" in caplog.text
     assert TOKEN not in caplog.text
 
@@ -655,3 +668,93 @@ def test_messages_are_sent_as_markup(telegram, tmp_path):
     api.send_text(OWNER, "Compare `a < b` & co.", ())
 
     assert [(payload["parse_mode"], payload["text"]) for payload in telegram.sent()] == [("HTML", "Compare <code>a &lt; b</code> &amp; co.")]
+
+
+class Stop(Exception):
+    pass
+
+
+class ApiThatAnswersAsScripted:
+    def __init__(self, *answers):
+        self._answers = list(answers)
+
+    def updates(self, offset: int) -> list[dict]:
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def test_an_outage_is_waited_out_with_a_growing_pause_and_written_down_once(tmp_path, caplog):
+    no_network = httpx.ConnectError("nodename nor servname provided")
+    api = ApiThatAnswersAsScripted(*[no_network] * 7, [], httpx.ReadTimeout("slept"), Stop())
+    pauses: list[float] = []
+    setup_desk = desk_over(tmp_path, (map_card(),), one_question_interview(), tutor=ScriptedTutor())
+    bot = Bot(api, OWNER, setup_desk, FakeEar(), FakeVoice(), pauses.append)
+
+    with caplog.at_level("INFO"), pytest.raises(Stop):
+        bot.run()
+
+    assert pauses == [5.0, 10.0, 20.0, 40.0, LONGEST_RETRY_SECONDS, LONGEST_RETRY_SECONDS, LONGEST_RETRY_SECONDS, 5.0]
+    assert LONGEST_RETRY_SECONDS == 60.0
+    lines = [record.getMessage() for record in caplog.records if record.name == "content_scraper.interview.telegram"]
+    assert lines == [
+        "Telegram does not answer: ConnectError; trying again with a growing pause",
+        "Telegram answers again after 7 failed attempts",
+        "Telegram does not answer: ReadTimeout; trying again with a growing pause",
+    ]
+
+
+def test_when_another_copy_polls_with_the_same_token_the_bot_stops_at_once(telegram, tmp_path, caplog):
+    setup = Setup(telegram, tmp_path, one_question_interview())
+    telegram.polled_by_another_copy = True
+
+    with pytest.raises(AnotherCopyPolls, match="HTTP 409: Conflict: terminated by other getUpdates request") as stopped:
+        setup.bot.run()
+
+    assert setup.pauses == [] and len(telegram.calls) == 0
+    assert TOKEN not in str(stopped.value) and TOKEN not in caplog.text
+
+
+def test_the_command_ends_with_its_own_code_and_one_line_when_another_copy_polls(monkeypatch, caplog, tmp_path):
+    def stopped(args) -> None:
+        raise AnotherCopyPolls("getUpdates: HTTP 409: Conflict: terminated by other getUpdates request")
+
+    monkeypatch.setattr(launch, "run_bot", stopped)
+
+    with caplog.at_level("INFO"):
+        code = main(["--data-dir", str(tmp_path), "bot"])
+
+    assert code == launch.ANOTHER_COPY_EXIT_CODE == 3
+    assert [record.getMessage() for record in caplog.records] == [
+        "another copy of the bot polls Telegram with the same token, this copy stops: getUpdates: HTTP 409: Conflict: terminated by other getUpdates request"
+    ]
+
+
+def test_no_call_to_telegram_waits_for_an_answer_without_a_limit(tmp_path):
+    waits: dict[str, dict] = {}
+
+    def answered(request: httpx.Request) -> httpx.Response:
+        waits[request.url.path.rsplit("/", 1)[-1]] = request.extensions["timeout"]
+        return httpx.Response(200, json={"ok": True, "result": []})
+
+    recording = tmp_path / "reply.ogg"
+    recording.write_bytes(VOICE_BYTES)
+    with httpx.Client(transport=httpx.MockTransport(answered)) as http:
+        api = TelegramApi(http, "https://telegram.invalid", TOKEN)
+        api.me()
+        api.updates(0)
+        api.send_text(OWNER, "hello", ())
+        api.show_activity(OWNER, "typing")
+        api.send_voice(OWNER, recording)
+        api.send_file(OWNER, recording)
+
+    assert {method: wait["read"] for method, wait in waits.items()} == {
+        "getMe": CALL_SECONDS,
+        "getUpdates": POLL_SECONDS + POLL_GRACE_SECONDS,
+        "sendMessage": CALL_SECONDS,
+        "sendChatAction": CALL_SECONDS,
+        "sendVoice": UPLOAD_SECONDS,
+        "sendDocument": UPLOAD_SECONDS,
+    }
+    assert all(wait["connect"] is not None for wait in waits.values())

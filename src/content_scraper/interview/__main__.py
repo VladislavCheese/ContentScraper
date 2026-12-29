@@ -25,7 +25,7 @@ from content_scraper.interview.selfcheck import Surroundings, check, check_tasks
 from content_scraper.interview.speech import Ear, Loudspeaker, SpeechError, Voice
 from content_scraper.interview.storage import SessionStore
 from content_scraper.interview.taskstore import TaskStore
-from content_scraper.interview.telegram import API_BASE, NOT_HEARD, OWNER_VARIABLE, TOKEN_VARIABLE, Bot, TelegramApi
+from content_scraper.interview.telegram import API_BASE, NOT_HEARD, OWNER_VARIABLE, TOKEN_VARIABLE, AnotherCopyPolls, Bot, TelegramApi
 from content_scraper.stages.transcribe import MlxWhisper
 from content_scraper.study.claude_tutor import ClaudeCodeTutor
 from content_scraper.study.tutor import TutorError
@@ -34,6 +34,7 @@ from content_scraper.tasks.contract import CodingForm
 CLAUDE_EXECUTABLE = "claude"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MAX_PATH_CHARS = 1000
+ANOTHER_COPY_EXIT_CODE = 3
 HUB_OFFLINE_VARIABLE = "HF_HUB_OFFLINE"
 
 
@@ -292,6 +293,9 @@ def main(argv: list[str] | None = None) -> int:
     except (MissingVariable, MissingProgram, Refused) as error:
         print(error, file=sys.stderr)
         return 2
+    except AnotherCopyPolls as error:
+        logger.error("another copy of the bot polls Telegram with the same token, this copy stops: %s", error)
+        return ANOTHER_COPY_EXIT_CODE
     return 0
 
 

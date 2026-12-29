@@ -19,6 +19,10 @@ OWNER_VARIABLE = "TELEGRAM_OWNER_ID"
 POLL_SECONDS = 50
 POLL_GRACE_SECONDS = 15
 RETRY_SECONDS = 5.0
+LONGEST_RETRY_SECONDS = 60.0
+CALL_SECONDS = 30.0
+UPLOAD_SECONDS = 120.0
+POLL_METHOD = "getUpdates"
 ACTIVITY_SECONDS = 4.0
 NOT_HEARD = "Не расслышал ответ, запиши его ещё раз."
 CAME_WHILE_BUSY = (
@@ -36,6 +40,14 @@ logger = logging.getLogger(__name__)
 
 class TelegramError(Exception):
     pass
+
+
+class AnotherCopyPolls(TelegramError):
+    pass
+
+
+def retry_pause(failures_so_far: int) -> float:
+    return min(RETRY_SECONDS * 2**failures_so_far, LONGEST_RETRY_SECONDS)
 
 
 def _opens_code(line: str) -> bool:
@@ -163,12 +175,14 @@ class TelegramApi:
         self._base_url = base_url
         self._token = token
 
-    def _call(self, method: str, timeout: float | None = None, **request) -> object:
+    def _call(self, method: str, timeout: float = CALL_SECONDS, **request) -> object:
         response = self._http.post(f"{self._base_url}/bot{self._token}/{method}", timeout=timeout, **request)
         try:
             payload = response.json()
         except ValueError as error:
             raise TelegramError(f"{method}: HTTP {response.status_code} without a JSON body") from error
+        if method == POLL_METHOD and response.status_code == httpx.codes.CONFLICT:
+            raise AnotherCopyPolls(f"{method}: HTTP {response.status_code}: {payload.get('description')}")
         if response.status_code != httpx.codes.OK or payload.get("ok") is not True:
             raise TelegramError(f"{method}: HTTP {response.status_code}: {payload.get('description')}")
         return payload["result"]
@@ -178,13 +192,13 @@ class TelegramApi:
 
     def updates(self, offset: int) -> list[dict]:
         return self._call(
-            "getUpdates",
+            POLL_METHOD,
             timeout=POLL_SECONDS + POLL_GRACE_SECONDS,
             json={"offset": offset, "timeout": POLL_SECONDS, "allowed_updates": ["message"]},
         )
 
     def arrived_by_now(self, offset: int) -> list[dict]:
-        return self._call("getUpdates", json={"offset": offset, "timeout": 0, "allowed_updates": ["message"]})
+        return self._call(POLL_METHOD, json={"offset": offset, "timeout": 0, "allowed_updates": ["message"]})
 
     def send_text(self, chat_id: int, text: str, choices: tuple[str, ...]) -> None:
         markup = (
@@ -196,19 +210,19 @@ class TelegramApi:
 
     def send_voice(self, chat_id: int, recording: Path) -> None:
         with recording.open("rb") as voice:
-            self._call("sendVoice", data={"chat_id": str(chat_id)}, files={"voice": (recording.name, voice, "audio/ogg")})
+            self._call("sendVoice", timeout=UPLOAD_SECONDS, data={"chat_id": str(chat_id)}, files={"voice": (recording.name, voice, "audio/ogg")})
 
     def send_file(self, chat_id: int, file: Path) -> None:
         method, field = ("sendPhoto", "photo") if file.suffix.lower() in PICTURE_SUFFIXES else ("sendDocument", "document")
         with file.open("rb") as content:
-            self._call(method, data={"chat_id": str(chat_id)}, files={field: (file.name, content)})
+            self._call(method, timeout=UPLOAD_SECONDS, data={"chat_id": str(chat_id)}, files={field: (file.name, content)})
 
     def show_activity(self, chat_id: int, activity: str) -> None:
         self._call("sendChatAction", json={"chat_id": chat_id, "action": activity})
 
     def download(self, file_id: str, target: Path) -> None:
         described = self._call("getFile", json={"file_id": file_id})
-        response = self._http.get(f"{self._base_url}/file/bot{self._token}/{described['file_path']}")
+        response = self._http.get(f"{self._base_url}/file/bot{self._token}/{described['file_path']}", timeout=UPLOAD_SECONDS)
         if response.status_code != httpx.codes.OK:
             raise TelegramError(f"downloading a voice message: HTTP {response.status_code}")
         target.write_bytes(response.content)
@@ -237,13 +251,22 @@ class Bot:
         desk.notices_to(self._notice)
 
     def run(self) -> None:
+        failures = 0
         while True:
             try:
                 self.poll()
+            except AnotherCopyPolls:
+                raise
             except (httpx.TransportError, TelegramError) as error:
-                detail = str(error) if isinstance(error, TelegramError) else type(error).__name__
-                logger.warning("Telegram did not answer: %s", detail)
-                self._pause(RETRY_SECONDS)
+                if failures == 0:
+                    detail = str(error) if isinstance(error, TelegramError) else type(error).__name__
+                    logger.warning("Telegram does not answer: %s; trying again with a growing pause", detail)
+                self._pause(retry_pause(failures))
+                failures += 1
+            else:
+                if failures:
+                    logger.info("Telegram answers again after %d failed attempts", failures)
+                failures = 0
 
     def poll(self) -> None:
         updates = self._api.updates(self._offset)
