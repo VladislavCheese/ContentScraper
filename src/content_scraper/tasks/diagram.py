@@ -29,7 +29,7 @@ GROUP_TITLE_LINE_HEIGHT = 18
 GROUP_TITLE_MARGIN = 12
 TEXT_WIDTH = 760
 TEXT_SPACING = 8
-TEXT_LINE_HEIGHT = 20
+TEXT_LINE_HEIGHT = 16
 TEXT_LINE_CHARS = 88
 TEXT_TITLE_CHARS = 76
 CODE_CHAR_WIDTH = 7.3
@@ -271,11 +271,11 @@ def cells_of(diagram: Diagram) -> dict[str, tuple[int, int]]:
 
 
 def frame_title_lines(caption: str, width: int) -> list[str]:
-    return textwrap.wrap(caption, max(4, (width - GROUP_TITLE_MARGIN) // GROUP_TITLE_CHAR_WIDTH)) or [""]
+    return textwrap.wrap(caption, max(4, (width - GROUP_TITLE_MARGIN) // GROUP_TITLE_CHAR_WIDTH), break_long_words=False, break_on_hyphens=False) or [""]
 
 
 def note_lines(note: str) -> list[str]:
-    return [piece for line in note.splitlines() for piece in textwrap.wrap(line, NOTE_LINE_CHARS) or [""]]
+    return [piece for line in note.splitlines() for piece in textwrap.wrap(line, NOTE_LINE_CHARS, break_long_words=False, break_on_hyphens=False) or [""]]
 
 
 def text_lines(block: TextBlock) -> list[str]:
@@ -419,7 +419,8 @@ def _diagram_cells(cells: ET.Element, diagram: Diagram, top: int) -> None:
             {"id": f"note-{position}", "value": "<br>".join(html.escape(line) for line in note_lines(note)), "style": NODE_STYLES[NodeKind.NOTE], "vertex": "1", "parent": "1"},
         )
         height = max(NODE_HEIGHT, len(note_lines(note)) * LABEL_LINE_HEIGHT + NOTE_PADDING)
-        _geometry(cell, Box(layout.width, y, NOTE_WIDTH, height))
+        width = max(NOTE_WIDTH, max(len(line) for line in note_lines(note)) * LABEL_CHAR_WIDTH + NOTE_PADDING)
+        _geometry(cell, Box(layout.width, y, width, height))
         y += height + ROW_GAP
 
 

@@ -8,6 +8,7 @@ from content_scraper.tasks.contract import Clarification, CodingTask, DesignTask
 from content_scraper.tasks.model import Model, Question
 
 STAGE = "giveaways"
+ROUNDS = 3
 
 SYSTEM = """You check a practice task that was written from the recording of a job interview, before a candidate sees it. You get the answer the task asks for and, numbered by place, everything the candidate reads before the attempt: the statement, the constraints or requirements, the clarifications, and the follow-ups the interviewer asked after the first solution.
 
@@ -106,6 +107,17 @@ def without_giveaways[T: Shown](task: T, found: Sequence[Giveaway]) -> tuple[T, 
     else:
         changes |= {"functional": cleaned(Place.FUNCTIONAL, task.functional), "non_functional": cleaned(Place.NON_FUNCTIONAL, task.non_functional)}
     return task.model_copy(update=changes), withheld
+
+
+def without_any_giveaway[T: Shown](model: Model, label: str, task: T) -> tuple[T, tuple[Withheld, ...]]:
+    withheld: tuple[Withheld, ...] = ()
+    for _ in range(ROUNDS):
+        found = giveaways(model, label, task)
+        if not found:
+            break
+        task, taken = without_giveaways(task, found)
+        withheld += taken
+    return task, withheld
 
 
 def giveaway_problems(model: Model, task: CodingTask | DesignTask) -> list[str]:

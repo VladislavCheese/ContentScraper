@@ -195,6 +195,20 @@ def test_a_caption_of_several_lines_is_the_same_caption_in_both_renderings():
     assert mermaid_content(mermaid(board)).shapes == (("ClickStorage (TimescaleDB/Clickhouse) for clicks", ""),)
 
 
+def test_a_note_or_a_frame_title_with_a_hyphen_or_a_long_word_stays_the_same_text_when_wrapped():
+    board = Diagram(
+        title="Board",
+        frame="frames/t00001.jpg",
+        at_seconds=1,
+        groups=(Group(id="zone", label="Запись кликов, time-series/OLAP-хранилище и отчёты"),),
+        nodes=(Node(id="a", label="A", kind=NodeKind.SERVICE, group="zone", x=0.5, y=0.5),),
+        edges=(),
+        texts=("Массовая запись кликов, time-series/OLAP", "https://example.com/a-very-long-address-without-any-space-in-it"),
+    )
+
+    assert content_differences(content_of(picture_of(board)), drawio_content(drawio([Page("Board", (), board)]), 0)) == []
+
+
 def test_mermaid_keeps_a_plain_line_and_escapes_quotes():
     plain = Diagram(
         title="Board",
