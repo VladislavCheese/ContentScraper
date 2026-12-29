@@ -1,7 +1,7 @@
 import httpx
 import pytest
 from test_interview_tasks_desk import desk_with_tasks
-from test_interview_tasks_support import DONE, ScriptedTaskModel, answered, lockers
+from test_interview_tasks_support import DONE, ScriptedTaskModel, answered, lockers, summing
 from test_interview_telegram import OWNER, TOKEN, VOICE_BYTES, FakeEar, FakeTelegram, FakeVoice, text_from
 
 from content_scraper.interview.__main__ import converse, main, settings_commands
@@ -127,3 +127,21 @@ def test_a_page_of_the_drawing_is_rendered_to_a_picture(tmp_path):
     drawing.write_text(TaskRoom._blank_drawing(None, lockers()), encoding="utf-8")
     render_page(drawing, 0, tmp_path / "given-1.png")
     assert (tmp_path / "given-1.png").read_bytes().startswith(b"\x89PNG")
+
+
+def test_what_follows_a_handed_in_document_is_sent_as_it_is_produced_not_after_the_debrief(telegram, tmp_path):
+    model = ScriptedTaskModel([])
+    seen_when_the_debrief_began: list[str] = []
+    assess = model.task_assess
+
+    def watched(request):
+        seen_when_the_debrief_began.extend(telegram.texts())
+        return assess(request)
+
+    model.task_assess = watched
+    desk = desk_with_tasks(tmp_path, model, tasks=[summing().model_copy(update={"follow_ups": ()})])
+    bot = Bot(TelegramApi(httpx.Client(), telegram.base_url, TOKEN), OWNER, desk, FakeEar(), FakeVoice(), lambda seconds: None)
+    polled(bot, telegram, text_from(OWNER, "/kind coding"), text_from(OWNER, "/begin"))
+    telegram.file_bytes = DONE.encode("utf-8")
+    polled(bot, telegram, document_from(OWNER, "main.go"))
+    assert seen_when_the_debrief_began[-2:] == [f"{EN.got_solution} {EN.that_is_all}", "Готовлю разбор, это около минуты."]

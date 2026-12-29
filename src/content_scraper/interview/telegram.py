@@ -248,13 +248,15 @@ class Bot:
             self._send(chat_id, out)
         logger.info("turn: speech %.1f s, reply %.1f s", heard - started, time.monotonic() - heard)
 
-    def _handed_in(self, document: dict, chat_id: int) -> list[Out]:
+    def _handed_in(self, document: dict, chat_id: int) -> Iterator[Out]:
         with tempfile.TemporaryDirectory() as scratch:
             received = Path(scratch) / "document"
             self._api.download(document["file_id"], received)
-            if received.stat().st_size > MAX_DOCUMENT_BYTES:
-                return [Out(f"Файл больше {MAX_DOCUMENT_BYTES // 1024} КБ, как решение или схему его не принимаю.")]
-            return list(self._desk.hand_in(document["file_name"], received.read_bytes()))
+            content = received.read_bytes()
+        if len(content) > MAX_DOCUMENT_BYTES:
+            yield Out(f"Файл больше {MAX_DOCUMENT_BYTES // 1024} КБ, как решение или схему его не принимаю.")
+            return
+        yield from self._desk.hand_in(document["file_name"], content)
 
     def _said(self, message: dict, chat_id: int) -> str | None:
         if "text" in message:
