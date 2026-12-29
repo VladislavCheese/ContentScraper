@@ -163,3 +163,13 @@ def test_what_the_task_modes_lack_is_named_without_failing_the_card_modes(tmp_pa
         "Не установлено: go, gofmt. Решение на Go в режиме coding не будет проверено сборкой.",
         "Нет Draw.io в /Applications/Draw.io.app: в режиме sysdesign не будет картинок схем, останутся файлы .drawio и .mmd.",
     ]
+
+
+def test_request_lines_that_carry_the_bot_token_stay_out_of_the_log():
+    import logging
+
+    from content_scraper.interview.__main__ import set_up_logging
+
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+    set_up_logging()
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)

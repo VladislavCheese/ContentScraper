@@ -86,11 +86,15 @@ def build_desk(args: argparse.Namespace) -> Desk:
     )
 
 
+def set_up_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
 def run_bot(args: argparse.Namespace) -> None:
     environment = dict(os.environ)
     token = required(environment, TOKEN_VARIABLE)
     owner = owner_id(environment)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
     ear = Ear(MlxWhisper)
     ear.warm_up("ru")
     with httpx.Client() as http:
@@ -230,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("an interview over cards needs --language and one of --questions and --minutes")
     if args.mode == "local" and args.kind in TASK_KINDS and args.questions is not None:
         parser.error("a task is as long as its recording or as --minutes says, --questions does not apply")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    set_up_logging()
     os.environ.setdefault(HUB_OFFLINE_VARIABLE, "1")
     try:
         if args.mode == "check":
