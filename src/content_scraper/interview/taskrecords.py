@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from content_scraper.interview.records import Role
 from content_scraper.tasks.contract import BuildCheck
@@ -65,6 +65,7 @@ class TaskSessionState(BaseModel):
     follow_ups_asked: int
     steering_prompted: list[int]
     steering_alone: list[int]
+    steering_declined: list[int] = Field(default_factory=list)
     hand_ins: list[HandIn]
     pace_warned: bool
     timed_out: bool
@@ -104,6 +105,7 @@ class TaskTurnReply(_Frozen):
     record: tuple[int, ...]
     assumption: str | None
     covered: tuple[int, ...]
+    declined: tuple[int, ...]
 
 
 class Section(_Frozen):

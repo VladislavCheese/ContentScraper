@@ -73,6 +73,7 @@ BUILD_NAMES = {
 REACHED_ALONE = "сам"
 NEEDED_THE_QUESTION = "после вопроса"
 NOT_REACHED = "не дошли"
+DECLINED = "сказал, что не знает"
 
 
 def _numbered(items: tuple[str, ...]) -> tuple[Numbered, ...]:
@@ -104,10 +105,17 @@ def rubric_of(task: Task, state: TaskSessionState) -> Rubric:
 
 
 def steering_reached(task: DesignTask, state: TaskSessionState) -> tuple[str, ...]:
-    return tuple(
-        NEEDED_THE_QUESTION if number in state.steering_prompted else REACHED_ALONE if number in state.steering_alone else NOT_REACHED
-        for number in range(len(task.steering))
-    )
+    return tuple(_reached(number, state) for number in range(len(task.steering)))
+
+
+def _reached(number: int, state: TaskSessionState) -> str:
+    if number in state.steering_prompted:
+        return NEEDED_THE_QUESTION
+    if number in state.steering_alone:
+        return REACHED_ALONE
+    if number in state.steering_declined:
+        return DECLINED
+    return NOT_REACHED
 
 
 def _reference(task: Task, state: TaskSessionState) -> tuple[str, ...]:
@@ -121,7 +129,12 @@ def _reference(task: Task, state: TaskSessionState) -> tuple[str, ...]:
             f"How the recorded candidate did: {solution.candidate_progress}",
         )
     reached = steering_reached(task, state)
-    names = {REACHED_ALONE: "reached alone", NEEDED_THE_QUESTION: "needed the interviewer's question", NOT_REACHED: "not reached"}
+    names = {
+        REACHED_ALONE: "reached alone",
+        NEEDED_THE_QUESTION: "needed the interviewer's question",
+        DECLINED: "said they could not answer it, so it was not asked",
+        NOT_REACHED: "not reached",
+    }
     return (
         f"The recorded final design: {task.solution.summary}",
         *(f"Decision in the recording: {decision}" for decision in task.solution.decisions),
@@ -211,7 +224,7 @@ def _hand_in_lines(task: CodingTask, state: TaskSessionState) -> list[str]:
 
 def _steering_lines(task: DesignTask, state: TaskSessionState) -> list[str]:
     reached = steering_reached(task, state)
-    counts = ", ".join(f"{how}: {reached.count(how)}" for how in (REACHED_ALONE, NEEDED_THE_QUESTION, NOT_REACHED))
+    counts = ", ".join(f"{how}: {reached.count(how)}" for how in (REACHED_ALONE, NEEDED_THE_QUESTION, DECLINED, NOT_REACHED))
     lines = ["", f"Вопросы интервьюера из записи ({counts}):"]
     lines += [f"{how} — {item.question} Проверялось: {item.probes}" for item, how in zip(task.steering, reached)]
     return lines

@@ -10,8 +10,8 @@ from content_scraper.interview.taskclaude import TASK_ASSESS_PROMPT, TASK_TURN_P
 from content_scraper.interview.taskphrases import TASK_PHRASES
 from content_scraper.interview.taskrecords import Outcome
 
-WORKING = {"intent": "working", "record": [], "assumption": None, "covered": []}
-ANSWERED = {"intent": "answered", "record": [], "assumption": None, "covered": [0, 1]}
+WORKING = {"intent": "working", "record": [], "assumption": None, "covered": [], "declined": []}
+ANSWERED = {"intent": "answered", "record": [], "assumption": None, "covered": [0, 1], "declined": []}
 CODING_DEBRIEF = {
     "marks": {
         "evaluated": {"0": {"mark": "partly", "remark": "Пустой вход ты не назвал."}},
@@ -31,7 +31,7 @@ def cli(tmp_path) -> Cli:
 
 
 def test_a_task_turn_goes_to_the_quick_model_and_carries_no_solution(cli, tmp_path):
-    cli.will_return({"intent": "asks", "record": [1], "assumption": None, "covered": []})
+    cli.will_return({"intent": "asks", "record": [1], "assumption": None, "covered": [], "declined": []})
     room, _ = begun(tmp_path, [summing()], ClaudeCodeInterviewer(cli.executable), named("lc-0001"))
     said = [out.text for out in room.hear("May the slice be nil?", spoken=True)]
     assert said == ["Yes, then the sum is zero."]
@@ -67,7 +67,7 @@ def test_the_turn_prompt_keeps_the_model_from_judging_and_from_answering_on_its_
 
 
 def test_the_task_debrief_goes_to_the_stronger_model_with_the_reference_and_the_facts(cli, tmp_path):
-    cli.will_return({"intent": "answered", "record": [], "assumption": None, "covered": []}, CODING_DEBRIEF)
+    cli.will_return({"intent": "answered", "record": [], "assumption": None, "covered": [], "declined": []}, CODING_DEBRIEF)
     room, _ = begun(tmp_path, [reading()], ClaudeCodeInterviewer(cli.executable), named("lc-0002"))
     report = [out.text for out in room.hear("It prints zero.", spoken=False)][-1]
     assert "Итог: не решена. Ответ не сошёлся с записью." in report
@@ -110,7 +110,7 @@ def test_the_design_debrief_names_every_section_and_how_each_steering_question_w
 
 def test_marks_under_something_that_is_not_an_item_number_are_refused(cli, tmp_path):
     broken = CODING_DEBRIEF | {"marks": CODING_DEBRIEF["marks"] | {"evaluated": {"first": {"mark": "shown", "remark": "…"}}}}
-    cli.will_return({"intent": "answered", "record": [], "assumption": None, "covered": []}, broken)
+    cli.will_return({"intent": "answered", "record": [], "assumption": None, "covered": [], "declined": []}, broken)
     room, _ = begun(tmp_path, [reading()], ClaudeCodeInterviewer(cli.executable), named("lc-0002"))
     assert "Что не сошлось: task debrief: section evaluated has marks under ['first']" in [out.text for out in room.hear("It prints zero.", spoken=False)][-1]
     assert room._store.last_outcomes() == {"lc-0002": None}

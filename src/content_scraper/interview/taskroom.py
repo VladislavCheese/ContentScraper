@@ -371,8 +371,8 @@ class TaskRoom:
     def _steering_left(self, state: TaskSessionState, task: Task) -> list[int]:
         if not isinstance(task, DesignTask):
             return []
-        done = {*state.steering_prompted, *state.steering_alone}
-        return [number for number in range(len(task.steering)) if number not in done]
+        settled = {*state.steering_prompted, *state.steering_alone, *state.steering_declined}
+        return [number for number in range(len(task.steering)) if number not in settled]
 
     def _request(self, state: TaskSessionState, task: Task, rejected_because: str | None) -> TaskTurnRequest:
         steering = task.steering if isinstance(task, DesignTask) else ()
@@ -409,6 +409,7 @@ class TaskRoom:
         phrases = TASK_PHRASES[state.language]
         entries = self._entries(state, task)
         state.steering_alone.extend(number for number in reply.covered if number not in state.steering_alone)
+        state.steering_declined.extend(number for number in reply.declined if number not in state.steering_declined)
         if reply.intent is Intent.ASKS and reply.record:
             state.told.extend(number for number in reply.record if number not in state.told)
             yield self._say(state, Move.FROM_RECORD, "\n".join(entries[number].for_candidate for number in reply.record))
@@ -455,7 +456,7 @@ class TaskRoom:
     def _behind(self, state: TaskSessionState, task: DesignTask, now: datetime) -> bool:
         if not task.steering:
             return False
-        done = len({*state.steering_prompted, *state.steering_alone}) / len(task.steering)
+        done = len({*state.steering_prompted, *state.steering_alone, *state.steering_declined}) / len(task.steering)
         elapsed = (now - state.started_at) / (state.deadline - state.started_at)
         return done + PACE_SLACK < elapsed
 
@@ -527,4 +528,8 @@ def _misfit(reply: TaskTurnReply, request: TaskTurnRequest) -> str | None:
         return "a question the record does not answer needs the assumption left to the candidate, in one line"
     if not set(reply.covered) <= offered:
         return f"steering questions {sorted(set(reply.covered) - offered)} were not offered"
+    if not set(reply.declined) <= offered:
+        return f"steering questions {sorted(set(reply.declined) - offered)} were not offered"
+    if set(reply.covered) & set(reply.declined):
+        return f"steering questions {sorted(set(reply.covered) & set(reply.declined))} are named both answered and declined"
     return None
