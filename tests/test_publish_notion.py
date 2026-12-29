@@ -773,3 +773,45 @@ def test_a_root_page_without_the_divider_refuses_a_new_topic():
         publisher(notion).publish(interview("2026-03-10", "alpha"), (note("Сети", "Вопрос?"),))
 
     assert notion.lines(notion.root) == ["heading_2: Языки / JVM", f"child_page: {JAVA}"]
+
+
+class DroppedRequests:
+    def __init__(self, notion: FakeNotion, method: str, drops: int):
+        self._notion = notion
+        self._method = method
+        self._left = drops
+        self.seen: list[str] = []
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self._respond)
+
+    def _respond(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request.method)
+        if request.method == self._method and self._left:
+            self._left -= 1
+            raise httpx.ReadTimeout("The read operation timed out", request=request)
+        return self._notion._respond(request)
+
+
+def test_a_read_that_the_network_dropped_is_repeated_and_the_publication_goes_on():
+    notion = knowledge_base()
+    network = DroppedRequests(notion, "GET", 2)
+    pauses: list[float] = []
+    stage = NotionPublisher(httpx.Client(transport=network.transport()), TOKEN, notion.root, sleep=pauses.append)
+
+    stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?"),))
+
+    assert len(pauses) == 2
+
+
+def test_a_write_that_the_network_dropped_is_not_sent_twice():
+    notion = knowledge_base()
+    network = DroppedRequests(notion, "PATCH", 1)
+    pauses: list[float] = []
+    stage = NotionPublisher(httpx.Client(transport=network.transport()), TOKEN, notion.root, sleep=pauses.append)
+
+    with pytest.raises(httpx.ReadTimeout):
+        stage.publish(interview("2026-03-10", "alpha"), (note(KOTLIN, "Вопрос?"),))
+
+    assert network.seen.count("PATCH") == 1
+    assert pauses == []

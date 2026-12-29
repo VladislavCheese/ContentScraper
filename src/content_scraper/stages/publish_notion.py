@@ -19,6 +19,19 @@ MAX_PAYLOAD_BLOCKS = 1000
 MAX_PAYLOAD_BYTES = 500_000
 MAX_ATTEMPTS = 5
 RETRIED_STATUSES = frozenset({429, 529})
+DROPPED_READ_PAUSE_SECONDS = 5
+
+
+def answered(send: Callable[[], httpx.Response], is_a_read: bool, sleep: Callable[[float], None]) -> httpx.Response:
+    attempt = 1
+    while True:
+        try:
+            return send()
+        except httpx.TransportError:
+            if not is_a_read or attempt == MAX_ATTEMPTS:
+                raise
+            sleep(DROPPED_READ_PAUSE_SECONDS)
+            attempt += 1
 
 SECTION_TITLE = "Вопросы с собеседований"
 NEW_TOPICS_TITLE = "Новые темы"
@@ -337,7 +350,11 @@ class NotionPublisher:
         headers = self._headers if body is None else {**self._headers, "Content-Type": "application/json"}
         attempt = 1
         while True:
-            response = self._http.request(method, f"{API_ROOT}{path}", headers=headers, content=content, params=params)
+            response = answered(
+                lambda: self._http.request(method, f"{API_ROOT}{path}", headers=headers, content=content, params=params),
+                method == "GET",
+                self._sleep,
+            )
             if response.status_code == 200:
                 return response.json()
             if response.status_code not in RETRIED_STATUSES or attempt == MAX_ATTEMPTS:

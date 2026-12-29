@@ -18,6 +18,7 @@ from content_scraper.stages.publish_notion import (
     UNLABELLED_CODE_LANGUAGE,
     NotionError,
     _section,
+    answered,
 )
 from content_scraper.stages.publish_fixes import PAGE_TITLE as GENERATED_FIXES_PAGE_TITLE
 from content_scraper.stages.publish_soft import PAGE_TITLE as GENERATED_SOFT_PAGE_TITLE
@@ -292,7 +293,7 @@ class OwnerNotesReader:
         attempt = 1
         while True:
             self.requests += 1
-            response = self._http.get(f"{API_ROOT}{path}", headers=self._headers, params=params)
+            response = answered(lambda: self._http.get(f"{API_ROOT}{path}", headers=self._headers, params=params), True, self._sleep)
             if response.status_code == 200:
                 return response.json()
             if response.status_code not in RETRIED_STATUSES or attempt == MAX_ATTEMPTS:

@@ -481,3 +481,41 @@ def test_the_reader_follows_every_page_of_a_long_list(notion):
     pages = reader(notion, Snapshots()).pages()
 
     assert len(pages[0].blocks) == 5
+
+
+class DroppedReads:
+    def __init__(self, notion: FakeNotion, drops: int):
+        self._notion = notion
+        self._left = drops
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self._respond)
+
+    def _respond(self, request: httpx.Request) -> httpx.Response:
+        if self._left:
+            self._left -= 1
+            raise httpx.ReadTimeout("The read operation timed out", request=request)
+        return self._notion._respond(request)
+
+
+def _reader_over(network: DroppedReads, pauses: list[float]) -> OwnerNotesReader:
+    http = httpx.Client(transport=network.transport())
+    return OwnerNotesReader(http, TOKEN, ROOT, SOFT, prompts.BEHAVIOURAL_TOPIC, Snapshots(), sleep=pauses.append)
+
+
+def test_a_read_that_the_network_dropped_is_repeated(notion):
+    pauses: list[float] = []
+
+    pages = _reader_over(DroppedReads(notion, 2), pauses).pages()
+
+    assert len(pages) == 4
+    assert len(pauses) == 2
+
+
+def test_a_network_that_stays_down_stops_the_read_after_the_last_attempt(notion):
+    pauses: list[float] = []
+
+    with pytest.raises(httpx.ReadTimeout):
+        _reader_over(DroppedReads(notion, 99), pauses).pages()
+
+    assert len(pauses) == 4
