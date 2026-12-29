@@ -126,6 +126,7 @@ def run_bot(args: argparse.Namespace) -> None:
 
 def task_commands(args: argparse.Namespace) -> list[str]:
     return [
+        f"/task {ANY}",
         f"/kind {args.kind}",
         f"/task {args.task if args.task is not None else ANY}",
         f"/form {args.form if args.form is not None else ANY}",

@@ -160,3 +160,13 @@ def test_with_voice_the_terminal_plays_the_reply_instead_of_only_writing_a_file(
 
     assert code == 0
     assert PlayedAloud.replies == [("Hello. Let's get started. Tell me, How is a map implemented in Go?", "en")]
+
+
+def test_a_launch_does_not_talk_about_the_task_chosen_in_an_earlier_run(monkeypatch, capsys, tmp_path):
+    desk = desk_with_tasks(tmp_path, ScriptedTaskModel([]))
+    said(desk, "/kind coding", "/task lc-0001")
+
+    code, out, err = launched(monkeypatch, capsys, tmp_path, desk, "local", "--kind", "sysdesign")
+
+    assert code == 0 and "сброшен" not in out
+    assert out.startswith("Настройки: system design по задачам из записей; задача: любая;")
