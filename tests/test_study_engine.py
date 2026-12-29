@@ -877,7 +877,8 @@ def test_a_note_that_was_not_recalled_goes_to_a_full_lesson(tmp_path):
 
     lesson = study.engine.reply("-- nothing")
 
-    assert "Again" in lesson.said[0]
+    assert lesson.said == ()
+    assert "Again" in study.notices[-2] and study.notices[-1] == texts.WRITING_LESSON
     assert lesson.waiting is Waiting.RETELLING and "Урок: Go · map" in lesson.asks[0]
     assert study.tutor.lessons_written == [("note-1",)]
     assert {stored.form for stored in study.lessons.all()} == {LessonForm.REFRESHER, LessonForm.LESSON}

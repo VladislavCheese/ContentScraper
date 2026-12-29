@@ -40,7 +40,7 @@ from content_scraper.interview.records import AssessReply, Grade, Listening
 from content_scraper.interview.selection import Picker
 from content_scraper.interview.storage import SessionStore
 from content_scraper.study.state import LearnerState, Step
-from content_scraper.study.texts import ASK_TO_RETELL, RESUMED, STEP_GONE, WRITING_LESSON
+from content_scraper.study.texts import ASK_TO_RETELL, CHECKING_ANSWER, RESUMED, STEP_GONE, WRITING_LESSON
 from content_scraper.study.tutor import TutorError
 
 EN = PHRASES["en"]
@@ -516,3 +516,19 @@ def test_bonus_points_are_shown_as_strengths_and_never_lower_the_grade_or_the_ve
     model.will_assess(AssessReply(items=(verdict_on(1, [True, True, True]),), summary="Fine."))
     with pytest.raises(ModelBrokeContract, match="0 bonus point marks for 2 bonus points"):
         assess(state, cards, model, {})
+
+
+def test_the_grade_reaches_the_owner_before_the_next_lesson_starts_being_written(tmp_path):
+    notices: list[str] = []
+    desk = desk_over(tmp_path, (SLICE, CHANNEL), ScriptedInterviewer(), tutor=ScriptedTutor(), notices=notices)
+    run(desk, "/learn go::slice; go::channel", "/study", RETELLING)
+    told_before = len(notices)
+
+    after_the_answer = run(desk, "It doubles until 256 elements.")
+
+    told = notices[told_before:]
+    assert told[0] == CHECKING_ANSWER
+    assert told[1].startswith("Оценка: Good, вспомнил.")
+    assert told[2] == WRITING_LESSON
+    assert after_the_answer[0].startswith("Урок: Go · channel")
+    assert not any(text.startswith("Оценка:") for text in after_the_answer)

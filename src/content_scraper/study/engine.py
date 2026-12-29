@@ -259,7 +259,7 @@ class StudyEngine:
                 yield cards, form
                 left = [card for card in left if card not in cards]
 
-    def _advance(self, said: list[str]) -> Turn:
+    def _advance(self, said: list[str], told_before_a_wait: bool = False) -> Turn:
         if self._block is not None and self._block.to_ask:
             return self._ask(self._block.to_ask.pop(0), said)
         self._block = None
@@ -270,12 +270,12 @@ class StudyEngine:
                 return self._begin_story(card, said)
             return self._ask(card, said)
         if plan.relearn:
-            return self._begin(plan.relearn[0], said)
+            return self._begin(plan.relearn[0], said, told_before_a_wait)
         if plan.new and self.new_left_today() > 0:
-            return self._begin(plan.new[0], said)
+            return self._begin(plan.new[0], said, told_before_a_wait)
         return self._finish(said)
 
-    def _begin(self, group: Group, said: list[str]) -> Turn:
+    def _begin(self, group: Group, said: list[str], told_before_a_wait: bool = False) -> Turn:
         first = group.cards[0]
         if first.kind is CardKind.BEHAVIOURAL:
             return self._begin_story(first, said)
@@ -284,6 +284,10 @@ class StudyEngine:
         cards = lesson_groups(alike, self._lessons, form)[0]
         taught = self._lessons.covering(first, form)
         if taught is None:
+            if told_before_a_wait:
+                for known_already in said:
+                    self._notify(known_already)
+                said = []
             self._notify(texts.WRITING_REFRESHER if form is LessonForm.REFRESHER else texts.WRITING_LESSON)
             taught = self._write(cards, form)
         for card in cards:
@@ -409,7 +413,7 @@ class StudyEngine:
         if rating is Rating.Again and self._lessons_seen[card.id] >= LESSONS_PER_CARD_IN_SESSION:
             self._set_aside.add(card.id)
             said.append(texts.SET_ASIDE)
-        return self._advance(said)
+        return self._advance(said, told_before_a_wait=True)
 
     def _skip(self) -> Turn:
         if self.waiting is Waiting.RETELLING and self._block is not None:
