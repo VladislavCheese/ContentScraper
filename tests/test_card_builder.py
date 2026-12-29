@@ -564,3 +564,11 @@ def test_the_title_mark_names_the_outcome(title, outcome):
 )
 def test_the_text_decides_the_outcome_where_the_title_is_silent_or_contradicted(title, told, outcome):
     assert interview_outcome(title, told) is outcome
+
+
+def test_code_in_a_note_does_not_decide_its_language():
+    code = "```java\npublic interface ClientRepository extends ReactiveMongoRepository<ClientDocument, String> {}\n```"
+    note_text = f"Как выглядит доступ к Mongo? Обычно через `ReactiveMongoRepository` или `ReactiveMongoTemplate`.\n\n{code}\n\n{code}"
+
+    assert language_of(note_text) == "ru"
+    assert language_of(f"How does it look? Usually through `Репозиторий`.\n\n{code}") == "en"

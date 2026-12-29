@@ -68,6 +68,7 @@ ADVICE_BATCH = 6
 COMPANY_BATCH = 1
 REPEATS_BATCH = 40
 MAX_NOTES_OF_A_COMPANY_QUESTION = 3
+CODE_IN_TEXT = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 STAGE_ON_A_CARD = {
     PostStage.RECRUITER: Stage.HR_SCREENING,
     PostStage.TECHNICAL: Stage.TECHNICAL,
@@ -362,7 +363,7 @@ def note_key(pool: str, post_id: str, question: str) -> str:
 
 
 def language_of(text: str) -> str:
-    letters = [character for character in text if character.isalpha()]
+    letters = [character for character in CODE_IN_TEXT.sub(" ", text) if character.isalpha()]
     cyrillic = sum(1 for character in letters if "\u0400" <= character <= "\u04ff")
     return RUSSIAN if cyrillic * 5 >= len(letters) and cyrillic > 0 else ENGLISH
 
