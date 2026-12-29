@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -30,7 +30,8 @@ from content_scraper.stages.cards import (
     with_one_explanation_per_sense,
 )
 from content_scraper.stages.extract import _question_key, _transcript_lines
-from content_scraper.stages.owner_notes import OwnerPage
+from content_scraper.stages.owner_notes import OwnerPage, note_url
+from content_scraper.stages.publish_notion import CODE_MARK
 from content_scraper.stages.recheck import CardReviewer, CorrectionAuditor, RetellingChecker
 from content_scraper.stages.verify import (
     Audit,
@@ -550,7 +551,21 @@ def publish_card_base(publisher: CardBasePublisher, store: Store) -> Published:
     return publisher.publish(stored.cards, stored.retired)
 
 
-def note_fixes(cards: Sequence[Card], reviews: dict[str, Review], page_titles: dict[str, str]) -> tuple[NoteFix, ...]:
+def _as_written(text: str) -> str:
+    return " ".join(text.replace(CODE_MARK, "").split())
+
+
+def _line_of(fragment: str, page_id: str, lines: Sequence[tuple[str, str]]) -> str | None:
+    holding = [block_id for block_id, text in lines if _as_written(fragment) in _as_written(text)]
+    return note_url(page_id, holding[0]) if len(holding) == 1 else None
+
+
+def note_fixes(
+    cards: Sequence[Card],
+    reviews: dict[str, Review],
+    page_titles: dict[str, str],
+    page_lines: Mapping[str, Sequence[tuple[str, str]]],
+) -> tuple[NoteFix, ...]:
     fixes = []
     for card in cards:
         if card.origin is not Origin.OWNER_NOTE or card.verification not in NEEDS_A_NOTE:
@@ -570,7 +585,11 @@ def note_fixes(cards: Sequence[Card], reviews: dict[str, Review], page_titles: d
                 corrected=corrected,
                 what_is_wrong=card.verification_note,
                 source_says=review.source_says if told else None,
-                replacements=tuple((edit.old, edit.new) for edit in review.edits if edit.field is EditedField.ANSWER)
+                replacements=tuple(
+                    (edit.old, edit.new, _line_of(edit.old, page_id, page_lines[page_id]))
+                    for edit in review.edits
+                    if edit.field is EditedField.ANSWER
+                )
                 if told and corrected
                 else (),
                 sources=card.sources,
@@ -583,7 +602,9 @@ def publish_note_fixes(publisher: NoteFixesPublisher, store: Store) -> FixesPubl
     stored = store.stored_card_file()
     if stored is None:
         raise ValueError(f"{store.cards_path} is not there or is of another version: build the cards first")
-    return publisher.publish(note_fixes(stored.cards, stored_reviews(store), store.owner_page_titles()))
+    return publisher.publish(
+        note_fixes(stored.cards, stored_reviews(store), store.owner_page_titles(), store.owner_page_lines())
+    )
 
 
 def _kept(store: Store, kind: str) -> Callable[[Verdict | Review | Audit], None]:

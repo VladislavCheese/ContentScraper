@@ -29,7 +29,7 @@ def fix(card_id: str = "q-0544", page_title: str = "Java", **changed) -> NoteFix
         "corrected": True,
         "what_is_wrong": "The note moves unreachable objects.",
         "source_says": "Live objects are moved.",
-        "replacements": (("move the unreachable", "free the unreachable"),),
+        "replacements": (("move the unreachable", "free the unreachable", None),),
         "sources": (SPEC,),
     }
     return NoteFix(**(described | changed))
@@ -100,7 +100,7 @@ def test_a_page_without_fixes_says_so(notion):
 
 
 def test_a_removed_fragment_and_a_fix_without_a_second_check_are_worded_plainly(notion):
-    publish(notion, [fix(replacements=(("an extra\nclaim", ""),), source_says=None)])
+    publish(notion, [fix(replacements=(("an extra\nclaim", "", None),), source_says=None)])
 
     lines = notion.lines(notion.page(PAGE_TITLE))
     assert "  bulleted_list_item: В заметке лишнее: «an extra claim»" in lines
@@ -114,3 +114,12 @@ def test_a_page_with_that_title_made_by_the_owner_stops_the_publish(notion):
         publish(notion, [fix()])
 
     assert (notion.writes, OWNER) == ([], OWNER)
+
+
+def test_a_fragment_found_in_one_block_of_the_note_links_to_that_block(notion):
+    line = "https://www.notion.so/page1#block7"
+    publish(notion, [fix(replacements=(("move the unreachable", "free the unreachable", line), ("an extra claim", "", line)))])
+
+    lines = notion.lines(notion.page(PAGE_TITLE))
+    assert f"  bulleted_list_item: В заметке: «move the unreachable» → верно: «free the unreachable» -> {line}" in lines
+    assert f"  bulleted_list_item: В заметке лишнее: «an extra claim» -> {line}" in lines

@@ -29,8 +29,10 @@ HELD_BACK = "спорно, карточка {card_id} придержана"
 STATE_SEPARATOR = " — "
 WHAT_IS_WRONG = "Что не так: "
 SOURCE_SAYS = "По источнику: "
-IN_THE_NOTE = "В заметке: «{old}» → верно: «{new}»"
-REMOVE_FROM_THE_NOTE = "В заметке лишнее: «{old}»"
+IN_THE_NOTE = "В заметке"
+REPLACED = ": «{old}» → верно: «{new}»"
+REMOVE_FROM_THE_NOTE = "В заметке лишнее"
+REMOVED = ": «{old}»"
 SOURCE = "Источник: "
 ITEMS_PER_REQUEST = 40
 QUERY_PATH_END = "/query"
@@ -45,7 +47,7 @@ class NoteFix:
     corrected: bool
     what_is_wrong: str
     source_says: str | None
-    replacements: tuple[tuple[str, str], ...]
+    replacements: tuple[tuple[str, str, str | None], ...]
     sources: tuple[str, ...]
 
 
@@ -76,9 +78,10 @@ def _item(fix: NoteFix) -> dict:
     lines = [_block("bulleted_list_item", _title(f"{WHAT_IS_WRONG}{fix.what_is_wrong}"))]
     if fix.source_says is not None:
         lines.append(_block("bulleted_list_item", _title(f"{SOURCE_SAYS}{fix.source_says}")))
-    for old, new in fix.replacements:
-        wording = IN_THE_NOTE.format(old=_one_line(old), new=_one_line(new)) if new else REMOVE_FROM_THE_NOTE.format(old=_one_line(old))
-        lines.append(_block("bulleted_list_item", _title(wording)))
+    for old, new, line_url in fix.replacements:
+        where = IN_THE_NOTE if new else REMOVE_FROM_THE_NOTE
+        change = REPLACED.format(old=_one_line(old), new=_one_line(new)) if new else REMOVED.format(old=_one_line(old))
+        lines.append(_block("bulleted_list_item", _whole([*_items(where, line_url), *_items(change)])))
     lines.extend(_block("bulleted_list_item", _whole([*_items(SOURCE), *_items(source, source)])) for source in fix.sources)
     heading = _whole([*_items(_one_line(fix.question), fix.note_url), *_items(f"{STATE_SEPARATOR}{state}")])
     return _block("bulleted_list_item", heading, lines)
