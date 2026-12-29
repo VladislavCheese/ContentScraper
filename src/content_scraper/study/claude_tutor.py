@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -21,6 +22,7 @@ FAST_EFFORT: Effort = "low"
 FAST_TIMEOUT_SECONDS = 180.0
 WEB_TOOLS = "WebSearch,WebFetch"
 FETCH_TOOL = "WebFetch"
+CARD_BY_NUMBER = re.compile(r"(?P<word>\b(?:карточк\w*|заметк\w*|cards?|notes?))\s+(?:№\s*|#\s*)?(?P<number>\d+)\b", re.IGNORECASE)
 FAILURE_EXCERPT_CHARS = 500
 
 READER = (
@@ -56,7 +58,7 @@ Written in Russian. 450 to 700 words apart from code, readable in five minutes. 
 
 # When a card is wrong
 
-You are responsible for correctness. If an answer or a key point of a card disagrees with a primary source you opened, the lesson follows the source, and disagreements gets one sentence in Russian per case naming the card number, what the card says and what the source says. Otherwise disagreements is empty.
+You are responsible for correctness. If an answer or a key point of a card disagrees with a primary source you opened, the lesson follows the source, and disagreements gets one sentence in Russian per case naming the card by the wording of its question, never by its number: the reader sees no numbers, then what the card says and what the source says. The same holds inside the lesson: point at a card only by what it asks. Otherwise disagreements is empty.
 
 A card with a line "Corrected after a check" has already been fixed: its answer and key points are the corrected version, and the line says what used to be claimed. Teach the corrected version, never state the old claim as true, and in the part about the usual trap say in one line what is commonly said wrong here. Do not list such a card in disagreements for what the line already names.
 
@@ -85,7 +87,7 @@ Written in Russian. 120 to 250 words apart from code, readable in two minutes. P
 
 # When a note is wrong
 
-You are responsible for correctness. If an answer or a point of a card disagrees with a primary source you opened, or was true for an older version and is no longer, the refresher follows the source, and disagreements gets one sentence in Russian per case naming the card number, what the note says and what the source says. Otherwise disagreements is empty.
+You are responsible for correctness. If an answer or a point of a card disagrees with a primary source you opened, or was true for an older version and is no longer, the refresher follows the source, and disagreements gets one sentence in Russian per case naming the card by the wording of its question, never by its number: the reader sees no numbers, then what the note says and what the source says. The same holds inside the refresher: point at a card only by what it asks. Otherwise disagreements is empty.
 
 A card with a line "Corrected after a check" was built from a note that had an error: its answer and points are already the corrected version, and the line says what the reader's own note has differently. Restate the corrected version and say plainly, in one sentence at the place it belongs, that the note says otherwise and what is right. The reader is shown these lines with the link to the note under the refresher: do not repeat them in disagreements.
 
@@ -322,13 +324,13 @@ class ClaudeCodeTutor:
 
     def write_lesson(self, topic: str, subtopic: str, cards: Sequence[Card]) -> LessonDraft:
         request = lesson_request(topic, subtopic, cards, "Open the primary sources and write the lesson for these cards.")
-        return self._taught(LESSON_PROMPT, request, f"lesson {topic} / {subtopic}")
+        return self._taught(LESSON_PROMPT, request, f"lesson {topic} / {subtopic}", cards)
 
     def write_refresher(self, topic: str, subtopic: str, cards: Sequence[Card]) -> LessonDraft:
         request = lesson_request(topic, subtopic, cards, "Open the primary sources and write the refresher for these notes.")
-        return self._taught(REFRESHER_PROMPT, request, f"refresher {topic} / {subtopic}")
+        return self._taught(REFRESHER_PROMPT, request, f"refresher {topic} / {subtopic}", cards)
 
-    def _taught(self, system_prompt: str, request: str, label: str) -> LessonDraft:
+    def _taught(self, system_prompt: str, request: str, label: str, cards: Sequence[Card]) -> LessonDraft:
         events = self._run_with_web(system_prompt, request, label)
         output, opened = _lesson_output(events, label)
         try:
@@ -338,7 +340,11 @@ class ClaudeCodeTutor:
         not_opened = [source.url for source in reply.sources if _page(source.url) not in opened]
         if not_opened:
             raise TutorError(f"{label}: the lesson cites pages it did not open: {', '.join(not_opened)}")
-        return LessonDraft(text=reply.lesson.strip(), sources=tuple(reply.sources), disagreements=tuple(reply.disagreements))
+        return LessonDraft(
+            text=cards_by_their_questions(reply.lesson.strip(), cards),
+            sources=tuple(reply.sources),
+            disagreements=tuple(cards_by_their_questions(line, cards) for line in reply.disagreements),
+        )
 
     def hear_retelling(self, lesson: str, cards: Sequence[Card], retelling: str) -> str:
         request = "\n\n".join(
@@ -476,6 +482,16 @@ def _in_order(points: Sequence[_Point], expected_count: int, complaint: str) -> 
     if sorted(covered) != expected or len(points) != len(expected):
         raise TutorError(f"{complaint} {sorted(covered)}, the card has {expected}")
     return tuple(covered[number] for number in expected)
+
+
+def cards_by_their_questions(text: str, cards: Sequence[Card]) -> str:
+    def named(pointer: re.Match[str]) -> str:
+        number = int(pointer["number"])
+        if not 1 <= number <= len(cards):
+            return pointer.group()
+        return f"{pointer['word']} «{cards[number - 1].question}»"
+
+    return CARD_BY_NUMBER.sub(named, text)
 
 
 def lesson_request(topic: str, subtopic: str, cards: Sequence[Card], task: str) -> str:
