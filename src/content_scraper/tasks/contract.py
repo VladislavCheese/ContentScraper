@@ -29,6 +29,18 @@ class Place(StrEnum):
     FOLLOW_UP = "follow-up"
 
 
+class Note(StrEnum):
+    TITLE = "title"
+    EXAMPLE = "example"
+    NUMBER = "number"
+    SUPPLIED_TEXT = "supplied text"
+    DIAGRAM = "supplied diagram"
+    MISSING = "missing part"
+    UNRECOVERED = "not recovered"
+    INFERRED = "restored from context"
+    ASSUMPTION = "solver's assumption"
+
+
 class RaisedBy(StrEnum):
     CANDIDATE = "candidate"
     INTERVIEWER = "interviewer"
@@ -133,7 +145,7 @@ class FollowUp(_Frozen):
 
 
 class Withheld(_Frozen):
-    place: Place
+    place: Place | Note
     said: str = Field(min_length=1)
     gives_away: str = Field(min_length=1)
 

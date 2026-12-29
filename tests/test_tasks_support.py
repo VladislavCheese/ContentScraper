@@ -224,7 +224,7 @@ SOLVED = {"verdict": "sufficient", "assumptions": [], "missing": [], "answer": "
 
 class ScriptedModel:
     def __init__(self, replies: dict[str, list[object] | Callable[[Question], object]]):
-        self._replies = {"giveaways": lambda question: NO_GIVEAWAYS, **replies}
+        self._replies = {"giveaways": lambda question: NO_GIVEAWAYS, "notes": lambda question: NO_GIVEAWAYS, **replies}
         self.asked: list[Question] = []
 
     def answer(self, question: Question) -> object:

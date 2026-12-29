@@ -47,7 +47,7 @@ from content_scraper.tasks.contract import (
     Withheld,
 )
 from content_scraper.tasks.frames import FramesError, Stills, chosen_seconds, frames_at, samples_of
-from content_scraper.tasks.giveaways import UnknownItem, without_any_giveaway
+from content_scraper.tasks.giveaways import UnknownItem, without_any_giveaway, without_any_noted_giveaway
 from content_scraper.tasks.inventory import Inventory
 from content_scraper.tasks.ledger import Ledger
 from content_scraper.tasks.links import CardIndex, UnknownCard, linked_cards
@@ -166,7 +166,7 @@ class Builder:
             solved = self._solved(work.label, shown)
             looks = 2
         card_ids = linked_cards(self._model, work.label, shown.title, shown.statement, self._cards.cards_of(recording.post_id))
-        return self._task(work, shown, withheld, resolutions, bool(findings), solved, looks, card_ids)
+        return without_any_noted_giveaway(self._model, work.label, self._task(work, shown, withheld, resolutions, bool(findings), solved, looks, card_ids))
 
     def _solved(self, label: str, draft: Draft) -> Solved:
         if isinstance(draft, CodingDraft):

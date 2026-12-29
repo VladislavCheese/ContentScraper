@@ -12,6 +12,7 @@ from content_scraper.tasks.contract import (
     FollowUp,
     Number,
     RaisedBy,
+    Note,
     Place,
     Source,
     Withheld,
@@ -65,6 +66,15 @@ PLACE_NAMES = {
     Place.NON_FUNCTIONAL: "Нефункциональное требование",
     Place.CLARIFICATION: "Уточнение",
     Place.FOLLOW_UP: "Продолжение",
+    Note.TITLE: "Название",
+    Note.EXAMPLE: "Пример",
+    Note.NUMBER: "Цифра",
+    Note.SUPPLIED_TEXT: "Подпись к тексту",
+    Note.DIAGRAM: "Подпись к схеме",
+    Note.MISSING: "Чего не хватает",
+    Note.UNRECOVERED: "Не восстановлено из записи",
+    Note.INFERRED: "Восстановлено по контексту",
+    Note.ASSUMPTION: "Допущение проверяющего",
 }
 
 
