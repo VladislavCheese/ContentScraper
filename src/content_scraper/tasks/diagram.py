@@ -1,6 +1,8 @@
 import html
+import re
 import textwrap
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -43,7 +45,21 @@ NODE_STYLES = {
 }
 TALL_KINDS = frozenset({NodeKind.DATABASE, NodeKind.STORAGE, NodeKind.EXTERNAL, NodeKind.BALANCER})
 WIDE_KINDS = frozenset({NodeKind.EXTERNAL, NodeKind.BALANCER, NodeKind.CACHE})
-UNNAMED_KINDS = frozenset({NodeKind.OTHER, NodeKind.NOTE})
+NOT_ON_THE_BOARD = "(на доске без подписи)"
+UNNAMED_FRAME = "зона"
+UNNAMED_SHAPES = {
+    NodeKind.SERVICE: "сервис",
+    NodeKind.DATABASE: "база данных",
+    NodeKind.STORAGE: "хранилище",
+    NodeKind.QUEUE: "очередь",
+    NodeKind.CACHE: "кеш",
+    NodeKind.CLIENT: "клиент",
+    NodeKind.EXTERNAL: "внешняя система",
+    NodeKind.BALANCER: "балансировщик",
+    NodeKind.WORKER: "воркер",
+    NodeKind.NOTE: "заметка",
+    NodeKind.OTHER: "элемент",
+}
 EDGE_STYLE = "html=1;rounded=0;labelBackgroundColor=#FFFFFF;"
 ARROW_STYLES = {
     Arrow.FORWARD: "endArrow=classic;",
@@ -66,6 +82,13 @@ MERMAID_SHAPES = {
 }
 MERMAID_PLAIN = ('["', '"]')
 MERMAID_ARROWS = {Arrow.FORWARD: "-->", Arrow.BOTH: "<-->", Arrow.NONE: "---"}
+MERMAID_ESCAPES = (("&", "#amp;"), ('"', "#quot;"), ("<", "#lt;"), (">", "#gt;"))
+MERMAID_BREAK = "<br/>"
+MERMAID_FRAME = re.compile(r'^subgraph (g\d+)\["(.*)"\]$')
+MERMAID_SHAPE = re.compile(r'^(n\d+|note\d+)[\[({]+"(.*)"[\])}]+$')
+MERMAID_LINK = re.compile(r'^(n\d+) (-->|<-->|---)(?:\|"(.*)"\|)? (n\d+)$')
+DRAWN_BREAK = re.compile(r"<br\s*/?>")
+DRAWN_TAG = re.compile(r"<[^>]+>")
 
 
 @dataclass(frozen=True)
@@ -91,6 +114,44 @@ class Page:
 
 
 @dataclass(frozen=True)
+class Frame:
+    id: str
+    caption: str
+
+
+@dataclass(frozen=True)
+class Shape:
+    id: str
+    caption: str
+    kind: NodeKind
+    frame: str | None
+
+
+@dataclass(frozen=True)
+class Link:
+    source: str
+    target: str
+    caption: str
+    arrow: Arrow
+
+
+@dataclass(frozen=True)
+class Picture:
+    frames: tuple[Frame, ...]
+    shapes: tuple[Shape, ...]
+    links: tuple[Link, ...]
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Content:
+    frames: tuple[str, ...]
+    shapes: tuple[tuple[str, str], ...]
+    links: tuple[tuple[str, str, str, str], ...]
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Layout:
     nodes: dict[str, Box]
     groups: dict[str, Box]
@@ -98,8 +159,67 @@ class Layout:
     height: int
 
 
+def picture_of(diagram: Diagram) -> Picture:
+    populated = {node.group for node in diagram.nodes}
+    frames: list[Frame] = []
+    for group in diagram.groups:
+        if group.id in populated:
+            unnamed = sum(1 for frame in frames if frame.caption.endswith(NOT_ON_THE_BOARD)) + 1
+            frames.append(Frame(group.id, group.label if group.label.strip() else f"{UNNAMED_FRAME} {unnamed} {NOT_ON_THE_BOARD}"))
+    framed = {frame.id for frame in frames}
+    unnamed_shapes: Counter[NodeKind] = Counter()
+    shapes: list[Shape] = []
+    for node in diagram.nodes:
+        caption = node.label
+        if not caption.strip():
+            unnamed_shapes[node.kind] += 1
+            caption = f"{UNNAMED_SHAPES[node.kind]} {unnamed_shapes[node.kind]} {NOT_ON_THE_BOARD}"
+        shapes.append(Shape(node.id, caption, node.kind, node.group if node.group in framed else None))
+    links = tuple(Link(edge.source, edge.target, edge.label, edge.arrow) for edge in diagram.edges)
+    return Picture(tuple(frames), tuple(shapes), links, tuple(text for text in diagram.texts if text.strip()))
+
+
+def content_of(picture: Picture) -> Content:
+    frames = {frame.id: _plain(frame.caption) for frame in picture.frames}
+    captions = {shape.id: _plain(shape.caption) for shape in picture.shapes}
+    return Content(
+        frames=tuple(sorted(frames.values())),
+        shapes=tuple(sorted((captions[shape.id], frames[shape.frame] if shape.frame is not None else "") for shape in picture.shapes)),
+        links=tuple(sorted((captions[link.source], captions[link.target], _plain(link.caption), str(link.arrow)) for link in picture.links)),
+        notes=tuple(sorted(_plain(note) for note in picture.notes)),
+    )
+
+
+def content_differences(expected: Content, found: Content) -> list[str]:
+    differences: list[str] = []
+    for what, wanted, present in (
+        ("frame", expected.frames, found.frames),
+        ("shape", [_shape_name(shape) for shape in expected.shapes], [_shape_name(shape) for shape in found.shapes]),
+        ("link", [_link_name(link) for link in expected.links], [_link_name(link) for link in found.links]),
+        ("note", expected.notes, found.notes),
+    ):
+        lacking = Counter(wanted) - Counter(present)
+        extra = Counter(present) - Counter(wanted)
+        differences += [f"lacks the {what} {name}" for name in sorted(lacking.elements())]
+        differences += [f"has the {what} {name}, which the diagram does not have" for name in sorted(extra.elements())]
+    return differences
+
+
+def _shape_name(shape: tuple[str, str]) -> str:
+    return f"{shape[0]} in {shape[1]}" if shape[1] else shape[0]
+
+
+def _link_name(link: tuple[str, str, str, str]) -> str:
+    source, target, caption, arrow = link
+    return f"{source} {MERMAID_ARROWS[Arrow(arrow)]} {target}" + (f" ({caption})" if caption else "")
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split())
+
+
 def label_lines(label: str) -> list[str]:
-    return [piece for line in label.splitlines() for piece in textwrap.wrap(line, LABEL_LINE_CHARS) or [""]]
+    return [piece for line in label.splitlines() for piece in textwrap.wrap(line, LABEL_LINE_CHARS, break_long_words=False, break_on_hyphens=False) or [""]]
 
 
 def node_size(label: str, kind: NodeKind) -> tuple[int, int]:
@@ -110,9 +230,7 @@ def node_size(label: str, kind: NodeKind) -> tuple[int, int]:
     return width, height
 
 
-def node_value(label: str, kind: NodeKind) -> str:
-    if not label.strip() and kind not in UNNAMED_KINDS:
-        return f"<i>({html.escape(kind)})</i>"
+def node_value(label: str) -> str:
     return "<br>".join(html.escape(line) for line in label_lines(label))
 
 
@@ -144,7 +262,7 @@ def cells_of(diagram: Diagram) -> dict[str, tuple[int, int]]:
 
 def laid_out(diagram: Diagram, top: int = MARGIN) -> Layout:
     cells = cells_of(diagram)
-    sizes = {node.id: node_size(node.label, node.kind) for node in diagram.nodes}
+    sizes = {shape.id: node_size(shape.caption, shape.kind) for shape in picture_of(diagram).shapes}
     widths: dict[int, int] = {}
     heights: dict[int, int] = {}
     for node_id, (column, row) in cells.items():
@@ -221,45 +339,42 @@ def _text_cell(cells: ET.Element, cell_id: str, block: TextBlock, x: int, y: int
 
 def _diagram_cells(cells: ET.Element, diagram: Diagram, top: int) -> None:
     layout = laid_out(diagram, top)
-    for group in diagram.groups:
-        if group.id not in layout.groups:
-            continue
-        cell = ET.SubElement(cells, "mxCell", {"id": f"g-{group.id}", "value": html.escape(group.label), "style": GROUP_STYLE, "vertex": "1", "parent": "1"})
-        _geometry(cell, layout.groups[group.id])
-    for node in diagram.nodes:
-        parent = f"g-{node.group}" if node.group is not None and node.group in layout.groups else "1"
+    picture = picture_of(diagram)
+    for frame in picture.frames:
+        cell = ET.SubElement(cells, "mxCell", {"id": f"g-{frame.id}", "value": html.escape(frame.caption), "style": GROUP_STYLE, "vertex": "1", "parent": "1"})
+        _geometry(cell, layout.groups[frame.id])
+    frames_of = {shape.id: shape.frame for shape in picture.shapes}
+    for shape in picture.shapes:
         cell = ET.SubElement(
             cells,
             "mxCell",
-            {"id": f"n-{node.id}", "value": node_value(node.label, node.kind), "style": NODE_STYLES[node.kind], "vertex": "1", "parent": parent},
+            {"id": f"n-{shape.id}", "value": node_value(shape.caption), "style": NODE_STYLES[shape.kind], "vertex": "1", "parent": f"g-{shape.frame}" if shape.frame is not None else "1"},
         )
-        _geometry(cell, layout.nodes[node.id])
-    groups_of = {node.id: node.group for node in diagram.nodes}
-    for position, edge in enumerate(diagram.edges, start=1):
-        shared = groups_of[edge.source] if groups_of[edge.source] == groups_of[edge.target] else None
-        parent = f"g-{shared}" if shared is not None and shared in layout.groups else "1"
+        _geometry(cell, layout.nodes[shape.id])
+    for position, link in enumerate(picture.links, start=1):
+        shared = frames_of[link.source] if frames_of[link.source] == frames_of[link.target] else None
         cell = ET.SubElement(
             cells,
             "mxCell",
             {
                 "id": f"e-{position}",
-                "value": html.escape(edge.label),
-                "style": EDGE_STYLE + ARROW_STYLES[edge.arrow],
+                "value": html.escape(link.caption),
+                "style": EDGE_STYLE + ARROW_STYLES[link.arrow],
                 "edge": "1",
-                "parent": parent,
-                "source": f"n-{edge.source}",
-                "target": f"n-{edge.target}",
+                "parent": f"g-{shared}" if shared is not None else "1",
+                "source": f"n-{link.source}",
+                "target": f"n-{link.target}",
             },
         )
         ET.SubElement(cell, "mxGeometry", {"relative": "1", "as": "geometry"})
     y = top
-    for position, text in enumerate(diagram.texts, start=1):
+    for position, note in enumerate(picture.notes, start=1):
         cell = ET.SubElement(
             cells,
             "mxCell",
-            {"id": f"note-{position}", "value": html.escape(text).replace("\n", "<br>"), "style": NODE_STYLES[NodeKind.NOTE], "vertex": "1", "parent": "1"},
+            {"id": f"note-{position}", "value": html.escape(note).replace("\n", "<br>"), "style": NODE_STYLES[NodeKind.NOTE], "vertex": "1", "parent": "1"},
         )
-        height = max(60, (sum(max(1, -(-len(line) // 36)) for line in text.splitlines()) + 1) * 18)
+        height = max(60, (sum(max(1, -(-len(line) // 36)) for line in note.splitlines()) + 1) * 18)
         _geometry(cell, Box(layout.width, y, NOTE_WIDTH, height))
         y += height + ROW_GAP
 
@@ -306,29 +421,80 @@ def drawing_problems(content: str, pages: Sequence[Page]) -> list[str]:
     return problems
 
 
+def drawio_content(content: str, page: int) -> Content:
+    cells = ET.fromstring(content).findall("diagram")[page].findall("./mxGraphModel/root/mxCell")
+    captions = {cell.get("id", ""): _drawn_caption(cell.get("value", "")) for cell in cells}
+    shapes = [cell for cell in cells if cell.get("id", "").startswith("n-")]
+    links = []
+    for cell in cells:
+        if cell.get("edge") == "1":
+            style = cell.get("style", "")
+            arrow = Arrow.NONE if "endArrow=none" in style else Arrow.BOTH if "startArrow=classic" in style else Arrow.FORWARD
+            links.append((captions[cell.get("source", "")], captions[cell.get("target", "")], captions[cell.get("id", "")], str(arrow)))
+    return Content(
+        frames=tuple(sorted(caption for cell_id, caption in captions.items() if cell_id.startswith("g-"))),
+        shapes=tuple(sorted((captions[cell.get("id", "")], captions[cell.get("parent", "")] if cell.get("parent", "").startswith("g-") else "") for cell in shapes)),
+        links=tuple(sorted(links)),
+        notes=tuple(sorted(caption for cell_id, caption in captions.items() if cell_id.startswith("note-"))),
+    )
+
+
+def _drawn_caption(value: str) -> str:
+    return _plain(html.unescape(DRAWN_TAG.sub("", DRAWN_BREAK.sub(" ", value))))
+
+
 def mermaid(diagram: Diagram) -> str:
-    numbered = {node.id: f"n{position}" for position, node in enumerate(diagram.nodes, start=1)}
+    picture = picture_of(diagram)
+    numbered = {shape.id: f"n{position}" for position, shape in enumerate(picture.shapes, start=1)}
     lines = ["flowchart LR"]
 
-    def declared(node_id: str) -> str:
-        node = next(item for item in diagram.nodes if item.id == node_id)
-        opening, closing = MERMAID_SHAPES.get(node.kind, MERMAID_PLAIN)
-        return f"{numbered[node_id]}{opening}{_mermaid_text(node.label or node.id)}{closing}"
+    def declared(shape: Shape) -> str:
+        opening, closing = MERMAID_SHAPES.get(shape.kind, MERMAID_PLAIN)
+        return f"{numbered[shape.id]}{opening}{_mermaid_text(shape.caption)}{closing}"
 
-    grouped = {group.id for group in diagram.groups}
-    for position, group in enumerate(diagram.groups, start=1):
-        members = [node.id for node in diagram.nodes if node.group == group.id]
-        if not members:
-            continue
-        lines.append(f'    subgraph g{position}["{_mermaid_text(group.label or group.id)}"]')
-        lines.extend(f"        {declared(node_id)}" for node_id in members)
+    for position, frame in enumerate(picture.frames, start=1):
+        lines.append(f'    subgraph g{position}["{_mermaid_text(frame.caption)}"]')
+        lines.extend(f"        {declared(shape)}" for shape in picture.shapes if shape.frame == frame.id)
         lines.append("    end")
-    lines.extend(f"    {declared(node.id)}" for node in diagram.nodes if node.group is None or node.group not in grouped)
-    for edge in diagram.edges:
-        label = f'|"{_mermaid_text(edge.label)}"|' if edge.label else ""
-        lines.append(f"    {numbered[edge.source]} {MERMAID_ARROWS[edge.arrow]}{label} {numbered[edge.target]}")
+    lines.extend(f"    {declared(shape)}" for shape in picture.shapes if shape.frame is None)
+    for link in picture.links:
+        label = f'|"{_mermaid_text(link.caption)}"|' if link.caption else ""
+        lines.append(f"    {numbered[link.source]} {MERMAID_ARROWS[link.arrow]}{label} {numbered[link.target]}")
+    lines.extend(f'    note{position}["{_mermaid_text(note)}"]' for position, note in enumerate(picture.notes, start=1))
     return "\n".join(lines) + "\n"
 
 
+def mermaid_content(chart: str) -> Content:
+    arrows = {sign: str(arrow) for arrow, sign in MERMAID_ARROWS.items()}
+    frames: list[str] = []
+    shapes: dict[str, tuple[str, str]] = {}
+    notes: list[str] = []
+    links: list[tuple[str, str, str, str]] = []
+    inside = ""
+    for line in (raw.strip() for raw in chart.splitlines()):
+        if frame := MERMAID_FRAME.match(line):
+            inside = _charted_caption(frame.group(2))
+            frames.append(inside)
+        elif line == "end":
+            inside = ""
+        elif shape := MERMAID_SHAPE.match(line):
+            if shape.group(1).startswith("note"):
+                notes.append(_charted_caption(shape.group(2)))
+            else:
+                shapes[shape.group(1)] = (_charted_caption(shape.group(2)), inside)
+        elif link := MERMAID_LINK.match(line):
+            links.append((shapes[link.group(1)][0], shapes[link.group(4)][0], _charted_caption(link.group(3) or ""), arrows[link.group(2)]))
+    return Content(tuple(sorted(frames)), tuple(sorted(shapes.values())), tuple(sorted(links)), tuple(sorted(notes)))
+
+
 def _mermaid_text(text: str) -> str:
-    return text.replace('"', "#quot;").replace("\n", "<br/>")
+    for plain, escaped in MERMAID_ESCAPES:
+        text = text.replace(plain, escaped)
+    return text.replace("\n", MERMAID_BREAK)
+
+
+def _charted_caption(text: str) -> str:
+    text = text.replace(MERMAID_BREAK, " ")
+    for plain, escaped in reversed(MERMAID_ESCAPES):
+        text = text.replace(escaped, plain)
+    return _plain(text)

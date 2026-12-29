@@ -6,8 +6,8 @@ from datetime import datetime
 from pathlib import Path
 
 from content_scraper.tasks.checks import build_check, safe_relative
-from content_scraper.tasks.contract import TASKS_FILE, CodingTask, DesignTask, load_tasks, save_tasks
-from content_scraper.tasks.diagram import Page, drawing_problems, drawio, mermaid
+from content_scraper.tasks.contract import TASKS_FILE, CodingTask, DesignTask, Diagram, load_tasks, save_tasks
+from content_scraper.tasks.diagram import Page, content_differences, content_of, drawing_problems, drawio, drawio_content, mermaid, mermaid_content, picture_of
 from content_scraper.tasks.render import (
     coding_solution_page,
     coding_task_page,
@@ -95,10 +95,28 @@ def problems_of(home: Path, task: Task, render: bool) -> list[str]:
         if not drawing.exists():
             problems.append(f"{name} is not on disk")
             continue
-        problems += [f"{name}: {problem}" for problem in drawing_problems(drawing.read_text(encoding="utf-8"), pages)]
+        content = drawing.read_text(encoding="utf-8")
+        found = drawing_problems(content, pages)
+        problems += [f"{name}: {problem}" for problem in found]
+        if not found:
+            for index, page in enumerate(pages):
+                if page.diagram is not None:
+                    differences = content_differences(content_of(picture_of(page.diagram)), drawio_content(content, index))
+                    problems += [f"{name}: page {page.name!r} {difference}" for difference in differences]
         if render:
             problems += [f"{name}: {problem}" for problem in rendering_problems(drawing, pages)]
+    for name, diagram in charts_of(task):
+        chart = directory / name
+        if not chart.exists():
+            problems.append(f"{name} is not on disk")
+            continue
+        problems += [f"{name}: {difference}" for difference in content_differences(content_of(picture_of(diagram)), mermaid_content(chart.read_text(encoding="utf-8")))]
     return problems
+
+
+def charts_of(task: DesignTask) -> list[tuple[str, Diagram]]:
+    given = [(f"given-{position}.mmd", diagram) for position, diagram in enumerate(task.supplied_diagrams, start=1)]
+    return given + [(f"solution-{position}.mmd", diagram) for position, diagram in enumerate(task.solution.diagrams, start=1)]
 
 
 def rendering_problems(drawing: Path, pages: Sequence[Page]) -> list[str]:

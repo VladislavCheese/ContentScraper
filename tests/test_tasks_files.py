@@ -207,3 +207,14 @@ def test_the_listing_can_be_narrowed_to_a_kind_or_a_form(tmp_path):
     assert listed(stored, "design")[-1] == "coding tasks: 0, design tasks: 1"
     assert listed(stored, None, "implement")[-1] == "coding tasks: 1, design tasks: 0"
     assert listed(stored, None, "read")[-1] == "coding tasks: 0, design tasks: 0"
+
+
+def test_validation_finds_a_chart_that_differs_from_the_drawing(tmp_path):
+    task = with_frames(tmp_path, design_task())
+    store(tmp_path, [task], True, GENERATED_AT)
+    chart = task_directory(tmp_path, task) / "given-1.mmd"
+    chart.write_text("\n".join(line for line in chart.read_text(encoding="utf-8").splitlines() if "note1" not in line) + "\n", encoding="utf-8")
+
+    problems = problems_of(tmp_path, task, render=False)
+
+    assert problems == ['given-1.mmd: lacks the note A note with "quotes" & <angles>']
