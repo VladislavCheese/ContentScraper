@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS task_sessions (
 class TaskStore:
     def __init__(self, database: Path):
         database.parent.mkdir(parents=True, exist_ok=True)
+        self.directory = database.parent
         self._connection = sqlite3.connect(database)
         self._connection.executescript(SCHEMA)
 
