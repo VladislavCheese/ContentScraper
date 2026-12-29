@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,10 +36,39 @@ from content_scraper.interview.telegram import (
     Bot,
     TelegramApi,
     TelegramError,
+    as_html,
     message_parts,
 )
 
 TOKEN = "123456:made-up-token"
+TAG = re.compile(r'<(/?)(pre|code|a)((?: (?:href|class)="[^"<>]*")?)>')
+ENTITIES = {"&lt;": "<", "&gt;": ">", "&quot;": '"', "&amp;": "&"}
+EVERY_SPECIAL_CHARACTER = "a < b && c > d \"quoted\" 'single' </pre> <b>bold</b> &amp; &#42; ` lone mark, [not a link](nowhere) ] [ ) ( _ * ~ | # \\ \u00a0"
+
+
+def read_as_telegram_reads(html: str) -> tuple[str, list[tuple[str, str, str]]]:
+    spans: list[tuple[str, str, str]] = []
+    open_tags: list[tuple[str, str, int]] = []
+    shown = ""
+    end = 0
+    for found in TAG.finditer(html):
+        shown += _plain(html[end : found.start()])
+        end = found.end()
+        closing, name, attribute = found.groups()
+        if not closing:
+            open_tags.append((name, attribute.strip(), len(shown)))
+            continue
+        opened, with_attribute, start = open_tags.pop()
+        assert opened == name
+        spans.append((name, with_attribute, shown[start:]))
+    assert not open_tags
+    return shown + _plain(html[end:]), spans
+
+
+def _plain(escaped: str) -> str:
+    assert "<" not in escaped and ">" not in escaped
+    assert re.sub("|".join(ENTITIES), "", escaped).count("&") == 0
+    return re.sub("|".join(ENTITIES), lambda entity: ENTITIES[entity.group()], escaped)
 OWNER = 4242
 STRANGER = 666
 VOICE_BYTES = b"OggS-synthetic-voice-message"
@@ -88,7 +118,7 @@ class FakeTelegram:
         return [payload for called, payload in self.calls if called == method]
 
     def texts(self) -> list[str]:
-        return [payload["text"] for payload in self.sent()]
+        return [read_as_telegram_reads(payload["text"])[0] for payload in self.sent()]
 
     def _handler(fake):
         class Handler(BaseHTTPRequestHandler):
@@ -452,7 +482,8 @@ def test_the_owner_studies_in_the_bot_by_voice(telegram, tmp_path):
 
     said = telegram.texts()
     assert said[1:3] == [WRITING_LESSON, "В базе карточек: 1."]
-    assert said[3].startswith("Урок: Go · Runtime (после него вопросов: 1)") and "```go\nfmt.Println(len(m))\n```" in said[3]
+    assert said[3].startswith("Урок: Go · Runtime (после него вопросов: 1)")
+    assert '<pre><code class="language-go">fmt.Println(len(m))</code></pre>' in telegram.sent()[3]["text"]
     assert said[4] == ASK_TO_RETELL
     assert telegram.sent()[4]["reply_markup"]["keyboard"] == [[{"text": "/skip"}], [{"text": "/stop"}]]
     assert setup.ear.recordings == [(VOICE_BYTES, "ru", "load factor, Runtime")]
@@ -570,3 +601,54 @@ def test_in_local_mode_a_recording_without_speech_is_asked_for_again_and_is_not_
     assert NOT_HEARD in shown
     assert model.turn_requests == []
     assert desk.listening() is not None
+
+
+def test_code_goes_as_code_and_a_titled_link_as_a_link():
+    text = "Run `go vet ./...` first.\n```go\nif a < b && ok {\n\treturn &v\n}\n```\nSee [the <spec> & more](https://example.test/a?b=1&c=\"2\")."
+
+    shown, spans = read_as_telegram_reads(as_html(text))
+
+    assert shown == "Run go vet ./... first.\nif a < b && ok {\n\treturn &v\n}\nSee the <spec> & more."
+    assert spans == [
+        ("code", "", "go vet ./..."),
+        ("code", 'class="language-go"', "if a < b && ok {\n\treturn &v\n}"),
+        ("pre", "", "if a < b && ok {\n\treturn &v\n}"),
+        ("a", 'href="https://example.test/a?b=1&amp;c=&quot;2&quot;"', "the <spec> & more"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "written, shown_as",
+    [
+        (EVERY_SPECIAL_CHARACTER, EVERY_SPECIAL_CHARACTER),
+        (f"`{EVERY_SPECIAL_CHARACTER.replace('`', '')}`", EVERY_SPECIAL_CHARACTER.replace("`", "")),
+        (f"```\n{EVERY_SPECIAL_CHARACTER}\n```", EVERY_SPECIAL_CHARACTER),
+        (f"```a \"lang\" <x>\n{EVERY_SPECIAL_CHARACTER}\n```", EVERY_SPECIAL_CHARACTER),
+        (f"```go\n{EVERY_SPECIAL_CHARACTER}", EVERY_SPECIAL_CHARACTER),
+        ("```\n```", "```\n```"),
+        ("[`code` & <title>](https://example.test/x)", "`code` & <title>"),
+        ("[title](javascript:alert(1)) and [title](https://example.test/a b)", "[title](javascript:alert(1)) and [title](https://example.test/a b)"),
+    ],
+)
+def test_no_text_can_break_the_markup(written, shown_as):
+    assert read_as_telegram_reads(as_html(written))[0] == shown_as
+
+
+def test_every_part_of_a_long_message_is_whole_markup_within_the_limit():
+    lines = [f"value{number} := a < b && {number} // " + "y" * 80 for number in range(100)]
+    code = "\n".join(["```go", *lines, "```"])
+
+    parts = message_parts(f"Before `the` fragment.\n{code}\nAfter [the](https://example.test/x) fragment.")
+    read = [read_as_telegram_reads(as_html(part)) for part in parts]
+
+    assert all(len(shown) <= MESSAGE_CHARS for shown, _ in read)
+    assert [line for _, spans in read for name, _, text in spans if name == "pre" for line in text.splitlines()] == lines
+
+
+def test_messages_are_sent_as_markup(telegram, tmp_path):
+    Setup(telegram, tmp_path, ScriptedInterviewer())
+    api = TelegramApi(httpx.Client(), telegram.base_url, TOKEN)
+
+    api.send_text(OWNER, "Compare `a < b` & co.", ())
+
+    assert [(payload["parse_mode"], payload["text"]) for payload in telegram.sent()] == [("HTML", "Compare <code>a &lt; b</code> &amp; co.")]

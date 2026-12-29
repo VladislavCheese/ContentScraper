@@ -1,4 +1,5 @@
 import logging
+import re
 import tempfile
 import threading
 import time
@@ -26,6 +27,9 @@ CAME_WHILE_BUSY = (
 )
 MESSAGE_CHARS = 4000
 FENCE = "```"
+MARKUP = "HTML"
+CODE_OR_LINK = re.compile(r"`(?P<code>[^`\n]+)`|\[(?P<title>[^\[\]\n]+)\]\((?P<url>https?://[^\s()]+)\)")
+LANGUAGE = re.compile(r"[A-Za-z0-9_+#.-]+")
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +97,42 @@ def message_parts(text: str) -> list[str]:
     return parts
 
 
+def _escaped(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _line_as_html(line: str) -> str:
+    html: list[str] = []
+    end = 0
+    for found in CODE_OR_LINK.finditer(line):
+        html.append(_escaped(line[end : found.start()]))
+        end = found.end()
+        if found["code"] is not None:
+            html.append(f"<code>{_escaped(found['code'])}</code>")
+        else:
+            address = _escaped(found["url"]).replace('"', "&quot;")
+            html.append(f'<a href="{address}">{_escaped(found["title"])}</a>')
+    html.append(_escaped(line[end:]))
+    return "".join(html)
+
+
+def _code_block_as_html(block: str) -> str:
+    opening, *body = block.split("\n")
+    if body and body[-1].strip() == FENCE:
+        body = body[:-1]
+    code = _escaped("\n".join(body))
+    if not code.strip():
+        return _escaped(block)
+    language = opening.strip().removeprefix(FENCE).strip()
+    if LANGUAGE.fullmatch(language):
+        return f'<pre><code class="language-{language}">{code}</code></pre>'
+    return f"<pre>{code}</pre>"
+
+
+def as_html(text: str) -> str:
+    return "\n".join(_code_block_as_html(unit) if _opens_code(unit) else _line_as_html(unit) for unit in _lines_and_code_blocks(text))
+
+
 @contextmanager
 def every(seconds: float, action: Callable[[], None]) -> Iterator[None]:
     done = threading.Event()
@@ -152,7 +192,7 @@ class TelegramApi:
             if choices
             else {"remove_keyboard": True}
         )
-        self._call("sendMessage", json={"chat_id": chat_id, "text": text, "reply_markup": markup})
+        self._call("sendMessage", json={"chat_id": chat_id, "text": as_html(text), "parse_mode": MARKUP, "reply_markup": markup})
 
     def send_voice(self, chat_id: int, recording: Path) -> None:
         with recording.open("rb") as voice:
@@ -280,11 +320,14 @@ class Bot:
     def _notice(self, text: str) -> None:
         if self._chat_id is None:
             raise RuntimeError("a notice arrived before any message of the owner")
-        self._api.send_text(self._chat_id, text, ())
+        self._say(self._chat_id, text, ())
+
+    def _say(self, chat_id: int, text: str, choices: tuple[str, ...]) -> None:
+        for part in message_parts(text):
+            self._api.send_text(chat_id, part, choices)
 
     def _send(self, chat_id: int, out: Out) -> None:
-        for part in message_parts(out.text):
-            self._api.send_text(chat_id, part, out.choices)
+        self._say(chat_id, out.text, out.choices)
         for file in out.files:
             self._api.send_file(chat_id, file)
         if out.spoken_in is None or not self._desk.voice_on():
