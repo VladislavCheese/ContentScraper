@@ -38,14 +38,18 @@ class OutcomeUnknown(Exception):
     pass
 
 
-def answered(send: Callable[[], httpx.Response], is_a_read: bool, sleep: Callable[[float], None]) -> httpx.Response:
+def answered(send: Callable[[], httpx.Response], request: str, is_a_read: bool, sleep: Callable[[float], None]) -> httpx.Response:
     attempt = 1
     while True:
         try:
             return send()
-        except httpx.TransportError:
-            if not is_a_read or attempt == MAX_ATTEMPTS:
-                raise
+        except httpx.TransportError as dropped:
+            if not is_a_read:
+                raise OutcomeUnknown(request) from dropped
+            if attempt == MAX_ATTEMPTS:
+                raise NotionUnreachable(
+                    f"Notion did not answer {request} in {MAX_ATTEMPTS} attempts: {type(dropped).__name__}"
+                ) from dropped
             sleep(DROPPED_READ_PAUSE_SECONDS)
             attempt += 1
 
@@ -394,18 +398,12 @@ class NotionPublisher:
         read = reads_only(method, path)
         attempt = 1
         while True:
-            try:
-                response = answered(
-                    lambda: self._http.request(method, f"{API_ROOT}{path}", headers=headers, content=content, params=params),
-                    read,
-                    self._sleep,
-                )
-            except httpx.TransportError as dropped:
-                if read:
-                    raise NotionUnreachable(
-                        f"Notion did not answer {method} {path} in {MAX_ATTEMPTS} attempts: {type(dropped).__name__}"
-                    ) from dropped
-                raise OutcomeUnknown(f"{method} {path}") from dropped
+            response = answered(
+                lambda: self._http.request(method, f"{API_ROOT}{path}", headers=headers, content=content, params=params),
+                f"{method} {path}",
+                read,
+                self._sleep,
+            )
             if response.status_code == 200:
                 if not read:
                     self._writes_answered += 1

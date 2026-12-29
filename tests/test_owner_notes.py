@@ -18,7 +18,7 @@ from content_scraper.stages.owner_notes import (
     rendered,
     sections,
 )
-from content_scraper.stages.publish_notion import SECTION_TITLE
+from content_scraper.stages.publish_notion import SECTION_TITLE, NotionUnreachable
 from content_scraper.stages.publish_fixes import PAGE_TITLE as GENERATED_FIXES_PAGE_TITLE
 from content_scraper.stages.publish_soft import PAGE_TITLE as GENERATED_SOFT_PAGE_TITLE
 from content_scraper.store import Store
@@ -515,7 +515,7 @@ def test_a_read_that_the_network_dropped_is_repeated(notion):
 def test_a_network_that_stays_down_stops_the_read_after_the_last_attempt(notion):
     pauses: list[float] = []
 
-    with pytest.raises(httpx.ReadTimeout):
+    with pytest.raises(NotionUnreachable, match="Notion did not answer GET /pages/root-page in 5 attempts: ReadTimeout"):
         _reader_over(DroppedReads(notion, 99), pauses).pages()
 
     assert len(pauses) == 4

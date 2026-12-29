@@ -293,7 +293,9 @@ class OwnerNotesReader:
         attempt = 1
         while True:
             self.requests += 1
-            response = answered(lambda: self._http.get(f"{API_ROOT}{path}", headers=self._headers, params=params), True, self._sleep)
+            response = answered(
+                lambda: self._http.get(f"{API_ROOT}{path}", headers=self._headers, params=params), f"GET {path}", True, self._sleep
+            )
             if response.status_code == 200:
                 return response.json()
             if response.status_code not in RETRIED_STATUSES or attempt == MAX_ATTEMPTS:

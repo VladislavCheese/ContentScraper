@@ -12,6 +12,7 @@ from test_publish_notion import JAVA, KOTLIN, TOKEN, FakeNotion, interview, know
 from test_soft import soft_page
 from test_verification import asked, card
 
+from content_scraper import cli
 from content_scraper.cards import CardKind, Outcome, Retired
 from content_scraper.models import SoftQuestion
 from content_scraper.stages.publish_cards import CardBasePublisher
@@ -343,3 +344,29 @@ def test_a_query_that_is_never_answered_stops_the_publication():
 
     with pytest.raises(NotionUnreachable, match="Notion did not answer"):
         publish_cards(FIRST_CARDS)(notion, DroppedQueries(notion, 99))
+
+
+@pytest.mark.parametrize("command", ["database", "base", "cards", "verify"])
+def test_a_command_that_cannot_reach_notion_ends_with_one_line_and_could_not_run(command, monkeypatch, tmp_path, capsys):
+    def unreachable(*args, **kwargs):
+        raise NotionUnreachable("Notion did not answer GET /users/me in 5 attempts: ConnectError")
+
+    for name in ("publish_database", "bring_base_up_to_date", "build_card_base", "verify_card_base"):
+        monkeypatch.setattr(cli, name, unreachable)
+
+    code = cli.main(["--data-dir", str(tmp_path), command])
+
+    assert code == 2
+    assert capsys.readouterr().err == "Notion did not answer GET /users/me in 5 attempts: ConnectError\n"
+
+
+def test_the_behavioural_page_that_cannot_reach_notion_ends_the_same_way(monkeypatch, tmp_path, capsys):
+    def unreachable(*args, **kwargs):
+        raise NotionUnreachable("Notion did not answer DELETE /blocks/x and 5 passes in a row wrote nothing")
+
+    monkeypatch.setattr(cli, "publish_soft_skills", unreachable)
+
+    code = cli.main(["--data-dir", str(tmp_path), "soft"])
+
+    assert code == 2
+    assert capsys.readouterr().err == "Notion did not answer DELETE /blocks/x and 5 passes in a row wrote nothing\n"
