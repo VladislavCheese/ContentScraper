@@ -557,6 +557,39 @@ def test_a_behavioural_answer_that_misses_a_must_have_says_so_in_the_common_mist
     assert card.bonus_points == ("gives a figure",)
 
 
+def test_a_retelling_names_no_amount_of_money(base, model):
+    told_with_sums = "Situation: they offered £1,000 for every day we finished early.\n\nResult: we finished in four days and saved 60 percent."
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),))
+    model.said[CONFLICT] = (told_with_sums, None)
+
+    base.build(model)
+
+    (card,) = load_cards(base.store.cards_path).cards
+    assert card.answer == (
+        "Situation: they offered a fixed sum for every day we finished early.\n\n"
+        "Result: we finished in four days and saved 60 percent."
+    )
+    assert told_with_sums in model.asked("no_sums")[0]
+
+
+def test_a_retelling_without_sums_is_left_as_it_is(base, model):
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),))
+    model.said[CONFLICT] = ("Action: I raised the unrealistic deadline with my manager.", None)
+
+    base.build(model)
+
+    assert model.asked("no_sums") == []
+
+
+def test_a_retelling_that_still_names_a_sum_is_refused(base, model):
+    base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),))
+    model.said[CONFLICT] = ("Situation: they offered £1,000 for every day we finished early, and we took the bet.", None)
+    model.sum_in_words = "$900"
+
+    with pytest.raises(ExtractError, match="q-0001.*amount of money"):
+        base.build(model)
+
+
 def test_a_retelling_that_repeats_the_transcript_is_refused(base, model):
     spoken = "well i went to my manager and told him that the deadline was not realistic at all"
     base.interview("alpha", "2026-03-10", soft=(soft(CONFLICT),), speech=spoken)

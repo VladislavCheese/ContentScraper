@@ -68,6 +68,7 @@ ADVICE_BATCH = 6
 COMPANY_BATCH = 1
 REPEATS_BATCH = 40
 SENSES_BATCH = 20
+NO_SUMS_BATCH = 4
 MAX_NOTES_OF_A_COMPANY_QUESTION = 3
 CODE_IN_TEXT = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 STAGE_ON_A_CARD = {
@@ -360,6 +361,10 @@ class _RepeatsReply(_Strict):
 
 class _SensesReply(_Strict):
     senses: list[list[int]]
+
+
+class _RetellingReply(_Strict):
+    answer: str
 
 
 def note_key(pool: str, post_id: str, question: str) -> str:
@@ -687,10 +692,16 @@ class CardBuilder:
             preface=_subtopics_preface(prompts.BEHAVIOURAL_TOPIC, subtopics),
             check=lambda card_id, reply: _check_behavioural(by_id[card_id], reply, subtopics),
         )
+        bases = {
+            draft.card_id: None if replies[draft.card_id].base is None else draft.answers[replies[draft.card_id].base - 1]
+            for draft in drafts
+        }
+        retold = {card_id: base.given.answer for card_id, base in bases.items() if base is not None}
+        retold.update(self._without_sums({card_id: told for card_id, told in retold.items() if MONEY_AMOUNT.search(told)}))
         cards = []
         for draft in drafts:
             reply = replies[draft.card_id]
-            base = None if reply.base is None else draft.answers[reply.base - 1]
+            base = bases[draft.card_id]
             cards.append(
                 Card(
                     id=draft.card_id,
@@ -700,7 +711,7 @@ class CardBuilder:
                     subtopic=reply.subtopic,
                     language=ENGLISH,
                     question=reply.question,
-                    answer=prompts.NO_ANSWER_GIVEN if base is None else base.given.answer,
+                    answer=prompts.NO_ANSWER_GIVEN if base is None else retold[draft.card_id],
                     answer_post_id=None if base is None else base.asked.post_id,
                     answer_by_author=None if base is None else by_author(base.candidate),
                     key_points=tuple(reply.key_points),
@@ -889,6 +900,21 @@ class CardBuilder:
                     1 for number, block in enumerate(worded, start=1) if number not in taken and has_content(block)
                 )
         return OwnerNotes(notes=tuple(notes), skipped_blocks=skipped)
+
+    def _without_sums(self, retold: Mapping[str, str]) -> dict[str, str]:
+        replies = self._answered(
+            prompt=prompts.NO_SUMS_PROMPT,
+            schema=prompts.NO_SUMS_SCHEMA,
+            list_name="answers",
+            tag="answer",
+            model=_RetellingReply,
+            sections=dict(retold),
+            batch_size=NO_SUMS_BATCH,
+            label="retellings without sums",
+            preface="",
+            check=_check_without_sums,
+        )
+        return {card_id: reply.answer for card_id, reply in replies.items()}
 
     def senses(self, cards: Sequence[Card]) -> dict[tuple[str, str], dict[str, str]]:
         given: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
@@ -1101,6 +1127,11 @@ def _validated[Item: BaseModel](model: type[Item], payload: object, label: str) 
         return model.model_validate(payload)
     except ValidationError as error:
         raise ExtractError(f"{label}: the model reply does not match the schema: {error}") from error
+
+
+def _check_without_sums(card_id: str, reply: _RetellingReply) -> None:
+    if not reply.answer.strip() or MONEY_AMOUNT.search(reply.answer):
+        raise ExtractError(f"card {card_id}: the retelling is empty or still names an amount of money")
 
 
 def _term_section(language: str, explained: Mapping[str, tuple[str, str]]) -> str:

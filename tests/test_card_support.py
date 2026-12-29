@@ -50,6 +50,7 @@ class FakeModel:
         self.advice_fields: dict[str, dict] = {}
         self.repeats: dict[str, str] = {}
         self.senses: dict[str, list[list[int]]] = {}
+        self.sum_in_words = "a fixed sum"
         self.mistake_without_correction = False
         self.answers_one_card_of_a_batch = False
         self.fail_on: str | None = None
@@ -71,6 +72,7 @@ class FakeModel:
             prompts.COMPANY_QUESTIONS_PROMPT: "company",
             prompts.REPEATS_PROMPT: "repeats",
             prompts.SENSES_PROMPT: "senses",
+            prompts.NO_SUMS_PROMPT: "no_sums",
         }[system_prompt]
         if name == self.fail_on:
             raise ExtractError(f"{label}: the model is down")
@@ -220,6 +222,14 @@ class FakeModel:
             "questions": [
                 {"number": int(number), "card": held.get(self.repeats.get(question, ""))}
                 for number, question in re.findall(r"^(\d+)\. (.*)$", asked, re.M)
+            ]
+        }
+
+    def _no_sums(self, request: str) -> dict:
+        return {
+            "answers": [
+                {"number": int(number), "answer": re.sub(r"[£$]\d[\d,]*", self.sum_in_words, retelling)}
+                for number, retelling in re.findall(r'<answer number="(\d+)">\n(.*?)\n</answer>', request, re.S)
             ]
         }
 
