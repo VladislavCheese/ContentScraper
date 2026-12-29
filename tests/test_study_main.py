@@ -104,6 +104,16 @@ def test_the_limit_the_queue_and_the_progress_are_shown(data_dir):
     assert "Go: новых 2, учу 0, в повторении 0, пора повторить 0, ответов за две недели нет" in _run(data_dir, "progress")[1]
 
 
+def test_a_negative_limit_is_refused_in_one_line_and_the_limit_stays(data_dir):
+    _run(data_dir, "limit", "4")
+
+    code, output = _run(data_dir, "limit", "-1")
+
+    assert code == 1
+    assert output.strip().splitlines()[-1] == "Лимит новых карточек в день — целое число от нуля, а не -1. Сейчас: 4."
+    assert "Новых карточек в день: 4." in _run(data_dir, "limit", "4")[1]
+
+
 def test_lessons_are_prepared_ahead_and_only_once(data_dir):
     tutor = ScriptedTutor()
     _run(data_dir, "choose", "Go")
