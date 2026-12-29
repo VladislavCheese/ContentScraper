@@ -376,6 +376,8 @@ class TaskRoom:
         elif reply.intent is Intent.ASKS and reply.assumption is not None:
             state.assumptions.append(reply.assumption)
             yield self._say(state, Move.OWN_CHOICE, phrases.own_choice)
+        elif reply.intent is Intent.ASKS_GIVEN:
+            yield self._say(state, Move.NOTICE, phrases.in_the_statement)
         elif reply.intent is Intent.ASKS_REPEAT:
             yield Out(self._current_ask(state), spoken_in=state.language)
         elif reply.intent is Intent.ASKS_REVEAL:

@@ -79,6 +79,7 @@ class Numbered(_Frozen):
 class Intent(StrEnum):
     WORKING = "working"
     ASKS = "asks"
+    ASKS_GIVEN = "asks_given"
     ANSWERED = "answered"
     STUCK = "stuck"
     ASKS_REPEAT = "asks_repeat"

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class TaskPhrases:
     own_choice: str
+    in_the_statement: str
     go_on: str
     no_hints: str
     hand_in_first: str
@@ -22,6 +23,7 @@ class TaskPhrases:
 TASK_PHRASES = {
     "ru": TaskPhrases(
         own_choice="В условии этого нет: решайте сами, как считаете разумным. Ваше допущение я запишу.",
+        in_the_statement="Это уже есть в условии, посмотрите его ещё раз.",
         go_on="Хорошо, продолжайте.",
         no_hints="По ходу задачи я не подсказываю и не оцениваю. Решение покажу после разбора.",
         hand_in_first="Сначала сдайте код: /submit.",
@@ -38,6 +40,7 @@ TASK_PHRASES = {
     ),
     "en": TaskPhrases(
         own_choice="The task does not say: decide as you find reasonable. I will note your assumption.",
+        in_the_statement="The task already says that, have another look at it.",
         go_on="Okay, go on.",
         no_hints="I do not give hints or marks during the task. You will see the solution after the debrief.",
         hand_in_first="Hand in the code first: /submit.",

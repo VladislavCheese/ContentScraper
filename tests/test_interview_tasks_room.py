@@ -356,3 +356,20 @@ def test_the_recorded_design_is_shown_on_request_after_the_debrief(tmp_path):
     shown = texts(room.reference())[0]
     assert SECRET_DESIGN in shown and CRITICISM in shown
     assert "0:01:00 – 0:10:00" in shown
+
+
+def test_a_question_the_statement_already_answers_is_sent_back_to_the_statement_and_is_no_assumption(tmp_path):
+    model = ScriptedTaskModel([turn(Intent.ASKS_GIVEN), answered()])
+    room, _ = begun(tmp_path, [reading()], model)
+    assert texts(room.hear("Do I have to say what it prints?", spoken=False)) == [EN.in_the_statement]
+    report = texts(room.hear("It prints zero.", spoken=False))[-1]
+    assert "Допущения, которые остались за тобой" not in report
+
+
+def test_the_debrief_shows_an_unasked_clarification_with_the_question_it_answered(tmp_path):
+    model = ScriptedTaskModel([answered()])
+    room, _ = begun(tmp_path, [reading()], model)
+    report = texts(room.hear("It prints zero.", spoken=False))[-1]
+    assert "- May the slice be nil? — Yes, then the sum is zero." in report
+    assert "- Think of the slice as read-only." in report
+    assert "- No third-party packages." in report

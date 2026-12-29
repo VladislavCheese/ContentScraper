@@ -225,7 +225,7 @@ def render_report(task: Task, state: TaskSessionState, assessment: TaskAssessmen
     lines.append("")
     lines += [f"{REMARK_TITLES[name]}: {reply.remarks[name]}" for name in assessment.rubric.remarks]
     entries = record_of(task, TASK_PHRASES[state.language])
-    unasked = [entry.for_candidate for number, entry in enumerate(entries) if number not in state.told]
+    unasked = [entry.in_the_debrief for number, entry in enumerate(entries) if number not in state.told]
     if entries:
         lines += ["", f"Из записи спрошено уточнений: {len(entries) - len(unasked)} из {len(entries)}."]
     if unasked:

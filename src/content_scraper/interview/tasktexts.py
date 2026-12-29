@@ -17,6 +17,7 @@ class Entry:
     for_model: str
     for_candidate: str
     volunteered: bool
+    in_the_debrief: str
 
 
 def fenced(path: str, content: str) -> str:
@@ -25,21 +26,20 @@ def fenced(path: str, content: str) -> str:
 
 def _clarified(item: Clarification) -> Entry:
     if item.raised_by is RaisedBy.CANDIDATE:
-        return Entry(f"Asked in the recording: {item.question} The interviewer answered: {item.answer}", item.answer, False)
-    return Entry(f"The interviewer added without being asked: {item.answer}", item.answer, True)
+        return Entry(f"Asked in the recording: {item.question} The interviewer answered: {item.answer}", item.answer, False, f"{item.question} — {item.answer}")
+    return Entry(f"The interviewer added without being asked: {item.answer}", item.answer, True, item.answer)
 
 
 def record_of(task: Task, phrases: TaskPhrases) -> tuple[Entry, ...]:
     entries: list[Entry] = []
     if isinstance(task, CodingTask):
-        entries += [Entry(f"Constraint: {constraint}", constraint, False) for constraint in task.constraints]
+        entries += [Entry(f"Constraint: {constraint}", constraint, False, constraint) for constraint in task.constraints]
     entries += [_clarified(item) for item in task.clarifications]
     if isinstance(task, CodingTask):
-        entries += [
-            Entry(f"Example: given {example.given} expected {example.expected}", phrases.example.format(example.given, example.expected), False)
-            for example in task.examples
-        ]
-    entries += [Entry(f"An assumption a solver needed: {assumption}", assumption, False) for assumption in task.validation.sufficiency.assumptions]
+        for example in task.examples:
+            shown = phrases.example.format(example.given, example.expected)
+            entries.append(Entry(f"Example: given {example.given} expected {example.expected}", shown, False, shown))
+    entries += [Entry(f"An assumption a solver needed: {assumption}", assumption, False, assumption) for assumption in task.validation.sufficiency.assumptions]
     return tuple(entries)
 
 
