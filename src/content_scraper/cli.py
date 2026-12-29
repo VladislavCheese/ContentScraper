@@ -673,6 +673,10 @@ def _parser() -> argparse.ArgumentParser:
     whole = commands.add_parser("base")
     whole.add_argument("--workers", type=int, default=VERIFY_WORKERS)
 
+    updating = commands.add_parser("update")
+    updating.add_argument("--whisper-model", default=WHISPER_MODEL)
+    updating.add_argument("--workers", type=int, default=VERIFY_WORKERS)
+
     running = commands.add_parser("run")
     running.add_argument("url", nargs="*")
     running.add_argument("--again", action="store_true")
@@ -685,6 +689,11 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "update":
+        from content_scraper.tasks.__main__ import main as tasks_command
+        from content_scraper.update import bring_everything_up_to_date, update_steps
+
+        return bring_everything_up_to_date(update_steps(args, main, tasks_command))
     store = Store(args.data_dir)
     registry = Registry(store.registry_path)
     try:
